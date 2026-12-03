@@ -1,0 +1,3138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+(function () {
+  var pref = 'light dark';
+  try {
+    var saved = localStorage.getItem('xdial-color-scheme');
+    if (saved === 'light' || saved === 'dark') pref = saved;
+  } catch (e) {}
+  var meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute('content', pref);
+  if (pref === 'light' || pref === 'dark') {
+    document.documentElement.setAttribute('data-theme', pref);
+  }
+})();
+</script>
+<title>XDial for Windows</title>
+<style>
+  /* ===== Cindy Design System (CINDY Skin Family — Light warm ivory / Dark pure neutral) ===== */
+  :root {
+    color-scheme: light dark;
+
+    /* Light tokens (warm ivory, B = R - 5) */
+    --surface-light: #F2F2ED;
+    --surface-elevated-light: #FDFDF8;
+    --surface-hover-light: rgba(0, 0, 0, 0.05);
+    --surface-chip-light: rgba(0, 0, 0, 0.05);
+    --surface-pressed-light: rgba(0, 0, 0, 0.08);
+    --surface-weak-light: rgba(0, 0, 0, 0.10);
+    --surface-code-light: rgba(0, 0, 0, 0.04);
+    --border-default-light: rgba(0, 0, 0, 0.08);
+    --border-strong-light: rgba(0, 0, 0, 0.14);
+
+    /* Dark tokens (pure neutral, R = G = B) */
+    --surface-dark: #181818;
+    --surface-elevated-dark: #1F1F1F;
+    --surface-hover-dark: rgba(255, 255, 255, 0.06);
+    --surface-chip-dark: rgba(255, 255, 255, 0.06);
+    --surface-pressed-dark: rgba(255, 255, 255, 0.10);
+    --surface-weak-dark: rgba(255, 255, 255, 0.13);
+    --surface-code-dark: rgba(255, 255, 255, 0.05);
+    --border-default-dark: rgba(255, 255, 255, 0.10);
+    --border-strong-dark: rgba(255, 255, 255, 0.18);
+
+    /* Translucent ink text ladder */
+    --text-emphasis-light: rgba(0, 0, 0, 0.95);
+    --text-primary-light: rgba(0, 0, 0, 0.88);
+    --text-description-light: rgba(0, 0, 0, 0.70);
+    --text-secondary-light: rgba(0, 0, 0, 0.56);
+    --text-tertiary-light: rgba(0, 0, 0, 0.44);
+    --text-placeholder-light: rgba(0, 0, 0, 0.32);
+
+    --text-emphasis-dark: rgba(255, 255, 255, 1.00);
+    --text-primary-dark: rgba(255, 255, 255, 0.82);
+    --text-description-dark: rgba(255, 255, 255, 0.66);
+    --text-secondary-dark: rgba(255, 255, 255, 0.55);
+    --text-tertiary-dark: rgba(255, 255, 255, 0.40);
+    --text-placeholder-dark: rgba(255, 255, 255, 0.30);
+
+    /* Neutral inverse CTA (§15.10) */
+    --cta-bg-light: #3C3F43;
+    --cta-fg-light: #FCFCFC;
+    --cta-hover-light: #303337;
+    --cta-pressed-light: #27292D;
+
+    --cta-bg-dark: #EEEEEE;
+    --cta-fg-dark: #151515;
+    --cta-hover-dark: #DFDFDF;
+    --cta-pressed-dark: #D2D2D2;
+
+    /* Button neutral states */
+    --btn-primary-hover-light: rgba(0, 0, 0, 0.09);
+    --btn-primary-pressed-light: rgba(0, 0, 0, 0.13);
+    --btn-secondary-hover-light: #F3F3EE;
+    --btn-secondary-pressed-light: #EAEAE4;
+
+    --btn-primary-hover-dark: rgba(255, 255, 255, 0.11);
+    --btn-primary-pressed-dark: rgba(255, 255, 255, 0.16);
+    --btn-secondary-hover-dark: #282828;
+    --btn-secondary-pressed-dark: #303030;
+
+    /* Segmented control (§4) */
+    --segmented-track-light: rgba(0, 0, 0, 0.06);
+    --segmented-selected-bg-light: #FDFDF8;
+    --segmented-selected-border-light: #F0F0EB;
+    --segmented-selected-shadow-light: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 1px rgba(0, 0, 0, 0.03);
+
+    --segmented-track-dark: rgba(0, 0, 0, 0.25);
+    --segmented-selected-bg-dark: #353535;
+    --segmented-selected-border-dark: #3B3B3B;
+    --segmented-selected-shadow-dark: 0 1px 2px rgba(0, 0, 0, 0.32), 0 1px 1px rgba(0, 0, 0, 0.18);
+
+    /* Switch (§15.17) */
+    --switch-track-on: #417CDD;
+    --switch-track-off-light: #808080;
+    --switch-track-off-dark: #545454;
+    --switch-thumb-light: #FDFDF8;
+    --switch-thumb-dark: #FCFCFC;
+
+    /* Sanctioned semantic colors (§2, §15.10, §15.11) */
+    --focus-ring: #417CDD;
+    --focus-ring-soft: rgba(65, 124, 221, 0.50);
+    --caret-accent: #417CDD;
+    --status-ok-light: #16803C;
+    --status-ok-dark: #4ADE80;
+    --status-warn: #EA6B17;
+    --status-error-light: #DF0C27;
+    --status-error-dark: #F87171;
+    --danger-solid-bg: #DF0C27;
+    --danger-solid-hover: #A61629;
+    --danger-solid-fg: #FFFFFF;
+    --danger-hover-bg-light: rgba(223, 12, 39, 0.08);
+    --danger-hover-bg-dark: rgba(248, 113, 113, 0.12);
+
+    /* Scrollbar */
+    --scrollbar-thumb-light: rgba(0, 0, 0, 0.24);
+    --scrollbar-thumb-dark: rgba(255, 255, 255, 0.24);
+
+    /* XDial Rotary Dial tokens (Cindy Light warm ivory / Dark pure neutral) */
+    --dial-face-light: #F7F7F3;
+    --dial-face-dark: #2A2A2A;
+    --dial-hub-light: #FFFFFF;
+    --dial-hub-dark: #343434;
+    --dial-hole-light: rgba(0, 0, 0, 0.10);
+    --dial-hole-dark: rgba(0, 0, 0, 0.34);
+    --dial-ring-idle-light: rgba(0, 0, 0, 0.11);
+    --dial-ring-idle-dark: rgba(255, 255, 255, 0.16);
+    --dial-connected-disc-light: #16803C;
+    --dial-connected-disc-dark: #1B8F45;
+    --dial-error-disc-light: #DF0C27;
+    --dial-error-disc-dark: #C81E32;
+
+    /* Active semantic assignments (Light defaults for legacy fallback) */
+    --surface: var(--surface-light);
+    --surface-elevated: var(--surface-elevated-light);
+    --surface-hover: var(--surface-hover-light);
+    --surface-chip: var(--surface-chip-light);
+    --surface-pressed: var(--surface-pressed-light);
+    --surface-weak: var(--surface-weak-light);
+    --surface-code: var(--surface-code-light);
+    --border-default: var(--border-default-light);
+    --border-strong: var(--border-strong-light);
+    --dial-face: var(--dial-face-light);
+    --dial-hub: var(--dial-hub-light);
+    --dial-hole: var(--dial-hole-light);
+    --dial-ring-idle: var(--dial-ring-idle-light);
+    --dial-connected-disc: var(--dial-connected-disc-light);
+    --dial-error-disc: var(--dial-error-disc-light);
+
+    --text-emphasis: var(--text-emphasis-light);
+    --text-primary: var(--text-primary-light);
+    --text-description: var(--text-description-light);
+    --text-secondary: var(--text-secondary-light);
+    --text-tertiary: var(--text-tertiary-light);
+    --text-placeholder: var(--text-placeholder-light);
+
+    --cta-bg: var(--cta-bg-light);
+    --cta-fg: var(--cta-fg-light);
+    --cta-hover: var(--cta-hover-light);
+    --cta-pressed: var(--cta-pressed-light);
+
+    --btn-primary-hover: var(--btn-primary-hover-light);
+    --btn-primary-pressed: var(--btn-primary-pressed-light);
+    --btn-secondary-hover: var(--btn-secondary-hover-light);
+    --btn-secondary-pressed: var(--btn-secondary-pressed-light);
+
+    --segmented-track: var(--segmented-track-light);
+    --segmented-selected-bg: var(--segmented-selected-bg-light);
+    --segmented-selected-border: var(--segmented-selected-border-light);
+    --segmented-selected-shadow: var(--segmented-selected-shadow-light);
+
+    --switch-track-off: var(--switch-track-off-light);
+    --switch-thumb: var(--switch-thumb-light);
+
+    --status-ok: var(--status-ok-light);
+    --status-error: var(--status-error-light);
+    --danger-hover-bg: var(--danger-hover-bg-light);
+    --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+    /* Geometry & typography */
+    --radius-card: 12px;
+    --radius-inner: 8px;
+    --radius-code: 4px;
+    --radius-pill: 9999px;
+    --motion-instant: 80ms;
+    --motion-fast: 130ms;
+    --motion-base: 180ms;
+    --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+    --sans: "Inter", "Segoe UI", "Microsoft JhengHei UI", "PingFang TC", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+
+  /* Map <meta name="color-scheme"> override back to CSS color-scheme */
+  :root:has(> head > meta[name="color-scheme"][content="dark"]),
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+  :root:has(> head > meta[name="color-scheme"][content="light"]),
+  :root[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  /* Dark fallback for browsers without light-dark() */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --surface: var(--surface-dark);
+      --surface-elevated: var(--surface-elevated-dark);
+      --surface-hover: var(--surface-hover-dark);
+      --surface-chip: var(--surface-chip-dark);
+      --surface-pressed: var(--surface-pressed-dark);
+      --surface-weak: var(--surface-weak-dark);
+      --surface-code: var(--surface-code-dark);
+      --border-default: var(--border-default-dark);
+      --border-strong: var(--border-strong-dark);
+      --text-emphasis: var(--text-emphasis-dark);
+      --text-primary: var(--text-primary-dark);
+      --text-description: var(--text-description-dark);
+      --text-secondary: var(--text-secondary-dark);
+      --text-tertiary: var(--text-tertiary-dark);
+      --text-placeholder: var(--text-placeholder-dark);
+      --cta-bg: var(--cta-bg-dark);
+      --cta-fg: var(--cta-fg-dark);
+      --cta-hover: var(--cta-hover-dark);
+      --cta-pressed: var(--cta-pressed-dark);
+      --btn-primary-hover: var(--btn-primary-hover-dark);
+      --btn-primary-pressed: var(--btn-primary-pressed-dark);
+      --btn-secondary-hover: var(--btn-secondary-hover-dark);
+      --btn-secondary-pressed: var(--btn-secondary-pressed-dark);
+      --segmented-track: var(--segmented-track-dark);
+      --segmented-selected-bg: var(--segmented-selected-bg-dark);
+      --segmented-selected-border: var(--segmented-selected-border-dark);
+      --segmented-selected-shadow: var(--segmented-selected-shadow-dark);
+      --switch-track-off: var(--switch-track-off-dark);
+      --switch-thumb: var(--switch-thumb-dark);
+      --status-ok: var(--status-ok-dark);
+      --status-error: var(--status-error-dark);
+      --danger-hover-bg: var(--danger-hover-bg-dark);
+      --scrollbar-thumb: var(--scrollbar-thumb-dark);
+      --dial-face: var(--dial-face-dark);
+      --dial-hub: var(--dial-hub-dark);
+      --dial-hole: var(--dial-hole-dark);
+      --dial-ring-idle: var(--dial-ring-idle-dark);
+      --dial-connected-disc: var(--dial-connected-disc-dark);
+      --dial-error-disc: var(--dial-error-disc-dark);
+    }
+  }
+  :root[data-theme="dark"] {
+    --surface: var(--surface-dark);
+    --surface-elevated: var(--surface-elevated-dark);
+    --surface-hover: var(--surface-hover-dark);
+    --surface-chip: var(--surface-chip-dark);
+    --surface-pressed: var(--surface-pressed-dark);
+    --surface-weak: var(--surface-weak-dark);
+    --surface-code: var(--surface-code-dark);
+    --border-default: var(--border-default-dark);
+    --border-strong: var(--border-strong-dark);
+    --text-emphasis: var(--text-emphasis-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-description: var(--text-description-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --text-tertiary: var(--text-tertiary-dark);
+    --text-placeholder: var(--text-placeholder-dark);
+    --cta-bg: var(--cta-bg-dark);
+    --cta-fg: var(--cta-fg-dark);
+    --cta-hover: var(--cta-hover-dark);
+    --cta-pressed: var(--cta-pressed-dark);
+    --btn-primary-hover: var(--btn-primary-hover-dark);
+    --btn-primary-pressed: var(--btn-primary-pressed-dark);
+    --btn-secondary-hover: var(--btn-secondary-hover-dark);
+    --btn-secondary-pressed: var(--btn-secondary-pressed-dark);
+    --segmented-track: var(--segmented-track-dark);
+    --segmented-selected-bg: var(--segmented-selected-bg-dark);
+    --segmented-selected-border: var(--segmented-selected-border-dark);
+    --segmented-selected-shadow: var(--segmented-selected-shadow-dark);
+    --switch-track-off: var(--switch-track-off-dark);
+    --switch-thumb: var(--switch-thumb-dark);
+    --status-ok: var(--status-ok-dark);
+    --status-error: var(--status-error-dark);
+    --danger-hover-bg: var(--danger-hover-bg-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --dial-face: var(--dial-face-dark);
+    --dial-hub: var(--dial-hub-dark);
+    --dial-hole: var(--dial-hole-dark);
+    --dial-ring-idle: var(--dial-ring-idle-dark);
+    --dial-connected-disc: var(--dial-connected-disc-dark);
+    --dial-error-disc: var(--dial-error-disc-dark);
+  }
+
+  /* Modern light-dark() binding */
+  @supports (color: light-dark(white, black)) {
+    :root {
+      --surface: light-dark(var(--surface-light), var(--surface-dark));
+      --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
+      --surface-hover: light-dark(var(--surface-hover-light), var(--surface-hover-dark));
+      --surface-chip: light-dark(var(--surface-chip-light), var(--surface-chip-dark));
+      --surface-pressed: light-dark(var(--surface-pressed-light), var(--surface-pressed-dark));
+      --surface-weak: light-dark(var(--surface-weak-light), var(--surface-weak-dark));
+      --surface-code: light-dark(var(--surface-code-light), var(--surface-code-dark));
+      --border-default: light-dark(var(--border-default-light), var(--border-default-dark));
+      --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+      --text-emphasis: light-dark(var(--text-emphasis-light), var(--text-emphasis-dark));
+      --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+      --text-description: light-dark(var(--text-description-light), var(--text-description-dark));
+      --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+      --text-tertiary: light-dark(var(--text-tertiary-light), var(--text-tertiary-dark));
+      --text-placeholder: light-dark(var(--text-placeholder-light), var(--text-placeholder-dark));
+      --cta-bg: light-dark(var(--cta-bg-light), var(--cta-bg-dark));
+      --cta-fg: light-dark(var(--cta-fg-light), var(--cta-fg-dark));
+      --cta-hover: light-dark(var(--cta-hover-light), var(--cta-hover-dark));
+      --cta-pressed: light-dark(var(--cta-pressed-light), var(--cta-pressed-dark));
+      --btn-primary-hover: light-dark(var(--btn-primary-hover-light), var(--btn-primary-hover-dark));
+      --btn-primary-pressed: light-dark(var(--btn-primary-pressed-light), var(--btn-primary-pressed-dark));
+      --btn-secondary-hover: light-dark(var(--btn-secondary-hover-light), var(--btn-secondary-hover-dark));
+      --btn-secondary-pressed: light-dark(var(--btn-secondary-pressed-light), var(--btn-secondary-pressed-dark));
+      --segmented-track: light-dark(var(--segmented-track-light), var(--segmented-track-dark));
+      --segmented-selected-bg: light-dark(var(--segmented-selected-bg-light), var(--segmented-selected-bg-dark));
+      --segmented-selected-border: light-dark(var(--segmented-selected-border-light), var(--segmented-selected-border-dark));
+      --switch-track-off: light-dark(var(--switch-track-off-light), var(--switch-track-off-dark));
+      --switch-thumb: light-dark(var(--switch-thumb-light), var(--switch-thumb-dark));
+      --status-ok: light-dark(var(--status-ok-light), var(--status-ok-dark));
+      --status-error: light-dark(var(--status-error-light), var(--status-error-dark));
+      --danger-hover-bg: light-dark(var(--danger-hover-bg-light), var(--danger-hover-bg-dark));
+      --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+      --dial-face: light-dark(var(--dial-face-light), var(--dial-face-dark));
+      --dial-hub: light-dark(var(--dial-hub-light), var(--dial-hub-dark));
+      --dial-hole: light-dark(var(--dial-hole-light), var(--dial-hole-dark));
+      --dial-ring-idle: light-dark(var(--dial-ring-idle-light), var(--dial-ring-idle-dark));
+      --dial-connected-disc: light-dark(var(--dial-connected-disc-light), var(--dial-connected-disc-dark));
+      --dial-error-disc: light-dark(var(--dial-error-disc-light), var(--dial-error-disc-dark));
+    }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    background: var(--surface);
+    color: var(--text-primary);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    caret-color: var(--caret-accent);
+  }
+
+  /* Focus ring strictly keyboard-visible (§2) */
+  :focus { outline: none; }
+  :focus-visible {
+    outline: 2px solid var(--focus-ring-soft);
+    outline-offset: 2px;
+  }
+
+  .shell {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 28px 24px 56px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    display: grid;
+    place-items: center;
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .brand-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text-primary);
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+
+  /* Status pill */
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .status-pill.connected .status-dot { background: var(--status-ok); }
+  .status-pill.connecting .status-dot,
+  .status-pill.switching .status-dot { background: var(--status-warn); }
+  .status-pill.error .status-dot { background: var(--status-error); }
+
+  /* UnderlineTabs (§4 Tabs: 13/500, 24px gap, 2px underline sitting on 1px divider) */
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    border-bottom: 1px solid var(--border-default);
+    margin-bottom: 24px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    position: relative;
+    appearance: none;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    padding: 10px 0;
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out);
+  }
+  .tab:hover { color: var(--text-primary); }
+  .tab[aria-selected="true"] {
+    color: var(--text-primary);
+    border-bottom-color: var(--text-primary);
+  }
+  .tab:focus-visible {
+    outline: 2px solid var(--focus-ring-soft);
+    outline-offset: -2px;
+    border-radius: 4px;
+  }
+
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* ErrorNotice / Status Notice (§4: neutral elevated card, 1px border, 12px radius, small semantic icon, normal text) */
+  .notice {
+    display: none;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    margin-bottom: 20px;
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-card);
+    color: var(--text-primary);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .notice.show { display: flex; }
+  .notice-icon {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    flex-shrink: 0;
+  }
+  .notice.ok .notice-icon { color: var(--status-ok); }
+  .notice.err .notice-icon { color: var(--status-error); }
+  .notice-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .notice-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Section & SettingsCard (§4 Desktop settings rows: 16/500 outside card, 12px card radius, inset 1px dividers) */
+  .section { margin-bottom: 28px; }
+  .section:last-child { margin-bottom: 0; }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.25;
+    color: var(--text-primary);
+  }
+  .section-desc {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+
+  .card {
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-card);
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .card:last-child { margin-bottom: 0; }
+  .card.flush { padding: 0; }
+  .card-title {
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* SettingsRow inside flush card */
+  .s-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 16px;
+    position: relative;
+  }
+  .s-row + .s-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 16px;
+    right: 16px;
+    height: 1px;
+    background: var(--border-default);
+  }
+  .s-row-main { min-width: 0; flex: 1; }
+  .s-row-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    line-height: 1.45;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .s-row-hint {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+  .s-row-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  /* Horizontal 2-column Hero Card with ultra-soft original XDial rotary dial */
+  .hero-card { overflow: hidden; }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 244px minmax(0, 1fr);
+  }
+  .dial-pane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 22px 20px 18px;
+    border-right: 1px solid var(--border-default);
+    isolation: isolate;
+  }
+  /* Wide, feather-soft ambient halo (mirrors DialControl.swift halo: 1.42x diameter, soft blur) */
+  .dial-ambient {
+    position: absolute;
+    width: 264px;
+    height: 264px;
+    top: calc(50% - 142px);
+    left: calc(50% - 132px);
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 0;
+    background: radial-gradient(circle, rgba(128, 128, 128, 0.08) 0%, rgba(128, 128, 128, 0.03) 42%, transparent 70%);
+    transition: opacity 0.45s var(--ease-out), background 0.45s var(--ease-out);
+  }
+  .dial-pane.connected .dial-ambient {
+    background: radial-gradient(circle, rgba(27, 143, 69, 0.24) 0%, rgba(27, 143, 69, 0.09) 44%, transparent 72%);
+  }
+  .dial-pane.working .dial-ambient {
+    background: radial-gradient(circle, rgba(234, 107, 23, 0.20) 0%, rgba(234, 107, 23, 0.06) 44%, transparent 72%);
+  }
+  .dial-pane.error .dial-ambient {
+    background: radial-gradient(circle, rgba(223, 12, 39, 0.22) 0%, rgba(223, 12, 39, 0.07) 44%, transparent 72%);
+  }
+  .dial-btn {
+    appearance: none;
+    position: relative;
+    z-index: 1;
+    width: 184px;
+    height: 184px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    display: grid;
+    place-items: center;
+    transition: transform 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
+  }
+  .dial-btn.pressing { transform: scale(0.955); }
+  .dial-btn.dimmed { opacity: 0.58; }
+  .dial-btn:focus-visible {
+    outline: 2px solid var(--focus-ring-soft);
+    outline-offset: 6px;
+  }
+  .dial-svg {
+    width: 184px;
+    height: 184px;
+    display: block;
+    overflow: visible;
+  }
+  .dial-ring-base {
+    fill: none;
+    stroke: var(--dial-ring-idle);
+    stroke-width: 2.1;
+    transition: stroke 0.4s var(--ease-out);
+  }
+  .dial-ring-arc {
+    fill: none;
+    stroke: var(--status-warn);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    opacity: 0;
+    transform-origin: 100px 100px;
+    transition: opacity 0.25s var(--ease-out);
+  }
+  .dial-disc {
+    fill: var(--dial-face);
+    stroke: var(--border-default);
+    stroke-width: 0.9;
+    transition: fill 0.42s var(--ease-out), stroke 0.42s var(--ease-out);
+  }
+  .dial-hole {
+    fill: var(--dial-hole);
+    filter: url(#dialHoleInner);
+    transition: fill 0.16s var(--ease-out);
+  }
+  .dial-hole.pressed {
+    fill: var(--focus-ring);
+    filter: none;
+  }
+  .dial-stop-cut {
+    stroke: transparent;
+    stroke-linecap: round;
+    fill: none;
+    transition: stroke 0.42s var(--ease-out);
+  }
+  .dial-stop {
+    stroke: var(--text-tertiary);
+    stroke-linecap: round;
+    fill: none;
+    filter: url(#dialStopShadow);
+    transition: stroke 0.42s var(--ease-out);
+  }
+  .dial-hub-bg {
+    fill: var(--dial-hub);
+    stroke: var(--border-default);
+    stroke-width: 0.8;
+    filter: url(#dialHubShadow);
+    transition: fill 0.42s var(--ease-out), stroke 0.42s var(--ease-out);
+  }
+  .dial-power {
+    fill: none;
+    stroke: var(--text-primary);
+    stroke-width: 2.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke 0.3s var(--ease-out);
+  }
+
+  /* Connected phase */
+  .dial-btn.connected .dial-ring-base {
+    stroke: var(--dial-connected-disc);
+    filter: url(#dialRingGlow);
+  }
+  .dial-btn.connected .dial-disc {
+    fill: var(--dial-connected-disc);
+    stroke: rgba(255, 255, 255, 0.14);
+  }
+  .dial-btn.connected .dial-hole {
+    fill: rgba(255, 255, 255, 0.93);
+    filter: url(#dialHoleGlow);
+  }
+  .dial-btn.connected .dial-hole.pressed { fill: rgba(255, 255, 255, 0.54); filter: none; }
+  .dial-btn.connected .dial-stop-cut { stroke: var(--dial-connected-disc); }
+  .dial-btn.connected .dial-stop { stroke: rgba(255, 255, 255, 0.93); }
+  .dial-btn.connected .dial-hub-bg { fill: rgba(255, 255, 255, 0.19); stroke: rgba(255, 255, 255, 0.38); }
+  .dial-btn.connected .dial-power { stroke: #FFFFFF; }
+
+  /* Working phase (connecting / switching) */
+  .dial-btn.working .dial-ring-arc {
+    opacity: 1;
+    animation: dialArcSpin 1.6s linear infinite;
+  }
+  .dial-btn.working .dial-hole.pressed { fill: var(--status-warn); filter: none; }
+  .dial-btn.working .dial-power { stroke: var(--status-warn); }
+
+  /* Error / attention phase */
+  .dial-btn.error .dial-ring-base {
+    stroke: var(--dial-error-disc);
+    filter: url(#dialRingGlow);
+  }
+  .dial-btn.error .dial-disc {
+    fill: var(--dial-error-disc);
+    stroke: rgba(255, 255, 255, 0.14);
+  }
+  .dial-btn.error .dial-hole {
+    fill: rgba(255, 255, 255, 0.93);
+    filter: url(#dialHoleGlow);
+  }
+  .dial-btn.error .dial-hole.pressed { fill: rgba(255, 255, 255, 0.54); filter: none; }
+  .dial-btn.error .dial-stop-cut { stroke: var(--dial-error-disc); }
+  .dial-btn.error .dial-stop { stroke: rgba(255, 255, 255, 0.93); }
+  .dial-btn.error .dial-hub-bg { fill: rgba(255, 255, 255, 0.19); stroke: rgba(255, 255, 255, 0.38); }
+  .dial-btn.error .dial-power { stroke: #FFFFFF; }
+
+  @keyframes dialArcSpin {
+    from { transform: rotate(-90deg); }
+    to { transform: rotate(270deg); }
+  }
+
+  .dial-caption {
+    position: relative;
+    z-index: 1;
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-align: center;
+    line-height: 1.35;
+  }
+
+  .hero-detail {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+  }
+  .status-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 20px 20px 18px;
+    flex-wrap: wrap;
+    flex: 1;
+  }
+  .status-hero-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+  }
+  .status-ring {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-top: 6px;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .status-ring.connected { background: var(--status-ok); }
+  .status-ring.connecting, .status-ring.switching { background: var(--status-warn); }
+  .status-ring.error { background: var(--status-error); }
+  .status-heading {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--text-emphasis);
+  }
+  .status-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .status-hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .hero-detail {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+  }
+  .status-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 18px 18px 16px;
+    flex-wrap: wrap;
+    flex: 1;
+  }
+  .status-hero-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+  }
+  .status-ring {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-top: 6px;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .status-ring.connected { background: var(--status-ok); }
+  .status-ring.connecting, .status-ring.switching { background: var(--status-warn); }
+  .status-ring.error { background: var(--status-error); }
+  .status-heading {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text-emphasis);
+  }
+  .status-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .status-hero-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* Metrics strip */
+  .metrics-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid var(--border-default);
+  }
+  .metric {
+    padding: 12px 18px;
+    min-width: 0;
+  }
+  .metric + .metric {
+    border-left: 1px solid var(--border-default);
+  }
+  .metric-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    line-height: 1.4;
+  }
+  .metric-val {
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 680px) {
+    .hero-grid { grid-template-columns: 1fr; }
+    .dial-pane { border-right: none; border-bottom: 1px solid var(--border-default); }
+    .metrics-strip { grid-template-columns: 1fr; }
+    .metric + .metric { border-left: none; border-top: 1px solid var(--border-default); }
+    .s-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .s-row-ctrl { width: 100%; justify-content: flex-start; }
+  }
+
+  /* Buttons (§4 Buttons: pill 9999px, 13/500, sm 28 / md 32 / lg 36, grayscale + semantic danger) */
+  .btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 16px;
+    border-radius: var(--radius-pill);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--motion-fast) var(--ease-out),
+                border-color var(--motion-fast) var(--ease-out),
+                color var(--motion-fast) var(--ease-out);
+  }
+  .btn.lg { height: 36px; padding: 0 20px; }
+  .btn.sm { height: 28px; padding: 0 12px; font-size: 12px; }
+  .btn:disabled { opacity: 0.55; cursor: default; pointer-events: none; }
+
+  /* Secondary (White / Card Pill) */
+  .btn.secondary, .btn {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-default);
+  }
+  .btn.secondary:hover, .btn:hover { background: var(--btn-secondary-hover); }
+  .btn.secondary:active, .btn:active { background: var(--btn-secondary-pressed); }
+
+  /* Primary (Gray Pill) */
+  .btn.primary {
+    background: var(--surface-chip);
+    color: var(--text-primary);
+    border: 1px solid transparent;
+  }
+  .btn.primary:hover { background: var(--btn-primary-hover); }
+  .btn.primary:active { background: var(--btn-primary-pressed); }
+
+  /* CTA (Neutral Inverse Pill — max 1 per screen) */
+  .btn.cta {
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    border: 1px solid transparent;
+  }
+  .btn.cta:hover { background: var(--cta-hover); }
+  .btn.cta:active { background: var(--cta-pressed); }
+
+  /* Quiet / ghost button */
+  .btn.quiet {
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+    padding: 0 10px;
+  }
+  .btn.quiet:hover { background: var(--surface-hover); color: var(--text-primary); }
+  .btn.quiet:active { background: var(--surface-pressed); }
+
+  /* Semantic Danger */
+  .btn.danger {
+    background: transparent;
+    color: var(--status-error);
+    border: 1px solid var(--border-default);
+  }
+  .btn.danger:hover { background: var(--danger-hover-bg); border-color: transparent; }
+  .btn.danger-solid {
+    background: var(--danger-solid-bg);
+    color: var(--danger-solid-fg);
+    border: 1px solid transparent;
+  }
+  .btn.danger-solid:hover { background: var(--danger-solid-hover); }
+
+  /* SegmentedControl (§4: borderless pill track, selected pill with approved subtle elevation) */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-pill);
+    background: var(--segmented-track);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .segmented::-webkit-scrollbar { display: none; }
+  .seg-opt {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 13px;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--ease-out),
+                color var(--motion-fast) var(--ease-out),
+                border-color var(--motion-fast) var(--ease-out);
+  }
+  .seg-opt.sm { height: 24px; padding: 0 10px; font-size: 12px; }
+  .seg-opt:hover { color: var(--text-primary); }
+  .seg-opt[aria-checked="true"],
+  .seg-opt.active {
+    background: var(--segmented-selected-bg);
+    border-color: var(--segmented-selected-border);
+    box-shadow: var(--segmented-selected-shadow);
+    color: var(--text-primary);
+  }
+  .seg-count {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Scenarios wrap fallback when > 4 scenarios */
+  .scenario-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sc-pill {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-default);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--ease-out),
+                border-color var(--motion-fast) var(--ease-out),
+                color var(--motion-fast) var(--ease-out);
+  }
+  .sc-pill:hover { background: var(--surface-hover); color: var(--text-primary); }
+  .sc-pill.active {
+    background: var(--surface-chip);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  /* Cindy Switch (§15.17: 36x20 pill track, #417CDD on, 16x16 thumb, hover 17x16, press 18x14, no shadow) */
+  .cindy-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+    min-height: 24px;
+    user-select: none;
+  }
+  .cindy-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 36px;
+    height: 24px;
+    margin: 0;
+    cursor: pointer;
+  }
+  .cindy-switch-track {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: var(--radius-pill);
+    background: var(--switch-track-off);
+    transition: background-color var(--motion-instant) var(--ease-out);
+    flex-shrink: 0;
+  }
+  .cindy-switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-pill);
+    background: var(--switch-thumb);
+    transition: left var(--motion-fast) var(--ease-out),
+                width var(--motion-fast) var(--ease-out),
+                height var(--motion-fast) var(--ease-out),
+                top var(--motion-fast) var(--ease-out);
+  }
+  .cindy-switch input:checked + .cindy-switch-track {
+    background: var(--switch-track-on);
+  }
+  .cindy-switch input:checked + .cindy-switch-track .cindy-switch-thumb {
+    left: 18px;
+  }
+  .cindy-switch:hover input:not(:disabled) + .cindy-switch-track .cindy-switch-thumb {
+    width: 17px;
+  }
+  .cindy-switch:hover input:checked:not(:disabled) + .cindy-switch-track .cindy-switch-thumb {
+    left: 17px;
+  }
+  .cindy-switch:active input:not(:disabled) + .cindy-switch-track .cindy-switch-thumb {
+    width: 18px;
+    height: 14px;
+    top: 3px;
+  }
+  .cindy-switch:active input:checked:not(:disabled) + .cindy-switch-track .cindy-switch-thumb {
+    left: 16px;
+  }
+  .cindy-switch input:focus-visible + .cindy-switch-track {
+    outline: 2px solid var(--focus-ring-soft);
+    outline-offset: 2px;
+  }
+  .cindy-switch input:disabled + .cindy-switch-track {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .cindy-switch input:disabled + .cindy-switch-track .cindy-switch-thumb {
+    opacity: 0.7;
+  }
+  .cindy-switch-text {
+    margin-left: 10px;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  /* Badges (micro 11/500, neutral chip + minimal semantic dot) */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-chip);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .badge .b-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+  }
+  .badge.ok { color: var(--text-primary); }
+  .badge.ok .b-dot { background: var(--status-ok); }
+  .badge.warn { color: var(--status-warn); }
+  .badge.warn .b-dot { background: var(--status-warn); }
+
+  /* Form controls (§4 Inputs: single-line pill 36px, textarea 8px, placeholder --text-placeholder, focus soft blue ring) */
+  .field {
+    display: block;
+    margin-bottom: 12px;
+  }
+  .field:last-child { margin-bottom: 0; }
+  .field-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+  }
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select {
+    width: 100%;
+    height: 36px;
+    padding: 0 14px;
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-pill);
+    font-family: var(--sans);
+    font-size: 13px;
+    transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  input.sm, select.sm {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  textarea {
+    width: 100%;
+    min-height: 96px;
+    padding: 10px 12px;
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-inner);
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+    transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  }
+  textarea.tall { min-height: 168px; }
+  input::placeholder, textarea::placeholder { color: var(--text-placeholder); }
+  input[type="text"]:focus,
+  input[type="password"]:focus,
+  input[type="number"]:focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  }
+  input[type="file"] {
+    font-size: 12px;
+    color: var(--text-secondary);
+    max-width: 100%;
+  }
+
+  /* Grids & utility rows */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 740px) {
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .row-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .reading-col { max-width: 640px; }
+
+  /* Inline code (4px radius) */
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--surface-code);
+    color: var(--text-description);
+    padding: 2px 6px;
+    border-radius: var(--radius-code);
+    word-break: break-all;
+  }
+  .muted { font-size: 12px; color: var(--text-secondary); }
+  .tertiary { font-size: 12px; color: var(--text-tertiary); }
+
+  /* Collapsible inline credential form */
+  .cred-editor {
+    padding: 14px 16px 16px;
+    border-top: 1px solid var(--border-default);
+    background: var(--surface);
+    border-radius: 0 0 var(--radius-card) var(--radius-card);
+  }
+  .cred-editor[hidden] { display: none; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-default);
+    vertical-align: top;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  th {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  td.mono {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-description);
+    word-break: break-all;
+  }
+
+  /* Logs viewer */
+  .logs {
+    background: var(--surface-code);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-inner);
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    max-height: 460px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .log-WARN { color: var(--status-warn); }
+  .log-ERROR { color: var(--status-error); }
+  .log-DEBUG { color: var(--text-tertiary); }
+
+  /* Scrollbar WebKit fallback per modern-web-guidance */
+  @supports not (scrollbar-color: auto) {
+    .logs, .table-wrap { scrollbar-width: auto; }
+    .logs::-webkit-scrollbar, .table-wrap::-webkit-scrollbar { width: 12px; height: 12px; }
+    .logs::-webkit-scrollbar-track, .table-wrap::-webkit-scrollbar-track { background: transparent; }
+    .logs::-webkit-scrollbar-thumb, .table-wrap::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 6px;
+      border: 3px solid transparent;
+      background-clip: content-box;
+    }
+  }
+
+  /* Native Modal Dialog (§4 ConfirmDialog: 12px radius, 18/500 title, 16px padding, 36px pill actions) */
+  dialog.cindy-dialog {
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-card);
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    max-width: 420px;
+    width: calc(100vw - 32px);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+  }
+  dialog.cindy-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.42);
+  }
+  .dialog-inner { padding: 20px; }
+  .dialog-title {
+    margin: 0 0 8px;
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text-emphasis);
+  }
+  .dialog-desc {
+    margin: 0 0 20px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Fullscreen state message (relaunch / exited) */
+  .state-screen {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: var(--surface);
+    color: var(--text-primary);
+  }
+  .state-card {
+    max-width: 420px;
+    width: 100%;
+    padding: 24px;
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-card);
+    text-align: center;
+  }
+  .state-card h2 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--text-emphasis);
+  }
+  .state-card p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  /* Respect OS reduced motion (§14.4, §15.17) */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg id="brandDialGlyph" width="22" height="22" viewBox="0 0 32 32" fill="none"></svg>
+      </div>
+      <div>
+        <h1 class="brand-title">XDial</h1>
+        <div class="brand-sub">Windows 本地代理與公司 VPN 控制台</div>
+      </div>
+    </div>
+    <span id="statePill" class="status-pill" role="status" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="stateLabel">載入中…</span>
+    </span>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="控制台功能分頁">
+    <button class="tab" id="tab-overview" role="tab" aria-selected="true" aria-controls="view-overview" data-tab="overview">總覽</button>
+    <button class="tab" id="tab-vpn" role="tab" aria-selected="false" aria-controls="view-vpn" tabindex="-1" data-tab="vpn">公司 VPN</button>
+    <button class="tab" id="tab-import" role="tab" aria-selected="false" aria-controls="view-import" tabindex="-1" data-tab="import">匯入配置</button>
+    <button class="tab" id="tab-inspect" role="tab" aria-selected="false" aria-controls="view-inspect" tabindex="-1" data-tab="inspect">線路與規則</button>
+    <button class="tab" id="tab-settings" role="tab" aria-selected="false" aria-controls="view-settings" tabindex="-1" data-tab="settings">設定</button>
+    <button class="tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="view-logs" tabindex="-1" data-tab="logs">日誌</button>
+  </nav>
+
+  <div id="notice" class="notice" role="status" aria-live="polite">
+    <svg id="noticeIcon" class="notice-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"></svg>
+    <div id="noticeText" class="notice-body"></div>
+    <div class="notice-actions">
+      <button id="noticeLogsBtn" class="btn sm quiet" type="button" style="display:none" onclick="switchTab('logs')">查看日誌</button>
+      <button class="btn sm quiet" type="button" aria-label="關閉提示" onclick="hideNotice()">關閉</button>
+    </div>
+  </div>
+
+  <!-- OVERVIEW -->
+  <section id="view-overview" class="view active" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="section">
+      <div class="card flush hero-card">
+        <div class="hero-grid">
+          <div id="dialPane" class="dial-pane">
+            <div class="dial-ambient" aria-hidden="true"></div>
+            <button id="dialBtn" class="dial-btn" type="button" aria-label="切換連線狀態">
+              <svg id="dialSvg" class="dial-svg" viewBox="0 0 200 200" aria-hidden="true">
+                <defs>
+                  <filter id="dialRingGlow" x="-35%" y="-35%" width="170%" height="170%">
+                    <feGaussianBlur stdDeviation="4.5" result="glow"/>
+                    <feComponentTransfer in="glow" result="softGlow">
+                      <feFuncA type="linear" slope="0.45"/>
+                    </feComponentTransfer>
+                    <feMerge>
+                      <feMergeNode in="softGlow"/>
+                      <feMergeNode in="SourceGraphic"/>
+                    </feMerge>
+                  </filter>
+                  <filter id="dialDiscShadow" x="-30%" y="-25%" width="160%" height="165%">
+                    <feDropShadow dx="0" dy="8" stdDeviation="13" flood-color="#000000" flood-opacity="0.11"/>
+                    <feDropShadow dx="0" dy="2" stdDeviation="3.5" flood-color="#000000" flood-opacity="0.05"/>
+                  </filter>
+                  <filter id="dialHoleInner" x="-20%" y="-20%" width="140%" height="140%">
+                    <feOffset dx="0" dy="1.2"/>
+                    <feGaussianBlur stdDeviation="1.8" result="blur"/>
+                    <feComposite operator="out" in="SourceGraphic" in2="blur" result="inv"/>
+                    <feFlood flood-color="#000000" flood-opacity="0.16" result="col"/>
+                    <feComposite operator="in" in="col" in2="inv" result="shadow"/>
+                    <feComposite operator="over" in="shadow" in2="SourceGraphic"/>
+                  </filter>
+                  <filter id="dialHoleGlow" x="-35%" y="-35%" width="170%" height="170%">
+                    <feGaussianBlur stdDeviation="2.6" result="blur"/>
+                    <feComponentTransfer in="blur" result="soft">
+                      <feFuncA type="linear" slope="0.28"/>
+                    </feComponentTransfer>
+                    <feMerge>
+                      <feMergeNode in="soft"/>
+                      <feMergeNode in="SourceGraphic"/>
+                    </feMerge>
+                  </filter>
+                  <filter id="dialStopShadow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feDropShadow dx="0" dy="1" stdDeviation="1.6" flood-color="#000000" flood-opacity="0.11"/>
+                  </filter>
+                  <filter id="dialHubShadow" x="-35%" y="-30%" width="170%" height="170%">
+                    <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000000" flood-opacity="0.11"/>
+                  </filter>
+                </defs>
+                <!-- Outer status ring & working arc -->
+                <circle class="dial-ring-base" cx="100" cy="100" r="95"/>
+                <circle id="dialRingArc" class="dial-ring-arc" cx="100" cy="100" r="95" stroke-dasharray="155 442"/>
+                <!-- Main elevated rotary disc -->
+                <circle class="dial-disc" cx="100" cy="100" r="84" filter="url(#dialDiscShadow)"/>
+                <!-- 6 rotating finger holes -->
+                <g id="dialHolesGroup"></g>
+                <!-- Finger stop bar (cutout stroke + foreground stroke) -->
+                <line id="dialStopCut" class="dial-stop-cut"/>
+                <line id="dialStopBar" class="dial-stop"/>
+                <!-- Center raised power hub -->
+                <circle id="dialHubBg" class="dial-hub-bg" cx="100" cy="100" r="30.5"/>
+                <g class="dial-power">
+                  <path d="M100 88v10.5"/>
+                  <path d="M106.8 92.6a9.6 9.6 0 1 1-13.6 0"/>
+                </g>
+              </svg>
+            </button>
+            <div id="dialCaption" class="dial-caption">點擊撥盤連線 · 可拖動指孔撥號</div>
+          </div>
+          <div class="hero-detail">
+            <div class="status-hero-top">
+              <div class="status-hero-info">
+                <span id="heroDot" class="status-ring" aria-hidden="true"></span>
+                <div>
+                  <h2 id="heroTitle" class="status-heading">未連線</h2>
+                  <div id="heroMeta" class="status-meta">配置來源：—</div>
+                </div>
+              </div>
+              <div class="status-hero-actions">
+                <button id="quickTestBtn" class="btn sm secondary" type="button" onclick="testProxy()">測試連通性</button>
+              </div>
+            </div>
+            <div class="metrics-strip">
+              <div class="metric">
+                <div class="metric-label">本地代理（HTTP / SOCKS5）</div>
+                <div class="metric-val" id="proxyAddrVal">未啟動</div>
+              </div>
+              <div class="metric">
+                <div class="metric-label">活躍連線</div>
+                <div class="metric-val" id="activeConnsVal">0</div>
+              </div>
+              <div class="metric">
+                <div class="metric-label">累計流量（↑ / ↓）</div>
+                <div class="metric-val" id="trafficVal">0 B / 0 B</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">場景切換</h2>
+          <p class="section-desc">連線中點選即可無縫熱切換，系統托盤右鍵選單同樣支援。</p>
+        </div>
+      </div>
+      <div class="card">
+        <div id="scenarioList"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">流量接管模式</h2>
+        </div>
+      </div>
+      <div class="card flush">
+        <div class="s-row">
+          <div class="s-row-main">
+            <div class="s-row-label">
+              <span>TUN 虛擬網卡模式（接管遊戲與原生程式）</span>
+              <span id="tunBadge" class="badge"><span class="b-dot"></span><span>代理模式</span></span>
+            </div>
+            <div class="s-row-hint">接管不走系統代理的應用程式與遊戲（如原生客戶端 <code>app.exe</code>）；首次開啟將請求 Windows 管理員權限。</div>
+          </div>
+          <div class="s-row-ctrl">
+            <label class="cindy-switch" aria-label="開啟或關閉 TUN 模式">
+              <input type="checkbox" id="tunModeChk" onchange="toggleTUNMode(this.checked)">
+              <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+        <div class="s-row">
+          <div class="s-row-main">
+            <div class="s-row-label">Windows 系統代理</div>
+            <div class="s-row-hint">連線後開啟，讓瀏覽器與支援系統代理的軟體自動走本地代理埠；斷開或退出時自動還原。</div>
+          </div>
+          <div class="s-row-ctrl">
+            <label class="cindy-switch" aria-label="開啟或關閉 Windows 系統代理">
+              <input type="checkbox" id="sysProxyChk" onchange="toggleSysProxy(this.checked)">
+              <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section" id="overviewVPNSection" style="display:none">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">公司 VPN 帳號</h2>
+          <p class="section-desc">預設不記憶帳密（斷線或重啟後自動清除）；勾選「記住帳密」後僅以本機 Windows DPAPI 加密儲存，不會寫入可分享的團隊模板。</p>
+        </div>
+        <button class="btn sm quiet" type="button" onclick="switchTab('vpn')">管理分流與伺服器</button>
+      </div>
+      <div class="card flush" id="overviewVPNLoginBox">
+        <div class="s-row">
+          <div class="s-row-main">
+            <div class="s-row-label">
+              <select id="quickVPNSelect" class="sm" style="width:auto;min-width:160px" aria-label="選擇公司 VPN" onchange="onQuickVPNSelectChange()"></select>
+              <code id="quickVPNServer">https://vpn.example.com:8443</code>
+              <span id="quickVPNCredBadge" class="badge warn"><span class="b-dot"></span><span>請輸入公司 AD 帳密</span></span>
+            </div>
+            <div id="quickVPNSummary" class="s-row-hint"></div>
+          </div>
+          <div class="s-row-ctrl">
+            <button id="forgetCredBtn" class="btn sm quiet" type="button" onclick="forgetQuickVPN()" style="display:none">清除已記住帳密</button>
+            <button id="toggleCredBtn" class="btn sm secondary" type="button" onclick="toggleQuickCredEditor()">更新帳密</button>
+          </div>
+        </div>
+
+        <form id="quickCredEditor" class="cred-editor" onsubmit="event.preventDefault(); quickLoginVPN('split');">
+          <div class="grid-2" style="margin-bottom:12px">
+            <label class="field" style="margin-bottom:0">
+              <span class="field-label">AD 帳號（上網帳戶）</span>
+              <input id="quickVPNUser" type="text" placeholder="請輸入公司 AD 帳號" autocomplete="off">
+            </label>
+            <label class="field" style="margin-bottom:0">
+              <span class="field-label">AD 密碼</span>
+              <input id="quickVPNPass" type="password" placeholder="請輸入 AD 密碼" autocomplete="off">
+            </label>
+          </div>
+          <div style="margin-bottom:12px">
+            <label class="cindy-switch">
+              <input type="checkbox" id="quickVPNRemember">
+              <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+              <span class="cindy-switch-text">記住此 VPN 帳密（本機 DPAPI 加密儲存；未勾選則斷線後自動清除）</span>
+            </label>
+          </div>
+          <div class="row">
+            <div class="row-left">
+              <button id="quickBtnSplit" class="btn primary" type="submit">登入並連線（內網分流）</button>
+              <button id="quickBtnGlobal" class="btn secondary" type="button" onclick="quickLoginVPN('global')">登入並連線（全域 VPN）</button>
+            </div>
+            <span id="quickVPNHint" class="muted"></span>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPANY VPN -->
+  <section id="view-vpn" class="view" role="tabpanel" aria-labelledby="tab-vpn">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">
+          <span id="vpnFormTitle">新增公司 VPN（AnyConnect）</span>
+          <button class="btn sm quiet" type="button" onclick="resetVPNForm()">重設空白</button>
+        </div>
+        <input type="hidden" id="vpnEditID">
+        <label class="field">
+          <span class="field-label">連線名稱</span>
+          <input id="vpnName" type="text" placeholder="例如：Corp-VPN">
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-label">伺服器（Hostname 或 IP）</span>
+            <input id="vpnServer" type="text" placeholder="vpn.example.com">
+          </label>
+          <label class="field">
+            <span class="field-label">端口（Port）</span>
+            <input id="vpnPort" type="number" min="1" max="65535" value="8443" placeholder="8443">
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-label">AD 帳號</span>
+            <input id="vpnUser" type="text" placeholder="公司 AD 帳號" autocomplete="off">
+          </label>
+          <label class="field">
+            <span class="field-label">AD 密碼</span>
+            <input id="vpnPass" type="password" placeholder="輸入密碼（已記住時留空沿用）" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="row-left" style="margin:12px 0;gap:16px;flex-wrap:wrap">
+          <label class="cindy-switch">
+            <input type="checkbox" id="vpnRemember">
+            <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            <span class="cindy-switch-text">記住此 VPN 帳密（本機 DPAPI 加密儲存）</span>
+          </label>
+          <label class="cindy-switch">
+            <input type="checkbox" id="vpnAllowInsecure">
+            <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            <span class="cindy-switch-text">允許自簽憑證（僅內部憑證時啟用）</span>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">走 VPN 的遊戲 / 應用程式進程（每行一個，TUN 模式生效）</span>
+          <textarea id="vpnSplitProcesses" style="min-height:68px" placeholder="app.exe"></textarea>
+        </label>
+        <label class="field">
+          <span class="field-label">公司內網分流域名（每行一個，僅這些域名走 VPN）</span>
+          <textarea id="vpnSplitDomains" placeholder="corp.example.com&#10;internal.company.local"></textarea>
+        </label>
+        <label class="field">
+          <span class="field-label">公司內網 IP 網段 CIDR（每行一個，選填）</span>
+          <textarea id="vpnSplitCIDRs" placeholder="10.0.0.0/8&#10;172.16.0.0/12"></textarea>
+        </label>
+
+        <div class="row-left" style="margin:14px 0 16px;gap:16px">
+          <label class="cindy-switch">
+            <input type="checkbox" id="vpnCreateSplit" checked>
+            <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            <span class="cindy-switch-text">建立「內網分流」場景</span>
+          </label>
+          <label class="cindy-switch">
+            <input type="checkbox" id="vpnCreateGlobal" checked>
+            <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+            <span class="cindy-switch-text">建立「全域 VPN」場景</span>
+          </label>
+        </div>
+
+        <div class="row-left">
+          <button class="btn cta" type="button" onclick="saveVPN(false, '')">儲存配置</button>
+          <button class="btn primary" type="button" onclick="saveVPN(true, 'split')">儲存並連「內網分流」</button>
+          <button class="btn secondary" type="button" onclick="saveVPN(true, 'global')">儲存並連「全域 VPN」</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section">
+          <div class="section-head">
+            <h2 class="section-title">已設定的公司 VPN</h2>
+          </div>
+          <div class="card flush" id="vpnList">
+            <div class="s-row"><span class="muted">尚未新增公司 VPN。填寫左側表單即可建立並一鍵切換。</span></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <h2 class="section-title">團隊分享模板</h2>
+          </div>
+          <div class="card">
+            <p class="muted" style="margin:0 0 12px;line-height:1.55">
+              匯出公司預設模板時會自動移除個人帳號與密碼，僅保留 VPN 伺服器與內網分流規則。同事安裝後只需填入自己的 AD 帳密即可連線。
+            </p>
+            <button class="btn secondary" type="button" onclick="downloadTemplate()">下載 default-profile.json</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- IMPORT -->
+  <section id="view-import" class="view" role="tabpanel" aria-labelledby="tab-import">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">匯入訂閱連結（Clash / Surge / Base64）</div>
+        <label class="field">
+          <span class="field-label">訂閱名稱（選填）</span>
+          <input id="subName" type="text" placeholder="例如：公司 / 代理訂閱">
+        </label>
+        <label class="field">
+          <span class="field-label">訂閱 URL</span>
+          <input id="subURL" type="text" placeholder="https://example.com/sub">
+        </label>
+        <label class="field">
+          <span class="field-label">或直接貼上訂閱內容（留空則從 URL 下載）</span>
+          <textarea class="tall" id="subContent" placeholder="可貼上 Clash YAML、Surge 配置或 Base64 節點列表"></textarea>
+        </label>
+        <button class="btn cta" type="button" onclick="importSubscription()">匯入訂閱</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>匯入 XDial Profile JSON</span>
+          <button class="btn sm secondary" type="button" onclick="loadCurrentProfileJSON()">載入目前配置（已去密）</button>
+        </div>
+        <label class="field">
+          <span class="field-label">選擇本機 JSON 檔案</span>
+          <input id="jsonFile" type="file" accept=".json,application/json" onchange="loadJSONFile(this)">
+        </label>
+        <label class="field">
+          <span class="field-label">配置名稱（選填）</span>
+          <input id="jsonName" type="text" placeholder="例如：company-profile.json">
+        </label>
+        <label class="field">
+          <span class="field-label">執行期 Profile JSON 或 Document JSON（含 xdial 區塊）</span>
+          <textarea class="tall" id="jsonContent" placeholder='{"lines":[...],"rule_sets":[...],"scenarios":[...]}'></textarea>
+        </label>
+        <button class="btn primary" type="button" onclick="importProfileJSON()">套用 JSON 配置</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- INSPECT -->
+  <section id="view-inspect" class="view" role="tabpanel" aria-labelledby="tab-inspect">
+    <div class="section">
+      <div class="section-head">
+        <h2 class="section-title">線路（Lines）</h2>
+      </div>
+      <div class="card flush">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>名稱</th><th>ID</th><th>類型</th><th>狀態</th><th>詳情</th></tr></thead>
+            <tbody id="linesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <h2 class="section-title">規則集（RuleSets）</h2>
+      </div>
+      <div class="card flush">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>名稱</th><th>ID</th><th>類型</th><th>狀態</th><th>詳情</th></tr></thead>
+            <tbody id="rulesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="view-settings" class="view" role="tabpanel" aria-labelledby="tab-settings">
+    <div class="reading-col">
+      <div class="section">
+        <div class="section-head">
+          <h2 class="section-title">外觀</h2>
+        </div>
+        <div class="card flush">
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">主題模式</div>
+              <div class="s-row-hint">預設跟隨 Windows 系統深淺外觀，也可手動固定為淺色或深色。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <div class="segmented" role="radiogroup" aria-label="主題模式" id="themeSegmented">
+                <button class="seg-opt" type="button" role="radio" aria-checked="true" data-scheme="system" onclick="setColorScheme('system')">跟隨系統</button>
+                <button class="seg-opt" type="button" role="radio" aria-checked="false" data-scheme="light" onclick="setColorScheme('light')">淺色</button>
+                <button class="seg-opt" type="button" role="radio" aria-checked="false" data-scheme="dark" onclick="setColorScheme('dark')">深色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h2 class="section-title">本地代理與系統設定</h2>
+        </div>
+        <div class="card flush">
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">本地監聽埠</div>
+              <div class="s-row-hint">監聽於 <code>127.0.0.1</code>，同時提供 HTTP 與 SOCKS5 混合代理。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <input id="listenPortInput" class="sm" type="number" min="1024" max="65535" value="10808" style="width:108px">
+            </div>
+          </div>
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">連線時自動開啟 Windows 系統代理</div>
+              <div class="s-row-hint">斷開連線或退出程式時會自動還原原本的系統代理設定。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <label class="cindy-switch" aria-label="連線時自動開啟 Windows 系統代理">
+                <input type="checkbox" id="autoSysProxyChk">
+                <span class="cindy-switch-track"><span class="cindy-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="s-row">
+            <div class="s-row-main">
+              <div id="dataDirInfo" class="muted">資料目錄：—</div>
+            </div>
+            <div class="s-row-ctrl">
+              <button class="btn primary" type="button" onclick="saveSettings()">儲存設定</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h2 class="section-title">終端機與診斷工具</h2>
+        </div>
+        <div class="card flush">
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">代理連通性測試</div>
+              <div id="testResult" class="s-row-hint">透過本地代理檢測外部網路連線狀態與延遲。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <button class="btn secondary" type="button" onclick="testProxy()">開始測試</button>
+            </div>
+          </div>
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">複製終端機代理環境變數</div>
+              <div class="s-row-hint">在未開啟 TUN 模式時，可快速讓終端機與 Git 指令走本地代理。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <button class="btn sm secondary" type="button" onclick="copyEnv('ps')">PowerShell</button>
+              <button class="btn sm secondary" type="button" onclick="copyEnv('bash')">Bash / Git</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h2 class="section-title">程式控制</h2>
+        </div>
+        <div class="card flush">
+          <div class="s-row">
+            <div class="s-row-main">
+              <div class="s-row-label">退出 XDial</div>
+              <div class="s-row-hint">停止本地代理與 TUN 虛擬網卡，並自動還原 Windows 系統代理。</div>
+            </div>
+            <div class="s-row-ctrl">
+              <button class="btn danger" type="button" onclick="quitApp()">退出程式</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LOGS -->
+  <section id="view-logs" class="view" role="tabpanel" aria-labelledby="tab-logs">
+    <div class="section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">即時日誌</h2>
+        </div>
+        <div class="row-left">
+          <div class="segmented" role="radiogroup" aria-label="日誌篩選" id="logFilterSegmented">
+            <button class="seg-opt sm" type="button" role="radio" aria-checked="true" data-filter="all" onclick="setLogFilter('all')">全部</button>
+            <button class="seg-opt sm" type="button" role="radio" aria-checked="false" data-filter="warn" onclick="setLogFilter('warn')">僅警告與錯誤</button>
+          </div>
+          <button class="btn sm secondary" type="button" onclick="copyLogs()">複製日誌</button>
+          <button class="btn sm secondary" type="button" onclick="refreshLogs()">重新整理</button>
+        </div>
+      </div>
+      <div class="card">
+        <div id="logsBox" class="logs">尚無日誌</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Native accessible confirmation modal (§4 ConfirmDialog) -->
+<dialog id="confirmDialog" class="cindy-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmDesc">
+  <div class="dialog-inner">
+    <h2 id="confirmTitle" class="dialog-title">確認操作</h2>
+    <p id="confirmDesc" class="dialog-desc"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn lg secondary" value="cancel" type="submit" autofocus>取消</button>
+      <button id="confirmOkBtn" class="btn lg danger-solid" value="confirm" type="submit">確定</button>
+    </form>
+  </div>
+</dialog>
+
+<script>
+let lastStatus = null;
+let cachedLogs = [];
+let logFilter = 'all';
+let userToggledCredEditor = null; // null = auto (open only if credentials missing), true/false = user override
+const apiToken = new URLSearchParams(window.location.search).get('token') || '';
+
+/* ===== Theme management (System default + Light/Dark override, synced across tabs) ===== */
+function getStoredScheme() {
+  try {
+    const v = localStorage.getItem('xdial-color-scheme');
+    if (v === 'light' || v === 'dark') return v;
+  } catch (e) {}
+  return 'system';
+}
+
+function applyColorScheme(mode) {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (mode === 'light' || mode === 'dark') {
+    if (meta) meta.setAttribute('content', mode);
+    document.documentElement.setAttribute('data-theme', mode);
+  } else {
+    if (meta) meta.setAttribute('content', 'light dark');
+    document.documentElement.removeAttribute('data-theme');
+  }
+  document.querySelectorAll('#themeSegmented .seg-opt').forEach(btn => {
+    const active = btn.dataset.scheme === mode;
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    btn.classList.toggle('active', active);
+  });
+}
+
+function setColorScheme(mode) {
+  try {
+    if (mode === 'light' || mode === 'dark') {
+      localStorage.setItem('xdial-color-scheme', mode);
+    } else {
+      localStorage.removeItem('xdial-color-scheme');
+    }
+  } catch (e) {}
+  applyColorScheme(mode);
+}
+
+window.addEventListener('storage', e => {
+  if (e.key === 'xdial-color-scheme') applyColorScheme(getStoredScheme());
+});
+
+/* ===== Native ConfirmDialog helper ===== */
+function askConfirm({ title, message, confirmLabel = '確定', danger = true }) {
+  const dlg = document.getElementById('confirmDialog');
+  if (!dlg || typeof dlg.showModal !== 'function') {
+    return Promise.resolve(window.confirm(message));
+  }
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmDesc').textContent = message;
+  const okBtn = document.getElementById('confirmOkBtn');
+  okBtn.textContent = confirmLabel;
+  okBtn.className = 'btn lg ' + (danger ? 'danger-solid' : 'cta');
+
+  return new Promise(resolve => {
+    const onClose = () => {
+      dlg.removeEventListener('close', onClose);
+      resolve(dlg.returnValue === 'confirm');
+    };
+    dlg.addEventListener('close', onClose);
+    dlg.returnValue = 'cancel';
+    dlg.showModal();
+  });
+}
+
+/* ===== UnderlineTabs with keyboard navigation (§4 Tabs) ===== */
+const tabButtons = Array.from(document.querySelectorAll('.tab[role="tab"]'));
+
+function switchTab(name, focusTab = false) {
+  tabButtons.forEach(b => {
+    const isSel = b.dataset.tab === name;
+    b.setAttribute('aria-selected', isSel ? 'true' : 'false');
+    b.tabIndex = isSel ? 0 : -1;
+    if (isSel && focusTab) b.focus();
+  });
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  if (name === 'logs') refreshLogs();
+}
+
+tabButtons.forEach((btn, idx) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  btn.addEventListener('keydown', e => {
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % tabButtons.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + tabButtons.length) % tabButtons.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabButtons.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      switchTab(tabButtons[next].dataset.tab, true);
+    }
+  });
+});
+
+/* ===== Neutral Notice Banner (§4 Error notices) ===== */
+function showNotice(msg, isErr) {
+  const el = document.getElementById('notice');
+  const icon = document.getElementById('noticeIcon');
+  const logsBtn = document.getElementById('noticeLogsBtn');
+  document.getElementById('noticeText').textContent = msg;
+  el.className = 'notice show ' + (isErr ? 'err' : 'ok');
+  logsBtn.style.display = isErr ? '' : 'none';
+  icon.innerHTML = isErr
+    ? '<circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8v3.6M8 10.9v.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'
+    : '<circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/><path d="M5.2 8.2l1.9 1.9 3.7-3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), isErr ? 10000 : 6000);
+}
+
+function hideNotice() {
+  const el = document.getElementById('notice');
+  clearTimeout(el._t);
+  el.classList.remove('show');
+}
+
+async function api(path, method = 'GET', body = null) {
+  const opts = { method, headers: {} };
+  if (apiToken) opts.headers['X-XDial-Token'] = apiToken;
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(() => ({ ok: false, error: 'HTTP ' + resp.status }));
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || ('HTTP ' + resp.status));
+  }
+  return data;
+}
+
+function fmtBytes(n) {
+  if (!n || n < 1024) return (n || 0) + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + ' ' + units[i];
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* ===== Official XDial Rotary Dial (ported 1:1 from DialGlyph.swift + DialWheel.swift + DialControl.swift) ===== */
+const XDialRotary = (function () {
+  const DISC_RADIUS = 6.6;
+  const HOLE_COUNT = 6;
+  const HOLE_PITCH = 3.39;
+  const HOLE_ORBIT = 4.65;
+  const HOLE_RADIUS = 1.1;
+  const HUB_RADIUS = 2.4;
+  const STOP_ANGLE = 47.5;
+  const STOP_WIDTH = 1.2;
+  const STOP_INNER = 3.43;
+  const STOP_OUTER = 6.25;
+
+  const gap = HOLE_PITCH - 2 * HOLE_RADIUS;
+  const spacing = 2 * Math.asin(HOLE_PITCH / (2 * HOLE_ORBIT)) * 180 / Math.PI;
+  const stopOffset = Math.asin((HOLE_RADIUS + STOP_WIDTH / 2 + gap) / HOLE_ORBIT) * 180 / Math.PI;
+  const lastAngle = STOP_ANGLE + stopOffset;
+  const holeAngles = Array.from({ length: HOLE_COUNT }, (_, i) => lastAngle + spacing * (HOLE_COUNT - 1 - i));
+  const touchAngle = Math.asin((HOLE_RADIUS + STOP_WIDTH / 2 + 0.12) / HOLE_ORBIT) * 180 / Math.PI;
+  const travels = holeAngles.map(a => {
+    let t = (STOP_ANGLE - touchAngle - a) % 360;
+    if (t < 0) t += 360;
+    return t;
+  });
+
+  const RETURN_SPEED = 330; // deg/s (constant governor return speed)
+  const AUTO_SEQ = [1, 0, 3, 2, 0, 4];
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const CENTER = 100;
+  const DISC_PX = 84;
+  const SCALE = DISC_PX / DISC_RADIUS;
+
+  let rotation = 0;
+  let activeHole = null;
+  let mode = 'rest'; // 'rest' | 'dragging' | 'returning' | 'auto'
+  let dragHole = null;
+  let autoState = { step: 0, stage: 'gap', elapsed: 0, target: 0 };
+  let phase = 'idle';
+  let rafId = null;
+  let lastFrame = 0;
+  let holeEls = [];
+
+  function polar(angleDeg, radiusGrid, cx = CENTER, cy = CENTER, sc = SCALE) {
+    const rad = angleDeg * Math.PI / 180;
+    return { x: cx + Math.cos(rad) * radiusGrid * sc, y: cy + Math.sin(rad) * radiusGrid * sc };
+  }
+
+  function renderBrandGlyph() {
+    const svg = document.getElementById('brandDialGlyph');
+    if (!svg) return;
+    const cx = 16, cy = 16, side = 28, inner = 0.84, sc = (side / (DISC_RADIUS * 2)) * inner;
+    svg.innerHTML = '';
+    const ring = document.createElementNS(SVG_NS, 'circle');
+    ring.setAttribute('cx', cx);
+    ring.setAttribute('cy', cy);
+    ring.setAttribute('r', (side / 2) - 1.1);
+    ring.setAttribute('stroke', 'currentColor');
+    ring.setAttribute('stroke-width', '2.1');
+    svg.appendChild(ring);
+    holeAngles.forEach(a => {
+      const p = polar(a, HOLE_ORBIT, cx, cy, sc);
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', p.x.toFixed(2));
+      c.setAttribute('cy', p.y.toFixed(2));
+      c.setAttribute('r', (HOLE_RADIUS * sc).toFixed(2));
+      c.setAttribute('fill', 'currentColor');
+      svg.appendChild(c);
+    });
+    const sw = STOP_WIDTH * 1.15;
+    const p1 = polar(STOP_ANGLE, STOP_INNER + sw / 2, cx, cy, sc);
+    const p2 = polar(STOP_ANGLE, STOP_OUTER - sw / 2, cx, cy, sc);
+    const ln = document.createElementNS(SVG_NS, 'line');
+    ln.setAttribute('x1', p1.x.toFixed(2)); ln.setAttribute('y1', p1.y.toFixed(2));
+    ln.setAttribute('x2', p2.x.toFixed(2)); ln.setAttribute('y2', p2.y.toFixed(2));
+    ln.setAttribute('stroke', 'currentColor');
+    ln.setAttribute('stroke-width', (sw * sc).toFixed(2));
+    ln.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(ln);
+  }
+
+  function renderHoles() {
+    for (let i = 0; i < holeEls.length; i++) {
+      const p = polar(holeAngles[i] + rotation, HOLE_ORBIT);
+      holeEls[i].setAttribute('cx', p.x.toFixed(2));
+      holeEls[i].setAttribute('cy', p.y.toFixed(2));
+      holeEls[i].classList.toggle('pressed', activeHole === i);
+    }
+  }
+
+  function startLoop() {
+    if (rafId !== null) return;
+    lastFrame = performance.now();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function unwind(dt) {
+    rotation = Math.max(0, rotation - RETURN_SPEED * dt);
+    return rotation <= 0;
+  }
+
+  function tick(now) {
+    const dt = Math.min(Math.max((now - lastFrame) / 1000, 1 / 240), 1 / 20);
+    lastFrame = now;
+
+    if (mode === 'returning') {
+      if (unwind(dt)) {
+        mode = 'rest';
+        stopLoop();
+      }
+    } else if (mode === 'auto') {
+      autoState.elapsed += dt;
+      if (autoState.stage === 'gap') {
+        if (autoState.elapsed >= 0.16) {
+          const h = AUTO_SEQ[autoState.step % AUTO_SEQ.length] % HOLE_COUNT;
+          autoState.step++;
+          autoState.target = travels[h];
+          autoState.elapsed = 0;
+          autoState.stage = 'pull';
+          activeHole = h;
+        }
+      } else if (autoState.stage === 'pull') {
+        const dur = 0.22 + autoState.target / 520;
+        const prog = Math.min(1, autoState.elapsed / dur);
+        rotation = autoState.target * prog * prog * (3 - 2 * prog);
+        if (prog >= 1) {
+          autoState.elapsed = 0;
+          autoState.stage = 'hold';
+        }
+      } else if (autoState.stage === 'hold') {
+        if (autoState.elapsed >= 0.10) {
+          activeHole = null;
+          autoState.stage = 'back';
+        }
+      } else if (autoState.stage === 'back') {
+        if (unwind(dt)) {
+          autoState.elapsed = 0;
+          autoState.stage = 'gap';
+        }
+      }
+    } else {
+      stopLoop();
+    }
+
+    renderHoles();
+    if (rafId !== null) rafId = requestAnimationFrame(tick);
+  }
+
+  function holeAt(svgX, svgY) {
+    const reach = HOLE_RADIUS * 1.5 * SCALE;
+    let bestIdx = null, bestDist = Infinity;
+    for (let i = 0; i < HOLE_COUNT; i++) {
+      const p = polar(holeAngles[i] + rotation, HOLE_ORBIT);
+      const d = Math.hypot(svgX - p.x, svgY - p.y);
+      if (d <= reach && d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function svgPoint(btn, clientX, clientY) {
+    const r = btn.getBoundingClientRect();
+    return {
+      x: ((clientX - r.left) / r.width) * 200,
+      y: ((clientY - r.top) / r.height) * 200
+    };
+  }
+
+  function angleOf(pt) {
+    return Math.atan2(pt.y - CENTER, pt.x - CENTER) * 180 / Math.PI;
+  }
+
+  function init() {
+    renderBrandGlyph();
+    const g = document.getElementById('dialHolesGroup');
+    const stopCut = document.getElementById('dialStopCut');
+    const stopBar = document.getElementById('dialStopBar');
+    const hub = document.getElementById('dialHubBg');
+    const btn = document.getElementById('dialBtn');
+    if (!g || !btn) return;
+
+    g.innerHTML = '';
+    holeEls = [];
+    for (let i = 0; i < HOLE_COUNT; i++) {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('class', 'dial-hole');
+      c.setAttribute('r', (HOLE_RADIUS * SCALE).toFixed(2));
+      g.appendChild(c);
+      holeEls.push(c);
+    }
+
+    const p1 = polar(STOP_ANGLE, STOP_INNER + STOP_WIDTH / 2);
+    const p2 = polar(STOP_ANGLE, STOP_OUTER - STOP_WIDTH / 2);
+    [stopCut, stopBar].forEach(el => {
+      el.setAttribute('x1', p1.x.toFixed(2)); el.setAttribute('y1', p1.y.toFixed(2));
+      el.setAttribute('x2', p2.x.toFixed(2)); el.setAttribute('y2', p2.y.toFixed(2));
+    });
+    stopCut.setAttribute('stroke-width', (STOP_WIDTH * SCALE + 5).toFixed(2));
+    stopBar.setAttribute('stroke-width', (STOP_WIDTH * SCALE).toFixed(2));
+    hub.setAttribute('r', (HUB_RADIUS * SCALE).toFixed(2));
+
+    renderHoles();
+
+    // Pointer interaction: tap/click toggles connect; drag >= 8px from a hole spins the rotary wheel!
+    let pointerId = null;
+    let startClient = null;
+    let startHole = null;
+    let lastAngle = null;
+    let isDragging = false;
+
+    btn.addEventListener('pointerdown', e => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      pointerId = e.pointerId;
+      startClient = { x: e.clientX, y: e.clientY };
+      const pt = svgPoint(btn, e.clientX, e.clientY);
+      startHole = phase !== 'working' ? holeAt(pt.x, pt.y) : null;
+      lastAngle = angleOf(pt);
+      isDragging = false;
+      btn.classList.add('pressing');
+      try { btn.setPointerCapture(pointerId); } catch (_) {}
+    });
+
+    btn.addEventListener('pointermove', e => {
+      if (e.pointerId !== pointerId || !startClient) return;
+      if (phase === 'working' || startHole === null) return;
+      const dist = Math.hypot(e.clientX - startClient.x, e.clientY - startClient.y);
+      const pt = svgPoint(btn, e.clientX, e.clientY);
+      if (!isDragging) {
+        if (dist < 8) return;
+        isDragging = true;
+        btn.classList.remove('pressing');
+        mode = 'dragging';
+        dragHole = startHole;
+        activeHole = startHole;
+        stopLoop();
+        lastAngle = angleOf(pt);
+        renderHoles();
+        return;
+      }
+      const nowAngle = angleOf(pt);
+      const reach = Math.hypot(pt.x - CENTER, pt.y - CENTER);
+      let delta = nowAngle - lastAngle;
+      lastAngle = nowAngle;
+      if (reach <= HUB_RADIUS * 0.5 * SCALE) return;
+      if (delta > 180) delta -= 360;
+      else if (delta < -180) delta += 360;
+      const limit = travels[dragHole];
+      rotation = Math.min(Math.max(rotation + delta, 0), limit);
+      renderHoles();
+    });
+
+    function finishPointer(e, cancelled) {
+      if (e.pointerId !== pointerId) return;
+      btn.classList.remove('pressing');
+      try { btn.releasePointerCapture(pointerId); } catch (_) {}
+      const dragged = isDragging;
+      pointerId = null;
+      startClient = null;
+      startHole = null;
+      lastAngle = null;
+      isDragging = false;
+
+      if (dragged) {
+        activeHole = null;
+        dragHole = null;
+        if (rotation > 0) {
+          mode = 'returning';
+          startLoop();
+        } else {
+          mode = 'rest';
+        }
+        renderHoles();
+      } else if (!cancelled && phase !== 'working') {
+        toggleConnect();
+      }
+    }
+
+    btn.addEventListener('pointerup', e => finishPointer(e, false));
+    btn.addEventListener('pointercancel', e => finishPointer(e, true));
+
+    // Keyboard activation (Enter / Space)
+    btn.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (phase !== 'working') toggleConnect();
+      }
+    });
+  }
+
+  function setPhase(nextPhase) {
+    if (phase === nextPhase) return;
+    phase = nextPhase;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (phase === 'working' && !reduce) {
+      activeHole = null;
+      dragHole = null;
+      autoState = { step: 0, stage: rotation > 0 ? 'back' : 'gap', elapsed: 0, target: 0 };
+      mode = 'auto';
+      startLoop();
+    } else if (mode === 'auto') {
+      activeHole = null;
+      if (rotation > 0) {
+        mode = 'returning';
+        startLoop();
+      } else {
+        mode = 'rest';
+        stopLoop();
+      }
+    }
+    renderHoles();
+  }
+
+  return { init, setPhase };
+})();
+
+function findMissingVPNForScenario(st, scenarioId) {
+  if (!st || !st.vpn_lines || !scenarioId) return null;
+  for (const v of st.vpn_lines) {
+    if (v.split_scenario_id === scenarioId || v.global_scenario_id === scenarioId) {
+      if (!v.username || !v.has_password) return v;
+    }
+  }
+  return null;
+}
+
+function guideToVPNLogin(v) {
+  if (!v) return;
+  const sel = document.getElementById('quickVPNSelect');
+  if (sel && sel.value !== v.id) {
+    sel.value = v.id;
+    delete document.getElementById('quickVPNUser').dataset.dirty;
+  }
+  userToggledCredEditor = true;
+  renderQuickVPNTarget(v);
+  const sec = document.getElementById('overviewVPNSection');
+  if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const focusEl = v.username ? document.getElementById('quickVPNPass') : document.getElementById('quickVPNUser');
+  if (focusEl) setTimeout(() => focusEl.focus(), 120);
+  showNotice(`「${v.name}」尚未填寫公司 AD 帳號與密碼，請先於下方輸入帳密後再連線。`, true);
+}
+
+function renderStatus(st) {
+  const prevState = lastStatus ? lastStatus.state : null;
+  lastStatus = st;
+  if ((prevState === 'connected' || prevState === 'connecting' || prevState === 'switching') && st.state === 'disconnected') {
+    const qu = document.getElementById('quickVPNUser');
+    const qp = document.getElementById('quickVPNPass');
+    const qr = document.getElementById('quickVPNRemember');
+    const vp = document.getElementById('vpnPass');
+    if (qu) delete qu.dataset.dirty;
+    if (qp) qp.value = '';
+    if (qr) delete qr.dataset.dirty;
+    if (vp) vp.value = '';
+    userToggledCredEditor = null;
+  }
+  const pill = document.getElementById('statePill');
+  const label = document.getElementById('stateLabel');
+  const heroDot = document.getElementById('heroDot');
+  const heroTitle = document.getElementById('heroTitle');
+  const heroMeta = document.getElementById('heroMeta');
+  const dialPane = document.getElementById('dialPane');
+  const dialBtn = document.getElementById('dialBtn');
+  const dialCaption = document.getElementById('dialCaption');
+
+  const isWorking = st.state === 'connecting' || st.state === 'switching';
+  const dialPhase = isWorking ? 'working' : (st.state === 'connected' ? 'connected' : (st.state === 'error' ? 'error' : 'idle'));
+  const missingVPN = (st.state !== 'connected' && !isWorking) ? findMissingVPNForScenario(st, st.active_scenario_id) : null;
+
+  pill.className = 'status-pill ' + st.state;
+  if (heroDot) heroDot.className = 'status-ring ' + st.state;
+  if (dialPane) dialPane.className = 'dial-pane ' + dialPhase;
+  dialBtn.className = 'dial-btn ' + dialPhase + (missingVPN ? ' dimmed' : '');
+  XDialRotary.setPhase(dialPhase);
+
+  const map = {
+    disconnected: {
+      pill: '未連線',
+      hero: missingVPN ? '請先登入公司 AD 帳密' : '尚未連線',
+      cap: missingVPN ? `請先填寫下方「${missingVPN.name}」帳密` : '點擊撥盤連線 · 可拖動指孔撥號',
+      aria: missingVPN ? '前往輸入公司 AD 帳密' : '啟動連線'
+    },
+    connecting:   { pill: '連線中…', hero: '正在建立連線…', cap: '正在撥號連線…', aria: '連線中' },
+    connected:    { pill: '已連線', hero: '已連線', cap: '點擊撥盤斷開 · 可拖動指孔撥號', aria: '斷開連線' },
+    switching:    { pill: '切換中…', hero: '正在熱切換場景…', cap: '正在熱切換場景…', aria: '切換中' },
+    error:        {
+      pill: '連線異常',
+      hero: '連線發生錯誤',
+      cap: missingVPN ? '請重新輸入下方公司 AD 帳密後連線' : '點擊撥盤重新連線',
+      aria: missingVPN ? '前往輸入公司 AD 帳密' : '重新連線'
+    }
+  };
+  const info = map[st.state] || { pill: st.state, hero: st.state, cap: '點擊撥盤切換連線', aria: '切換連線' };
+
+  label.textContent = info.pill + (st.active_scenario_name ? ' · ' + st.active_scenario_name : '');
+  heroTitle.textContent = info.hero + (st.state === 'connected' && st.active_scenario_name ? ' · ' + st.active_scenario_name : '');
+  heroMeta.textContent = '配置來源：' + (st.profile_source || '—') + (st.tun_active ? ' · XDialTun 運行中' : '');
+  dialCaption.textContent = info.cap;
+  dialBtn.setAttribute('aria-label', info.aria);
+
+  document.getElementById('proxyAddrVal').textContent = st.proxy_addr || ('未啟動（預設 :' + (st.listen_port || 10808) + '）');
+  document.getElementById('activeConnsVal').textContent = String(st.active_conns || 0);
+  document.getElementById('trafficVal').textContent = fmtBytes(st.bytes_up) + ' / ' + fmtBytes(st.bytes_down);
+
+  const sysChk = document.getElementById('sysProxyChk');
+  sysChk.checked = !!st.system_proxy;
+  sysChk.disabled = st.state !== 'connected';
+
+  const tunChk = document.getElementById('tunModeChk');
+  tunChk.checked = !!(st.tun_active || (st.tun_mode && st.is_admin));
+  const tunBadge = document.getElementById('tunBadge');
+  if (st.tun_active) {
+    tunBadge.className = 'badge ok';
+    tunBadge.innerHTML = '<span class="b-dot"></span><span>XDialTun 運行中</span>';
+  } else if (st.is_admin) {
+    tunBadge.className = 'badge';
+    tunBadge.innerHTML = '<span class="b-dot"></span><span>管理員已就緒</span>';
+  } else {
+    tunBadge.className = 'badge warn';
+    tunBadge.innerHTML = '<span class="b-dot"></span><span>開啟將請求提權</span>';
+  }
+
+  const portEl = document.getElementById('listenPortInput');
+  if (document.activeElement !== portEl) portEl.value = st.listen_port || 10808;
+  document.getElementById('autoSysProxyChk').checked = !!st.auto_system_proxy;
+  document.getElementById('dataDirInfo').textContent = '資料目錄：' + (st.data_dir || '—');
+
+  // Scenarios: Cindy SegmentedControl when <= 4 items, clean pill list when > 4
+  const scs = st.scenarios || [];
+  const scWrap = document.getElementById('scenarioList');
+  if (scs.length === 0) {
+    scWrap.innerHTML = '<span class="muted">尚無可用場景</span>';
+  } else if (scs.length <= 4) {
+    scWrap.innerHTML = `<div class="segmented" role="radiogroup" aria-label="場景切換">` + scs.map(sc => {
+      const act = sc.id === st.active_scenario_id;
+      return `<button class="seg-opt ${act ? 'active' : ''}" type="button" role="radio" aria-checked="${act}" onclick="selectScenario('${esc(sc.id)}')">
+        <span>${esc(sc.name)}</span>
+        <span class="seg-count">${sc.binding_count}</span>
+      </button>`;
+    }).join('') + `</div>`;
+  } else {
+    scWrap.innerHTML = `<div class="scenario-pills">` + scs.map(sc => {
+      const act = sc.id === st.active_scenario_id;
+      return `<button class="sc-pill ${act ? 'active' : ''}" type="button" onclick="selectScenario('${esc(sc.id)}')">
+        <span>${esc(sc.name)}</span>
+        <span class="seg-count">${sc.binding_count}</span>
+      </button>`;
+    }).join('') + `</div>`;
+  }
+
+  // Overview smart collapsible VPN credential card (no duplicate full VPN list on Overview)
+  const vpns = st.vpn_lines || [];
+  const ovSec = document.getElementById('overviewVPNSection');
+  ovSec.style.display = vpns.length > 0 ? 'block' : 'none';
+  if (vpns.length > 0) {
+    const sel = document.getElementById('quickVPNSelect');
+    const prevSelected = sel.value;
+    const optionsKey = vpns.map(v => v.id + ':' + v.name).join('|');
+    if (sel.dataset.optionsKey !== optionsKey) {
+      sel.innerHTML = vpns.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('');
+      sel.dataset.optionsKey = optionsKey;
+      if (prevSelected && vpns.some(v => v.id === prevSelected)) sel.value = prevSelected;
+    }
+    const primary = vpns.find(v => v.id === sel.value) || vpns[0];
+    renderQuickVPNTarget(primary);
+  }
+
+  // VPN management list (in Company VPN tab only)
+  const vpnListHTML = vpns.map(v => {
+    const ready = !!(v.username && v.has_password);
+    const credBadge = ready
+      ? `<span class="badge ok"><span class="b-dot"></span><span>${v.remembered ? '已記住' : '本次連線'}：${esc(v.username)}</span></span>`
+      : `<span class="badge warn"><span class="b-dot"></span><span>連線時輸入帳密</span></span>`;
+    const splitBtn = v.split_scenario_id
+      ? `<button class="btn sm ${st.active_scenario_id === v.split_scenario_id ? 'primary' : 'secondary'}" type="button" onclick="selectScenario('${esc(v.split_scenario_id)}')">內網分流</button>`
+      : '';
+    const globalBtn = v.global_scenario_id
+      ? `<button class="btn sm ${st.active_scenario_id === v.global_scenario_id ? 'primary' : 'secondary'}" type="button" onclick="selectScenario('${esc(v.global_scenario_id)}')">全域 VPN</button>`
+      : '';
+    return `<div class="s-row">
+      <div class="s-row-main">
+        <div class="s-row-label">
+          <span>${esc(v.name)}</span>
+          <code>${esc(v.server)}</code>
+          ${credBadge}
+        </div>
+        <div class="s-row-hint">
+          進程：${(v.split_processes || []).length ? esc(v.split_processes.join(', ')) : '無'} · 域名：${(v.split_domains || []).length} · 網段：${(v.split_cidrs || []).length}${v.allow_insecure ? ' · 允許自簽憑證' : ''}
+        </div>
+      </div>
+      <div class="s-row-ctrl">
+        ${splitBtn}
+        ${globalBtn}
+        <button class="btn sm secondary" type="button" onclick="editVPN('${esc(v.id)}')">編輯</button>
+        <button class="btn sm danger" type="button" onclick="deleteVPN('${esc(v.id)}')">刪除</button>
+      </div>
+    </div>`;
+  }).join('');
+  document.getElementById('vpnList').innerHTML = vpnListHTML || '<div class="s-row"><span class="muted">尚未新增公司 VPN。填寫左側表單即可建立並於總覽與系統托盤一鍵切換。</span></div>';
+
+  // Lines & Rules tables
+  document.getElementById('linesBody').innerHTML = (st.lines || []).map(l =>
+    `<tr>
+      <td>${esc(l.name)}</td>
+      <td class="mono">${esc(l.id)}</td>
+      <td><code>${esc(l.type)}</code></td>
+      <td><span class="badge ${l.enabled ? 'ok' : ''}"><span class="b-dot"></span><span>${l.enabled ? '啟用' : '停用'}</span></span></td>
+      <td class="mono">${esc(l.detail)}</td>
+    </tr>`
+  ).join('') || '<tr><td colspan="5" class="muted">無線路</td></tr>';
+
+  document.getElementById('rulesBody').innerHTML = (st.rule_sets || []).map(r =>
+    `<tr>
+      <td>${esc(r.name)}</td>
+      <td class="mono">${esc(r.id)}</td>
+      <td><code>${esc(r.type)}</code></td>
+      <td><span class="badge ${r.enabled ? 'ok' : ''}"><span class="b-dot"></span><span>${r.enabled ? '啟用' : '停用'}</span></span></td>
+      <td class="mono">${esc(r.detail)}</td>
+    </tr>`
+  ).join('') || '<tr><td colspan="5" class="muted">無規則集</td></tr>';
+
+  if (st.state === 'error' && st.last_error) {
+    showNotice('連線錯誤：' + st.last_error, true);
+  }
+}
+
+function renderQuickVPNTarget(primary) {
+  if (!primary) return;
+  document.getElementById('overviewVPNLoginBox').dataset.vpnId = primary.id;
+  document.getElementById('quickVPNServer').textContent = primary.server;
+  const ready = !!(primary.username && primary.has_password);
+  const badge = document.getElementById('quickVPNCredBadge');
+  if (ready) {
+    badge.className = 'badge ok';
+    const tag = primary.remembered ? '已記住' : '本次連線';
+    badge.innerHTML = `<span class="b-dot"></span><span>${tag}：${esc(primary.username)}</span>`;
+  } else {
+    badge.className = 'badge warn';
+    badge.innerHTML = '<span class="b-dot"></span><span>請輸入公司 AD 帳密</span>';
+  }
+  const procs = (primary.split_processes || []).length ? '分流進程：' + primary.split_processes.join(', ') : '無指定進程';
+  document.getElementById('quickVPNSummary').textContent = `${procs} · 域名 ${(primary.split_domains || []).length} 個 · 網段 ${(primary.split_cidrs || []).length} 個`;
+
+  const forgetBtn = document.getElementById('forgetCredBtn');
+  if (forgetBtn) forgetBtn.style.display = primary.remembered ? '' : 'none';
+
+  const editor = document.getElementById('quickCredEditor');
+  const toggleBtn = document.getElementById('toggleCredBtn');
+  const shouldOpen = userToggledCredEditor !== null ? userToggledCredEditor : !ready;
+  editor.hidden = !shouldOpen;
+  toggleBtn.textContent = shouldOpen ? '收合' : (ready ? '切換帳號' : '輸入帳密');
+
+  const uEl = document.getElementById('quickVPNUser');
+  if (document.activeElement !== uEl && !uEl.dataset.dirty) {
+    uEl.value = primary.username || '';
+  }
+  const rEl = document.getElementById('quickVPNRemember');
+  if (rEl && !rEl.dataset.dirty) {
+    rEl.checked = !!primary.remembered;
+  }
+  const pEl = document.getElementById('quickVPNPass');
+  pEl.placeholder = (primary.remembered && primary.has_password) ? '已記住本機密碼（留空沿用，或輸入新密碼覆蓋）' : '請輸入 AD 密碼';
+  document.getElementById('quickBtnSplit').style.display = primary.split_scenario_id ? '' : 'none';
+  document.getElementById('quickBtnGlobal').style.display = primary.global_scenario_id ? '' : 'none';
+}
+
+function toggleQuickCredEditor() {
+  const editor = document.getElementById('quickCredEditor');
+  userToggledCredEditor = editor.hidden;
+  if (lastStatus && lastStatus.vpn_lines) {
+    const sel = document.getElementById('quickVPNSelect');
+    const primary = lastStatus.vpn_lines.find(v => v.id === sel.value) || lastStatus.vpn_lines[0];
+    renderQuickVPNTarget(primary);
+  }
+}
+
+function onQuickVPNSelectChange() {
+  if (!lastStatus || !lastStatus.vpn_lines) return;
+  const sel = document.getElementById('quickVPNSelect');
+  delete document.getElementById('quickVPNUser').dataset.dirty;
+  delete document.getElementById('quickVPNRemember').dataset.dirty;
+  userToggledCredEditor = null;
+  const target = lastStatus.vpn_lines.find(v => v.id === sel.value);
+  renderQuickVPNTarget(target);
+}
+
+async function pollStatus() {
+  try {
+    const data = await api('/api/status');
+    renderStatus(data.status);
+  } catch (e) {}
+}
+
+async function toggleConnect() {
+  if (!lastStatus) return;
+  const isUp = lastStatus.state === 'connected' || lastStatus.state === 'connecting' || lastStatus.state === 'switching';
+  if (!isUp) {
+    const missingVPN = findMissingVPNForScenario(lastStatus, lastStatus.active_scenario_id);
+    if (missingVPN) {
+      guideToVPNLogin(missingVPN);
+      return;
+    }
+  }
+  const dialPane = document.getElementById('dialPane');
+  const dialBtn = document.getElementById('dialBtn');
+  if (dialPane) dialPane.className = 'dial-pane working';
+  if (dialBtn) dialBtn.className = 'dial-btn working';
+  XDialRotary.setPhase('working');
+  try {
+    const data = await api(isUp ? '/api/disconnect' : '/api/connect', 'POST');
+    renderStatus(data.status);
+    showNotice(isUp ? '已斷開連線' : '已連線至 ' + data.status.proxy_addr, false);
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+async function selectScenario(id) {
+  if (lastStatus && lastStatus.state === 'connected') {
+    const missingVPN = findMissingVPNForScenario(lastStatus, id);
+    if (missingVPN) {
+      guideToVPNLogin(missingVPN);
+      return;
+    }
+  }
+  try {
+    const data = await api('/api/scenario', 'POST', { id });
+    renderStatus(data.status);
+    const missingAfter = data.status.state !== 'connected' ? findMissingVPNForScenario(data.status, id) : null;
+    if (missingAfter) {
+      guideToVPNLogin(missingAfter);
+    } else {
+      showNotice('已切換場景：' + (data.status.active_scenario_name || id), false);
+    }
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+function parseHostPort(raw) {
+  const s = (raw || '').trim();
+  if (!s) return { host: '', port: '8443' };
+  try {
+    const u = new URL(s.includes('://') ? s : 'https://' + s);
+    return { host: u.hostname, port: u.port || '443' };
+  } catch (e) {
+    return { host: s, port: '8443' };
+  }
+}
+
+function buildServerURL(host, port) {
+  let h = (host || '').trim();
+  if (!h) return '';
+  if (h.includes('://')) return h;
+  const p = String(port || '').trim();
+  if (p && !h.includes(':')) return `https://${h}:${p}`;
+  return `https://${h}`;
+}
+
+function resetVPNForm() {
+  document.getElementById('vpnEditID').value = '';
+  document.getElementById('vpnFormTitle').textContent = '新增公司 VPN（AnyConnect）';
+  document.getElementById('vpnName').value = 'Corp-VPN';
+  document.getElementById('vpnServer').value = '';
+  document.getElementById('vpnPort').value = '8443';
+  document.getElementById('vpnUser').value = '';
+  document.getElementById('vpnPass').value = '';
+  document.getElementById('vpnRemember').checked = false;
+  document.getElementById('vpnAllowInsecure').checked = false;
+  document.getElementById('vpnSplitProcesses').value = '';
+  document.getElementById('vpnSplitDomains').value = '';
+  document.getElementById('vpnSplitCIDRs').value = '10.0.0.0/8\n172.16.0.0/12';
+  document.getElementById('vpnCreateSplit').checked = true;
+  document.getElementById('vpnCreateGlobal').checked = true;
+}
+
+function editVPN(id) {
+  if (!lastStatus || !lastStatus.vpn_lines) return;
+  const v = lastStatus.vpn_lines.find(x => x.id === id);
+  if (!v) return;
+  switchTab('vpn');
+  const hp = parseHostPort(v.server);
+  document.getElementById('vpnEditID').value = v.id;
+  document.getElementById('vpnFormTitle').textContent = '編輯公司 VPN：' + v.name;
+  document.getElementById('vpnName').value = v.name || '';
+  document.getElementById('vpnServer').value = hp.host;
+  document.getElementById('vpnPort').value = hp.port;
+  document.getElementById('vpnUser').value = v.username || '';
+  document.getElementById('vpnPass').value = '';
+  document.getElementById('vpnRemember').checked = !!v.remembered;
+  document.getElementById('vpnAllowInsecure').checked = !!v.allow_insecure;
+  document.getElementById('vpnSplitProcesses').value = (v.split_processes || []).join('\n');
+  document.getElementById('vpnSplitDomains').value = (v.split_domains || []).join('\n');
+  document.getElementById('vpnSplitCIDRs').value = (v.split_cidrs || []).join('\n');
+  document.getElementById('vpnCreateSplit').checked = !!v.split_scenario_id || (v.split_domains || []).length > 0 || (v.split_cidrs || []).length > 0;
+  document.getElementById('vpnCreateGlobal').checked = !!v.global_scenario_id || true;
+}
+
+async function quickLoginVPN(mode) {
+  const box = document.getElementById('overviewVPNLoginBox');
+  const id = box.dataset.vpnId;
+  const username = document.getElementById('quickVPNUser').value.trim();
+  const password = document.getElementById('quickVPNPass').value;
+  const remember = document.getElementById('quickVPNRemember').checked;
+  const hint = document.getElementById('quickVPNHint');
+  if (!id) return;
+  hint.textContent = '正在驗證帳密並建立隧道…';
+  try {
+    const data = await api('/api/vpn/login', 'POST', { id, username, password, remember, mode });
+    document.getElementById('quickVPNPass').value = '';
+    delete document.getElementById('quickVPNUser').dataset.dirty;
+    delete document.getElementById('quickVPNRemember').dataset.dirty;
+    userToggledCredEditor = false;
+    hint.textContent = '';
+    renderStatus(data.status);
+    showNotice('公司 VPN 驗證成功，已連線至 ' + (data.status.active_scenario_name || mode) + (remember ? '（已記住本機帳密）' : '（未記住帳密，斷線後清除）') + '。', false);
+  } catch (e) {
+    hint.textContent = '';
+    showNotice('公司 VPN 驗證或連線失敗：' + e.message, true);
+    pollStatus();
+  }
+}
+
+async function forgetQuickVPN() {
+  const box = document.getElementById('overviewVPNLoginBox');
+  const id = box.dataset.vpnId;
+  if (!id) return;
+  try {
+    const data = await api('/api/vpn/forget', 'POST', { id });
+    document.getElementById('quickVPNPass').value = '';
+    delete document.getElementById('quickVPNUser').dataset.dirty;
+    delete document.getElementById('quickVPNRemember').dataset.dirty;
+    userToggledCredEditor = null;
+    renderStatus(data.status);
+    showNotice('已清除本機記憶的 VPN 帳密', false);
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+document.getElementById('quickVPNUser').addEventListener('input', e => {
+  e.target.dataset.dirty = '1';
+});
+document.getElementById('quickVPNRemember').addEventListener('change', e => {
+  e.target.dataset.dirty = '1';
+});
+
+async function saveVPN(connectNow, activateMode) {
+  try {
+    const serverURL = buildServerURL(
+      document.getElementById('vpnServer').value,
+      document.getElementById('vpnPort').value
+    );
+    const remember = document.getElementById('vpnRemember').checked;
+    const payload = {
+      id: document.getElementById('vpnEditID').value.trim(),
+      name: document.getElementById('vpnName').value.trim(),
+      server: serverURL,
+      username: document.getElementById('vpnUser').value.trim(),
+      password: document.getElementById('vpnPass').value,
+      remember,
+      allow_insecure: document.getElementById('vpnAllowInsecure').checked,
+      split_processes: [document.getElementById('vpnSplitProcesses').value],
+      split_domains: [document.getElementById('vpnSplitDomains').value],
+      split_cidrs: [document.getElementById('vpnSplitCIDRs').value],
+      create_split_scenario: document.getElementById('vpnCreateSplit').checked,
+      create_global_scenario: document.getElementById('vpnCreateGlobal').checked,
+      activate_mode: activateMode,
+      connect_now: connectNow
+    };
+    const data = await api('/api/vpn/save', 'POST', payload);
+    document.getElementById('vpnPass').value = '';
+    if (!connectNow && !remember) document.getElementById('vpnUser').value = '';
+    renderStatus(data.status);
+    showNotice(connectNow ? '已儲存公司 VPN 並切換連線' : (remember ? '已儲存公司 VPN 設定（帳密已 DPAPI 加密記住）' : '已儲存公司 VPN 設定（未記住帳密）'), false);
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+async function deleteVPN(id) {
+  const ok = await askConfirm({
+    title: '刪除公司 VPN？',
+    message: '將一併移除此 VPN 及其自動建立的分流與全域場景。',
+    confirmLabel: '刪除',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const data = await api('/api/vpn/delete', 'POST', { id });
+    renderStatus(data.status);
+    if (document.getElementById('vpnEditID').value === id) resetVPNForm();
+    showNotice('已刪除公司 VPN 設定', false);
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+function downloadTemplate() {
+  const url = '/api/profile/template' + (apiToken ? ('?token=' + encodeURIComponent(apiToken)) : '');
+  window.open(url, '_blank');
+}
+
+async function toggleTUNMode(enabled) {
+  try {
+    const data = await api('/api/tun', 'POST', { enabled });
+    if (data.relaunching) {
+      document.body.innerHTML = `
+        <div class="state-screen">
+          <div class="state-card">
+            <h2>正在切換至系統管理員權限</h2>
+            <p>XDial 正在重新啟動並啟用 TUN 模式，請在 Windows 提權視窗按「是」。新控制台視窗會自動開啟，此舊分頁可直接關閉。</p>
+          </div>
+        </div>`;
+      return;
+    }
+    renderStatus(data.status);
+    showNotice(enabled ? 'TUN 模式已啟動（XDialTun），遊戲與全機分流已生效。' : '已關閉 TUN 模式，切回本地代理模式。', false);
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+async function toggleSysProxy(enabled) {
+  try {
+    const data = await api('/api/sysproxy', 'POST', { enabled });
+    renderStatus(data.status);
+    showNotice(enabled ? '已開啟 Windows 系統代理' : '已關閉並還原 Windows 系統代理', false);
+  } catch (e) {
+    showNotice(e.message, true);
+    pollStatus();
+  }
+}
+
+async function testProxy() {
+  const el = document.getElementById('testResult');
+  const btn = document.getElementById('quickTestBtn');
+  if (el) el.textContent = '正在測試代理連通性…';
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api('/api/test', 'POST', {});
+    if (el) el.textContent = `最近測試正常：HTTP ${data.http_status} · ${data.latency_ms} ms`;
+    showNotice(`代理連通正常：HTTP ${data.http_status}（${data.latency_ms} ms）`, false);
+  } catch (e) {
+    if (el) el.textContent = '最近測試失敗：' + e.message;
+    showNotice('連通性測試失敗：' + e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function copyEnv(shell) {
+  const addr = (lastStatus && lastStatus.proxy_addr) || ('127.0.0.1:' + ((lastStatus && lastStatus.listen_port) || 10808));
+  const cmd = shell === 'ps'
+    ? `$env:HTTP_PROXY="http://${addr}"; $env:HTTPS_PROXY="http://${addr}"; $env:ALL_PROXY="socks5://${addr}"`
+    : `export HTTP_PROXY="http://${addr}" HTTPS_PROXY="http://${addr}" ALL_PROXY="socks5://${addr}"`;
+  navigator.clipboard.writeText(cmd).then(
+    () => showNotice('已複製環境變數指令至剪貼簿', false),
+    () => showNotice('無法寫入剪貼簿，請手動複製：' + cmd, true)
+  );
+}
+
+async function saveSettings() {
+  try {
+    const listen_port = parseInt(document.getElementById('listenPortInput').value, 10);
+    const auto_system_proxy = document.getElementById('autoSysProxyChk').checked;
+    const data = await api('/api/settings', 'POST', { listen_port, auto_system_proxy });
+    renderStatus(data.status);
+    showNotice('設定已儲存', false);
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+function loadJSONFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  document.getElementById('jsonName').value = f.name;
+  const reader = new FileReader();
+  reader.onload = () => { document.getElementById('jsonContent').value = reader.result; };
+  reader.readAsText(f);
+}
+
+async function loadCurrentProfileJSON() {
+  try {
+    const data = await api('/api/profile');
+    document.getElementById('jsonContent').value = data.profile;
+    showNotice('已載入目前配置 JSON（個人密碼已自動移除）', false);
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+async function importProfileJSON() {
+  try {
+    const name = document.getElementById('jsonName').value;
+    const content = document.getElementById('jsonContent').value;
+    const data = await api('/api/import/json', 'POST', { name, content });
+    renderStatus(data.status);
+    showNotice('已套用 XDial Profile 配置', false);
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+async function importSubscription() {
+  try {
+    const name = document.getElementById('subName').value;
+    const url = document.getElementById('subURL').value;
+    const content = document.getElementById('subContent').value;
+    const data = await api('/api/import/subscription', 'POST', { name, url, content, format: 'auto' });
+    renderStatus(data.status);
+    showNotice('已匯入訂閱配置', false);
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+function renderLogs() {
+  const box = document.getElementById('logsBox');
+  const list = logFilter === 'warn'
+    ? cachedLogs.filter(l => l.level === 'WARN' || l.level === 'ERROR')
+    : cachedLogs;
+  box.innerHTML = list.map(l =>
+    `<div class="log-${esc(l.level)}">[${esc(l.time)}] [${esc(l.level)}] ${esc(l.message)}</div>`
+  ).join('') || (logFilter === 'warn' ? '目前沒有警告或錯誤日誌' : '尚無日誌');
+  box.scrollTop = box.scrollHeight;
+}
+
+function setLogFilter(mode) {
+  logFilter = mode;
+  document.querySelectorAll('#logFilterSegmented .seg-opt').forEach(btn => {
+    const active = btn.dataset.filter === mode;
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    btn.classList.toggle('active', active);
+  });
+  renderLogs();
+}
+
+async function refreshLogs() {
+  try {
+    const data = await api('/api/logs');
+    cachedLogs = data.logs || [];
+    renderLogs();
+  } catch (e) {}
+}
+
+function copyLogs() {
+  const text = cachedLogs.map(l => `[${l.time}] [${l.level}] ${l.message}`).join('\n');
+  if (!text) { showNotice('尚無日誌可複製', false); return; }
+  navigator.clipboard.writeText(text).then(
+    () => showNotice('已複製全部日誌至剪貼簿', false),
+    () => showNotice('無法寫入剪貼簿', true)
+  );
+}
+
+async function quitApp() {
+  const ok = await askConfirm({
+    title: '退出 XDial？',
+    message: '退出後會關閉本地代理與 TUN 虛擬網卡，並自動還原 Windows 系統代理設定。',
+    confirmLabel: '退出程式',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    await api('/api/quit', 'POST');
+    document.body.innerHTML = `
+      <div class="state-screen">
+        <div class="state-card">
+          <h2>XDial 已安全退出</h2>
+          <p>系統代理已自動還原，您可以關閉此視窗。</p>
+        </div>
+      </div>`;
+  } catch (e) {
+    showNotice(e.message, true);
+  }
+}
+
+applyColorScheme(getStoredScheme());
+XDialRotary.init();
+resetVPNForm();
+pollStatus();
+setInterval(pollStatus, 2000);
+</script>
+</body>
+</html>
