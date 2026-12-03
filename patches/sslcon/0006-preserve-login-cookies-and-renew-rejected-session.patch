@@ -136,10 +136,10 @@ index daf5d0f..7be8f56 100644
  
 diff --git a/vpn/login_exchange_test.go b/vpn/login_exchange_test.go
 new file mode 100644
-index 0000000..43dea38
+index 0000000..fb61164
 --- /dev/null
 +++ b/vpn/login_exchange_test.go
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,115 @@
 +package vpn_test
 +
 +import (
@@ -170,7 +170,7 @@ index 0000000..43dea38
 +	}{
 +		{"affinity", []int{200}, false, ""},
 +		{"fresh session", []int{401, 200}, false, ""},
-+		{"persistent rejection", []int{401, 401}, false, "tunnel negotiation failed 401"},
++		{"persistent rejection", []int{401, 401}, false, "tunnel negotiation failed 401 Cookie is not acceptable"},
 +		{"forbidden", []int{403}, false, "tunnel negotiation failed 403"},
 +		{"login rejected", nil, true, "auth error 401"},
 +	} {
@@ -215,7 +215,8 @@ index 0000000..43dea38
 +					w.WriteHeader(401)
 +					return
 +				}
-+				if status := tc.statuses[i]; status != 200 {
++				status := tc.statuses[i]
++				if status != http.StatusOK && status != http.StatusUnauthorized {
 +					w.WriteHeader(status)
 +					return
 +				}
@@ -225,6 +226,10 @@ index 0000000..43dea38
 +					return
 +				}
 +				defer conn.Close()
++				if status == http.StatusUnauthorized {
++					fmt.Fprint(conn, "HTTP/1.1 401 Cookie is not acceptable\r\nContent-Length: 0\r\n\r\n")
++					return
++				}
 +				fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nX-CSTP-Address: 10.0.0.2\r\nX-CSTP-Netmask: 255.255.255.0\r\nX-CSTP-MTU: 1399\r\nX-CSTP-DPD: 30\r\n\r\n")
 +				<-finish
 +			}))
@@ -251,19 +256,20 @@ index 0000000..43dea38
 +	}
 +}
 diff --git a/vpn/tunnel.go b/vpn/tunnel.go
-index e6b3381..65ccbe0 100644
+index e6b3381..1ae7bcd 100644
 --- a/vpn/tunnel.go
 +++ b/vpn/tunnel.go
-@@ -17,6 +17,8 @@ import (
+@@ -17,6 +17,9 @@ import (
  	"sslcon/utils/vpnc"
  )
  
++// ErrSessionRejected identifies a CONNECT 401, independently of its reason phrase.
 +var ErrSessionRejected = errors.New("tunnel negotiation failed 401")
 +
  var (
  	reqHeaders = make(map[string]string)
  )
-@@ -69,6 +71,8 @@ func SetupTunnel() error {
+@@ -69,6 +72,8 @@ func SetupTunnel() error {
  		req.Header[k] = []string{v}
  	}
  
@@ -272,7 +278,7 @@ index e6b3381..65ccbe0 100644
  	// 发送 CONNECT 请求
  	err = req.Write(auth.Conn)
  	if err != nil {
-@@ -84,8 +88,11 @@ func SetupTunnel() error {
+@@ -84,8 +89,11 @@ func SetupTunnel() error {
  	}
  
  	if resp.StatusCode != http.StatusOK {
@@ -280,7 +286,7 @@ index e6b3381..65ccbe0 100644
  		auth.AbortHandshake()
 +		_ = resp.Body.Close()
 +		if resp.StatusCode == http.StatusUnauthorized {
-+			return ErrSessionRejected
++			return fmt.Errorf("%w%s", ErrSessionRejected, strings.TrimPrefix(resp.Status, "401"))
 +		}
  		return fmt.Errorf("tunnel negotiation failed %s", resp.Status)
  	}
