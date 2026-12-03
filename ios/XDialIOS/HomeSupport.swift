@@ -37,6 +37,16 @@ struct ConnectionProblem: Equatable {
                 detail: detail
             )
         }
+        if let failure = AnyConnectLoginFailure(message: detail) {
+            return ConnectionProblem(
+                kind: .network,
+                title: failure.reason { isChinese ? $0 : $1 },
+                advice: isChinese
+                    ? "如果 Wi-Fi 需要网页登录，请先完成验证再连接。仍然失败时，换用蜂窝网络再试，并把详情发给 VPN 管理员。"
+                    : "If Wi-Fi requires a sign-in page, complete it and try again. If it still fails, try cellular data and send the details to your VPN administrator.",
+                detail: detail
+            )
+        }
         if has("login failed", "enter your password", "enter your username", "authentication failed",
                "账号或密码", "认证失败", "permission denied") {
             return ConnectionProblem(

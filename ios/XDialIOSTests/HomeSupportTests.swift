@@ -315,6 +315,15 @@ final class HomeSupportTests: XCTestCase {
         )
     }
 
+    func testTunnelSessionRejectionOffersNetworkAdviceAndKeepsTheDiagnostic() {
+        let detail = "连接启动失败\n诊断：error=anyconnect dial: AnyConnect connect: tunnel negotiation failed 401 Cookie is not acceptable · stage=engine_failed · if=en0"
+        let problem = ConnectionProblem.classify(detail, isChinese: true)
+        XCTAssertEqual(problem?.title, "VPN 网关拒绝了本次会话")
+        XCTAssertEqual(problem?.kind, .network)
+        XCTAssertEqual(problem?.detail, detail)
+        XCTAssertEqual(ConnectionProblem.classify("subscription returned 401", isChinese: true)?.kind, .other)
+    }
+
     func testProblemKeepsTheRawErrorForDetails() {
         let problem = ConnectionProblem.classify("Login failed.", isChinese: false)
         XCTAssertEqual(problem?.detail, "Login failed.")

@@ -1,0 +1,287 @@
+diff --git a/auth/auth.go b/auth/auth.go
+index 96d552a..ca9e3fa 100644
+--- a/auth/auth.go
++++ b/auth/auth.go
+@@ -10,6 +10,7 @@ import (
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"net/http/cookiejar"
+ 	"strings"
+ 	"syscall"
+ 	"text/template"
+@@ -29,6 +30,7 @@ var (
+ 	WebVpnCookie string
+ 
+ 	handshakeDeadline time.Time
++	loginCookies      *cookiejar.Jar
+ )
+ 
+ const DefaultHandshakeBudget = 25 * time.Second
+@@ -82,6 +84,13 @@ func init() {
+ 
+ // InitAuth 确定用户组和服务端认证地址 AuthPath
+ func InitAuth() error {
++	return InitAuthBefore(time.Time{})
++}
++
++// InitAuthBefore starts a fresh login. A retry shares the original deadline.
++func InitAuthBefore(deadline time.Time) error {
++	loginCookies, _ = cookiejar.New(nil)
++	session.Sess.SessionToken = ""
+ 	WebVpnCookie = ""
+ 	// https://github.com/mwitkow/go-http-dialer
+ 	config := tls.Config{
+@@ -93,11 +102,15 @@ func InitAuth() error {
+ 		dialTarget = Prof.HostWithPort
+ 	}
+ 	var err error
+-	Conn, err = tls.DialWithDialer(&net.Dialer{Timeout: 6 * time.Second, Control: Prof.SocketControl}, "tcp4", dialTarget, &config)
++	Conn, err = tls.DialWithDialer(&net.Dialer{Timeout: 6 * time.Second, Deadline: deadline, Control: Prof.SocketControl}, "tcp4", dialTarget, &config)
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err = BeginHandshake(DefaultHandshakeBudget); err != nil {
++	budget := DefaultHandshakeBudget
++	if !deadline.IsZero() {
++		budget = min(budget, time.Until(deadline))
++	}
++	if err = BeginHandshake(budget); err != nil {
+ 		AbortHandshake()
+ 		return fmt.Errorf("secure tunnel handshake deadline setup failed: %w", err)
+ 	}
+@@ -211,6 +224,19 @@ func PasswordAuth() error {
+ 	return nil
+ }
+ 
++// AddLoginCookies carries auxiliary cookies (e.g. gateway affinity) across the
++// login transaction. CONNECT supplies the negotiated webvpn token separately.
++func AddLoginCookies(req *http.Request) {
++	if loginCookies == nil {
++		return
++	}
++	for _, c := range loginCookies.Cookies(req.URL) {
++		if req.Method != http.MethodConnect || c.Name != "webvpn" {
++			req.AddCookie(c)
++		}
++	}
++}
++
+ // 渲染模板并发送请求
+ func tplPost(typ int, path string, dtd *proto.DTD) error {
+ 	tplBuffer := new(bytes.Buffer)
+@@ -243,6 +269,7 @@ func tplPost(typ int, path string, dtd *proto.DTD) error {
+ 		req.Header[k] = []string{v}
+ 	}
+ 
++	AddLoginCookies(req)
+ 	err = req.Write(Conn)
+ 	if err != nil {
+ 		AbortHandshake()
+@@ -264,6 +291,9 @@ func tplPost(typ int, path string, dtd *proto.DTD) error {
+ 	}
+ 
+ 	if resp.StatusCode == http.StatusOK {
++		if loginCookies != nil {
++			loginCookies.SetCookies(req.URL, resp.Cookies())
++		}
+ 		err = xml.Unmarshal(body, dtd)
+ 		if err != nil {
+ 			AbortHandshake()
+diff --git a/rpc/connect.go b/rpc/connect.go
+index daf5d0f..7be8f56 100644
+--- a/rpc/connect.go
++++ b/rpc/connect.go
+@@ -1,10 +1,12 @@
+ package rpc
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"net"
+ 	"net/url"
+ 	"strings"
++	"time"
+ 
+ 	"sslcon/auth"
+ 	"sslcon/session"
+@@ -23,15 +25,23 @@ func Connect() error {
+ 			return err
+ 		}
+ 	}
+-	err := auth.InitAuth()
+-	if err != nil {
++	// A rejected CONNECT may belong to a stale gateway session. Only that
++	// response warrants a second credential exchange, within one startup budget.
++	deadline := time.Now().Add(6*time.Second + auth.DefaultHandshakeBudget)
++	err := loginAndConnect(deadline)
++	if errors.Is(err, vpn.ErrSessionRejected) {
++		return loginAndConnect(deadline)
++	}
++	return err
++}
++
++func loginAndConnect(deadline time.Time) error {
++	if err := auth.InitAuthBefore(deadline); err != nil {
+ 		return err
+ 	}
+-	err = auth.PasswordAuth()
+-	if err != nil {
++	if err := auth.PasswordAuth(); err != nil {
+ 		return err
+ 	}
+-
+ 	return SetupTunnel(false)
+ }
+ 
+diff --git a/vpn/login_exchange_test.go b/vpn/login_exchange_test.go
+new file mode 100644
+index 0000000..43dea38
+--- /dev/null
++++ b/vpn/login_exchange_test.go
+@@ -0,0 +1,110 @@
++package vpn_test
++
++import (
++	"bytes"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"sslcon/auth"
++	"sslcon/base"
++	"sslcon/rpc"
++	"sslcon/session"
++)
++
++func TestLoginCookieExchange(t *testing.T) {
++	if base.GetBaseLogger() == nil {
++		base.InitLog()
++	}
++	for _, tc := range []struct {
++		name        string
++		statuses    []int
++		rejectLogin bool
++		wantError   string
++	}{
++		{"affinity", []int{200}, false, ""},
++		{"fresh session", []int{401, 200}, false, ""},
++		{"persistent rejection", []int{401, 401}, false, "tunnel negotiation failed 401"},
++		{"forbidden", []int{403}, false, "tunnel negotiation failed 403"},
++		{"login rejected", nil, true, "auth error 401"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var logins, tunnels atomic.Int32
++			finish := make(chan struct{})
++			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				body, _ := io.ReadAll(r.Body)
++				if r.Method == http.MethodPost && bytes.Contains(body, []byte(`type="init"`)) {
++					if r.Header.Get("Cookie") != "" {
++						t.Error("new login carried previous cookies")
++					}
++					logins.Add(1)
++
++					http.SetCookie(w, &http.Cookie{Name: "other", Value: "private", Path: "/elsewhere", Secure: true})
++					fmt.Fprint(w, `<config-auth type="auth-request"/>`)
++					return
++				}
++				n := logins.Load()
++				if _, err := r.Cookie("other"); err == nil {
++					t.Error("sent a cookie outside its path")
++				}
++				if r.Method == http.MethodPost {
++					if tc.rejectLogin {
++						w.WriteHeader(401)
++						return
++					}
++					http.SetCookie(w, &http.Cookie{Name: "route", Value: fmt.Sprint(n), Path: "/", Secure: true})
++					fmt.Fprintf(w, `<config-auth type="complete"><session-token>session-%d</session-token></config-auth>`, n)
++					return
++				}
++				i := int(tunnels.Add(1)) - 1
++				token, err := r.Cookie("webvpn")
++				if r.Method != http.MethodConnect || err != nil || token.Value != fmt.Sprintf("session-%d", n) || i >= len(tc.statuses) {
++					t.Error("unexpected CONNECT or session cookie")
++					w.WriteHeader(400)
++					return
++				}
++				cookie, err := r.Cookie("route")
++				if err != nil || cookie.Value != fmt.Sprint(n) {
++					t.Error("missing current affinity cookie")
++					w.WriteHeader(401)
++					return
++				}
++				if status := tc.statuses[i]; status != 200 {
++					w.WriteHeader(status)
++					return
++				}
++				conn, _, err := w.(http.Hijacker).Hijack()
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				defer conn.Close()
++				fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nX-CSTP-Address: 10.0.0.2\r\nX-CSTP-Netmask: 255.255.255.0\r\nX-CSTP-MTU: 1399\r\nX-CSTP-DPD: 30\r\n\r\n")
++				<-finish
++			}))
++			defer gateway.Close()
++			oldProf, oldCfg := auth.Prof, base.Cfg
++			defer func() { auth.Prof, base.Cfg = oldProf, oldCfg }()
++			auth.Prof = &auth.Profile{Host: gateway.URL, Scheme: "https://", Initialized: true}
++			base.Cfg = &base.ClientConfig{InsecureSkipVerify: true, NoTUN: true, NoDTLS: true}
++			err := rpc.Connect()
++			if err == nil {
++				closed := session.Sess.CloseChan
++				close(finish)
++				<-closed
++			} else {
++				close(finish)
++			}
++			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
++				t.Fatalf("Connect() = %v", err)
++			}
++			if int(logins.Load()) != max(1, len(tc.statuses)) || int(tunnels.Load()) != len(tc.statuses) {
++				t.Fatalf("logins=%d tunnels=%d", logins.Load(), tunnels.Load())
++			}
++		})
++	}
++}
+diff --git a/vpn/tunnel.go b/vpn/tunnel.go
+index e6b3381..65ccbe0 100644
+--- a/vpn/tunnel.go
++++ b/vpn/tunnel.go
+@@ -17,6 +17,8 @@ import (
+ 	"sslcon/utils/vpnc"
+ )
+ 
++var ErrSessionRejected = errors.New("tunnel negotiation failed 401")
++
+ var (
+ 	reqHeaders = make(map[string]string)
+ )
+@@ -69,6 +71,8 @@ func SetupTunnel() error {
+ 		req.Header[k] = []string{v}
+ 	}
+ 
++	auth.AddLoginCookies(req)
++
+ 	// 发送 CONNECT 请求
+ 	err = req.Write(auth.Conn)
+ 	if err != nil {
+@@ -84,8 +88,11 @@ func SetupTunnel() error {
+ 	}
+ 
+ 	if resp.StatusCode != http.StatusOK {
+-		_ = resp.Body.Close()
+ 		auth.AbortHandshake()
++		_ = resp.Body.Close()
++		if resp.StatusCode == http.StatusUnauthorized {
++			return ErrSessionRejected
++		}
+ 		return fmt.Errorf("tunnel negotiation failed %s", resp.Status)
+ 	}
+ 	// 协商成功，读取服务端返回的配置

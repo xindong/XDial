@@ -168,6 +168,7 @@ targets:
       - path: ../appletv/XDialTV/Localization.swift
       - path: ../appletv/XDialTV/MobileProfile.swift
       - path: ../macos/Sources/XDial/Models.swift
+      - path: ../macos/Shared/AnyConnectLoginFailure.swift
       - path: ../macos/Shared/JSONValue.swift
       - path: ../apple/Sync
 
