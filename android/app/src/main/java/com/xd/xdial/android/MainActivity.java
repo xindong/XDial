@@ -235,19 +235,19 @@ public final class MainActivity extends LocalizedActivity {
   } catch(Exception e){Toast.makeText(this,t("请先导入有效配置","Import a valid configuration first."),Toast.LENGTH_LONG).show();}
  }
  private LinearLayout accountGroup(LinearLayout parent){LinearLayout group=new LinearLayout(this);group.setOrientation(1);parent.addView(group);return group;}
- private void refreshAccounts(org.json.JSONObject line){
+ private void refreshAccounts(org.json.JSONObject profile,String preferred){
   homeAccounts.removeAllViews();settingsAccounts.removeAllViews();
-  String id=line.optString("id");
-  if(!id.isEmpty()&&"vpn".equals(line.optString("type"))&&line.optBoolean("enabled",true)){
-   String name=line.optString("name",t("VPN 账号","VPN account"));
-   if(incompleteAccount(line)){
-    card(homeAccounts,t("登录","Sign in to ")+name+"  ›",()->accountPage(id));
-   }else{
-    String username=line.optString("vpn_username").trim();
-    HomeCard.add(homeAccounts,"◉",name,username,false,true,()->accountPage(id));
-    HomeCard.settingsAccount(settingsAccounts,name,username,()->accountPage(id));
-   }
-  }else card(homeAccounts,t("添加 VPN 账号  ›","Add VPN account  ›"),()->accountPage(""));
+  org.json.JSONArray lines=profile.optJSONArray("lines");
+  org.json.JSONObject selected=null;
+  for(int index=0;lines!=null&&index<lines.length();index++){
+   org.json.JSONObject line=lines.optJSONObject(index);if(line==null||!"vpn".equals(line.optString("type"))||!line.optBoolean("enabled",true))continue;
+   if(!preferred.isEmpty()&&preferred.equals(line.optString("id"))){selected=line;break;}
+   if(selected==null||incompleteAccount(selected)&&!incompleteAccount(line))selected=line;
+  }
+  if(selected!=null){String id=selected.optString("id"),name=selected.optString("name",t("VPN 账号","VPN account")),detail=incompleteAccount(selected)?t("未登录","Not signed in"):selected.optString("vpn_username").trim();
+   HomeCard.add(homeAccounts,"◉",name,detail,false,true,()->accountPage(id));HomeCard.settingsAccount(settingsAccounts,name,detail,()->accountPage(id));
+  }
+  if(homeAccounts.getChildCount()==0)card(homeAccounts,t("添加 VPN 账号  ›","Add VPN account  ›"),()->accountPage(""));
  }
  private org.json.JSONObject accountLine(String profile,String id)throws Exception{org.json.JSONArray lines=new org.json.JSONObject(profile).getJSONArray("lines");for(int index=0;index<lines.length();index++){org.json.JSONObject item=lines.getJSONObject(index);if(id.equals(item.optString("id"))&&"vpn".equals(item.optString("type")))return item;}throw new IllegalStateException();}
  private LinearLayout accountSurface(LinearLayout parent){
@@ -398,11 +398,9 @@ public final class MainActivity extends LocalizedActivity {
    org.json.JSONObject state=MobileSelection.get(this).snapshot();automatic.setEnabled(true);boolean auto=state.getBoolean("automatic");automatic.setChecked(auto);cards.removeAllViews();
    org.json.JSONArray choices=state.getJSONArray("choices");
    org.json.JSONObject profile=new org.json.JSONObject(new ProfileStore(this).load());String preferred=scenarioAccount(profile,state.optString("selected"));requiredAccount="";
-   org.json.JSONObject line=HomeCard.byId(profile.optJSONArray("lines"),preferred);
-   if(!preferred.isEmpty()&&incompleteAccount(line)){requiredAccount=preferred;requiredName=line.optString("name",t("VPN 账号","VPN account"));}
-   employeeHome=state.optBoolean("employeeCatalogEnabled");
-   refreshAccounts(line);
-   boolean companyPreset=new java.io.File(getNoBackupFilesDir(),"test-preset.json").isFile();importCard.setText(companyPreset?t("管理公司场景  ›","Manage company scenarios  ›"):t("导入场景与配置  ›","Import scenarios and configuration  ›"));importCard.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);emptyNote.setText(t("还没有场景 · 导入配置，或添加 VPN 账号与场景","No scenarios yet. Import a configuration or add a VPN account and scenario."));emptyNote.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);automatic.setVisibility(choices.length()==0?View.GONE:View.VISIBLE);String current=t("未选择","None selected");for(int index=0;index<choices.length();index++){org.json.JSONObject choice=choices.getJSONObject(index);String id=choice.getString("id"),name=choice.getString("name");boolean selected=id.equals(state.getString("selected"));if(selected)current=name;
+   if(!preferred.isEmpty()){org.json.JSONObject line=HomeCard.byId(profile.optJSONArray("lines"),preferred);if(incompleteAccount(line)){requiredAccount=preferred;requiredName=line.optString("name",t("VPN 账号","VPN account"));}}
+   boolean employee=state.optBoolean("employeeCatalogEnabled");employeeHome=employee;
+   if(employee&&preferred.isEmpty())for(int index=0;index<choices.length()&&preferred.isEmpty();index++)preferred=scenarioAccount(profile,choices.getJSONObject(index).getString("id"));refreshAccounts(profile,preferred);boolean companyPreset=new java.io.File(getNoBackupFilesDir(),"test-preset.json").isFile();importCard.setText(companyPreset?t("管理公司场景  ›","Manage company scenarios  ›"):t("导入场景与配置  ›","Import scenarios and configuration  ›"));importCard.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);emptyNote.setText(t("还没有场景 · 导入配置，或添加 VPN 账号与场景","No scenarios yet. Import a configuration or add a VPN account and scenario."));emptyNote.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);automatic.setVisibility(choices.length()==0?View.GONE:View.VISIBLE);String current=t("未选择","None selected");for(int index=0;index<choices.length();index++){org.json.JSONObject choice=choices.getJSONObject(index);String id=choice.getString("id"),name=choice.getString("name");boolean selected=id.equals(state.getString("selected"));if(selected)current=name;
     org.json.JSONObject scene=HomeCard.byId(profile.optJSONArray("scenarios"),id);if(!auto||expanded)HomeCard.add(cards,HomeCard.icon(scene,profile),name,(!auto&&selected?t("手动选择 · ","Manual selection · "):"")+HomeCard.summary(this,scene,profile),selected,false,()->{if(selected)return;if(TunnelService.settingUp){Toast.makeText(this,t("请先结束账号设置","Finish account setup first."),Toast.LENGTH_SHORT).show();return;}if(TunnelService.active){new AlertDialog.Builder(this).setTitle(t("切换到「","Switch to “")+name+t("」？","”?" )).setMessage(t("新场景准备好后接手，正在进行的下载或通话可能会短暂中断。","The new routing takes over once ready. Downloads or calls in progress may be interrupted briefly.")).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("切换","Switch"),(d,w)->startService(new Intent(this,TunnelService.class).setAction("switch-scenario").putExtra("scenario",id))).show();}else try{MobileSelection.get(this).select(id);refreshSelection();}catch(Exception error){Toast.makeText(this,t("无法保存场景，原配置保留","Could not save the scenario. Your configuration is unchanged."),Toast.LENGTH_LONG).show();}});}
    chosenScenario.setText(current);selectionNote.setText(autoReason(current));disclosureLabel.setText(expanded?t("收起场景","Hide scenarios"):t("展开场景 · 手动调整","Show scenarios · Adjust manually"));disclosureChevron.setText(expanded?"⌃":"⌄");scenarios.setContentDescription(t("当前选择","Current selection")+" · "+current+" · "+selectionNote.getText()+" · "+disclosureLabel.getText());scenarios.setVisibility(auto&&choices.length()>0?View.VISIBLE:View.GONE);
   } catch(Exception ignored){requiredAccount="";homeAccounts.removeAllViews();settingsAccounts.removeAllViews();emptyNote.setText(t("场景暂不可用，请检查配置来源","Scenarios are unavailable. Check the configuration source."));emptyNote.setVisibility(View.VISIBLE);importCard.setVisibility(View.VISIBLE);cards.removeAllViews();scenarios.setVisibility(View.GONE);automatic.setEnabled(false);}
