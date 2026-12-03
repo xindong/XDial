@@ -14,11 +14,16 @@ import libbox.Libbox;
 // Keep the entire profile encrypted: protocol URLs may themselves carry secrets.
 final class ProfileStore {
  private final AtomicFile file,legacy;
+ private final Context context;
  private static final byte[] LIBRARY_AAD="xdial-profile-library-v3".getBytes(StandardCharsets.UTF_8);
  ProfileStore(Context c) {
-  this(c.getNoBackupFilesDir());
+  this(c.getNoBackupFilesDir(),c.getApplicationContext());
  }
  private ProfileStore(File directory) {
+  this(directory,null);
+ }
+ private ProfileStore(File directory,Context context){
+  this.context=context;
   file=new AtomicFile(new File(directory,"profiles.enc"));
   legacy=new AtomicFile(new File(directory,"profile.enc"));
  }
@@ -35,23 +40,76 @@ final class ProfileStore {
   return (javax.crypto.SecretKey)store.getKey("xdial-profile", null);
  }
  void save(String text) throws Exception {
-  synchronized(ProfileStore.class){writeLibrary(Libbox.applyProfileLibraryRuntime(readLibrary(),text));}
+  synchronized(ProfileStore.class){String library=readLibrary();writeEdit(library,Libbox.applyProfileLibraryRuntime(library,text));}
+ }
+ void saveScenarioDraft(String expected,String draft)throws Exception{
+  synchronized(ProfileStore.class){
+   if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection active");
+   String before=readLibrary();EmployeeCatalog catalog=new EmployeeCatalog(before);
+   if(!catalog.full().equals(expected))throw new IOException("Stale scenario draft");
+   ScenarioSubscriptions.runtime(draft);String after=Libbox.applyProfileLibraryRuntime(before,draft);
+   if(catalog.enabled()){EmployeeCatalog next=new EmployeeCatalog(after);if(!next.enabled()||!catalog.members.equals(next.members)||!catalog.settings.toString().equals(next.settings.toString())||!catalog.selected().equals(next.selected()))throw new IOException("Employee catalog changed");}
+   writeLibrary(after);
+  }
  }
  void saveIdleScenario(String text)throws Exception{
-  synchronized(ProfileStore.class){if(TunnelService.active)throw new IOException("Connection is active");writeLibrary(Libbox.applyProfileLibraryRuntime(readLibrary(),text));}
+  synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection is active");ScenarioSubscriptions.runtime(text);save(text);}
+ }
+ void saveIdleResource(String expected,String draft)throws Exception{
+  synchronized(MobileSelection.class){
+   synchronized(ProfileStore.class){
+    if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection is active");
+    if(!expected.equals(load()))throw new IOException("Configuration changed; reopen editor");
+    save(draft);
+   }
+   MobileSelection.invalidate();
+  }
+ }
+ void restoreDefaults()throws Exception{
+  synchronized(MobileSelection.class){synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection active");String seed=CompanyPresetInstaller.bundledProfile(context);if(seed.isEmpty())throw new IOException("Preset missing");String fresh=Libbox.newProfileLibrary(seed);Libbox.profileLibrarySummary(fresh);writeLibrary(fresh);}MobileSelection.invalidate();}
  }
  void saveSelection(String text)throws Exception{
-  synchronized(ProfileStore.class){writeLibrary(Libbox.applyProfileLibrarySelection(readLibrary(),text));}
+  synchronized(ProfileStore.class){String library=readLibrary();writeEdit(library,Libbox.applyProfileLibrarySelection(library,text));}
  }
- String load() throws Exception {synchronized(ProfileStore.class){return Libbox.profileLibraryRuntime(readLibrary());}}
+ private void writeEdit(String before,String after)throws Exception{new EmployeeCatalog(before).guardEdit(after);writeLibrary(after);}
+ EmployeeCatalog catalog()throws Exception{synchronized(ProfileStore.class){return new EmployeeCatalog(readLibrary());}}
+ String load() throws Exception {return catalog().full();}
+ void forgetVpnAccount(String original,String id)throws Exception{
+  org.json.JSONObject draft=new org.json.JSONObject(original),target=null;
+  org.json.JSONArray lines=draft.getJSONArray("lines");
+  for(int index=0;index<lines.length();index++){
+   org.json.JSONObject line=lines.getJSONObject(index);
+   if(!id.equals(line.getString("id")))continue;
+   if(id.isEmpty()||target!=null||!"vpn".equals(line.optString("type")))throw new IOException("Invalid account");
+   target=line;
+  }
+  if(target==null||(target.optString("vpn_username").isEmpty()&&target.optString("vpn_password").isEmpty()))throw new IOException("No saved account");
+  target.remove("vpn_username");target.remove("vpn_password");
+  saveIdleResource(original,draft.toString());
+ }
+ void setEmployeeCatalog(boolean enabled)throws Exception{
+  synchronized(ProfileStore.class){
+   if(TunnelService.active)throw new IOException("Disconnect before changing scenario catalogs");
+   String before=readLibrary(),after=new EmployeeCatalog(before).toggle(before,enabled);if(!after.equals(before))writeLibrary(after);
+  }
+ }
  String librarySnapshot()throws Exception{synchronized(ProfileStore.class){return readLibrary();}}
  String remoteSource(String id)throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibraryRemoteSource(readLibrary(),id);}}
  String summary()throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibrarySummary(readLibrary());}}
  String prepareTailscale()throws Exception{
-  synchronized(ProfileStore.class){org.json.JSONObject result=new org.json.JSONObject(Libbox.prepareProfileLibraryTailscaleSetup(readLibrary()));writeLibrary(result.getString("library"));return result.getString("line_id");}
+  synchronized(ProfileStore.class){String before=readLibrary();if(new EmployeeCatalog(before).enabled())throw new IOException("Switch to all scenarios before account setup");org.json.JSONObject result=new org.json.JSONObject(Libbox.prepareProfileLibraryTailscaleSetup(before));writeLibrary(result.getString("library"));return result.getString("line_id");}
  }
  void selectSource(String id)throws Exception{synchronized(ProfileStore.class){writeLibrary(Libbox.selectProfileLibrarySource(readLibrary(),id));}}
- void removeSource(String id)throws Exception{synchronized(ProfileStore.class){writeLibrary(Libbox.removeProfileLibrarySource(readLibrary(),id));}}
+ void removeSource(String id)throws Exception{
+  synchronized(ProfileStore.class){
+   String before=readLibrary();EmployeeCatalog catalog=new EmployeeCatalog(before);
+   boolean removesCatalog=catalog.settings!=null&&id.equals(catalog.settings.optString("source"));
+   if(removesCatalog&&catalog.enabled())throw new IOException("Switch to all scenarios before removing the preset");
+   String after=Libbox.removeProfileLibrarySource(before,id);
+   if(removesCatalog){org.json.JSONObject runtime=new org.json.JSONObject(Libbox.profileLibraryRuntime(after));runtime.remove(EmployeeCatalog.KEY);after=Libbox.applyProfileLibraryRuntime(after,runtime.toString());}
+   writeLibrary(after);
+  }
+ }
  String identityNamespace(String base,String namespace)throws Exception{
   synchronized(ProfileStore.class){return Libbox.resolveProfileLibraryIdentityNamespace(readLibrary(),base,namespace);}
  }
@@ -59,16 +117,37 @@ final class ProfileStore {
   synchronized(ProfileStore.class){return Libbox.previewNativeProfileImport(readLibrary(),content,name,updatingID);}
  }
  void commitPreview(String preview)throws Exception{
-  synchronized(ProfileStore.class){if(TunnelService.active)throw new IOException("Connection is active");writeLibrary(Libbox.commitProfileLibraryPreview(readLibrary(),preview));}
+  synchronized(ProfileStore.class){if(TunnelService.active)throw new IOException("Connection is active");String before=readLibrary();writeEdit(before,Libbox.commitProfileLibraryPreview(before,preview));}
+ }
+ String previewCompanyPreset(CompanyPreset preset)throws Exception{
+  synchronized(ProfileStore.class){
+   String before=readLibrary();
+   org.json.JSONObject preview=new org.json.JSONObject(Libbox.previewNativeProfileImport(before,preset.profile.toString(),CompanyPreset.NAME,""));
+   String candidate=preset.apply(preview.getString("library"),preview.getString("source_id"));
+   String editing=new org.json.JSONObject(Libbox.profileLibrarySummary(before)).getString("editing_id");
+   preview.put("library",Libbox.selectProfileLibrarySource(candidate,editing));return preview.toString();
+  }
+ }
+ void repairCompanyPreset(CompanyPreset preset,String sourceID)throws Exception{
+  synchronized(ProfileStore.class){
+   if(TunnelService.active)throw new IOException("Connection is active");
+   String before=readLibrary(),after=preset.apply(before,sourceID);
+   if(!before.equals(after))writeLibrary(after);
+  }
+ }
+ private static boolean storeAbsent(AtomicFile store){
+  File base=store.getBaseFile();
+  for(String suffix:new String[]{"",".bak",".new"})if(!java.nio.file.Files.notExists(new File(base+suffix).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))return false;
+  return true;
  }
  private String readLibrary()throws Exception{
-  byte[] bytes;
-  try{bytes=file.readFully();}catch(FileNotFoundException missing){
-   if(file.getBaseFile().exists())throw new IOException("Configuration storage inaccessible");
-   String original="";try{original=decrypt(readLegacy(),false);}catch(FileNotFoundException noLegacy){if(legacy.getBaseFile().exists()||new File(legacy.getBaseFile()+".bak").exists())throw new IOException("Legacy configuration inaccessible");}
-   String library=Libbox.newProfileLibrary(original);writeLibrary(library);return library;
+  if(!storeAbsent(file)){
+   String library=decrypt(file.readFully(),true);Libbox.profileLibrarySummary(library);return library;
   }
-  String library=decrypt(bytes,true);Libbox.profileLibrarySummary(library);return library;
+  String initial;
+  if(!storeAbsent(legacy))initial=decrypt(readLegacy(),false);
+  else initial=context==null?"":CompanyPresetInstaller.initialProfile(context);
+  String library=Libbox.newProfileLibrary(initial);writeLibrary(library);return library;
  }
  private byte[] readLegacy()throws Exception{
   // AtomicFile.openRead may restore/delete legacy backups. Migration reads the
