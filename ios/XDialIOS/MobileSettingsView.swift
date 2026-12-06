@@ -106,8 +106,8 @@ struct MobileSettingsView: View {
                     Text(app.tr("连接", "Connection"))
                 } footer: {
                     Text(app.tr(
-                        "打开 XDial 时连接一次；手动断开后，切到后台再回来不会重新连接。开启「换网络后自动连回」后，首次连接遇到断网或超时，iOS 也会在网络恢复时按需重连。手动断开会取消。",
-                        "XDial connects once when it opens; after a manual disconnect, returning to it does not reconnect. With network-change reconnect enabled, iOS also retries on demand after an initial network failure. Disconnect manually to cancel."
+                        "开启「打开 XDial 后自动连接」时，打开应用会连接一次。开启「换网络后自动连回」时，首次连接遇到断网或超时，会在网络恢复后重试。手动断开会取消重连；切到后台再回来也不会重新连接。",
+                        "With connect on open enabled, XDial connects once when it opens. With network-change reconnect enabled, if the first connection loses network access or times out, XDial retries when the network recovers. Disconnecting manually cancels the retry; returning to the app does not reconnect."
                     ))
                 }
 

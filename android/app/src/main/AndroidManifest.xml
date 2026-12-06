@@ -4,6 +4,7 @@
  <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+ <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
@@ -12,8 +13,12 @@
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
+  <activity android:name=".LinesRulesActivity" android:exported="false"/>
+  <activity android:name=".CloudHostActivity" android:exported="false" android:windowSoftInputMode="stateAlwaysHidden|adjustResize"/>
+  <activity android:name=".AddSubscriptionActivity" android:exported="false" android:theme="@style/SubscriptionSheetTheme" android:windowSoftInputMode="stateAlwaysHidden|adjustResize"/>
   <activity android:name=".OfflineRulesActivity" android:exported="false"/>
   <activity android:name=".ScenariosActivity" android:exported="false"/>
+  <activity android:name=".LocationScenariosActivity" android:exported="false"/>
   <activity android:name=".ProfileSourcesActivity" android:exported="false"/>
   <service android:name=".TunnelService" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="systemExempted">
    <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
