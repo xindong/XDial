@@ -31,7 +31,24 @@ public final class MainActivity extends LocalizedActivity {
   LinearLayout foot=new LinearLayout(this);foot.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams footer=new LinearLayout.LayoutParams(-1,-2);footer.topMargin=dp(8);panel.addView(foot,footer);disclosureLabel=disclosureText(foot,14,accent,true);disclosureLabel.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));disclosureChevron=disclosureText(foot,16,accent,true);disclosureChevron.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
   panel.setFocusable(true);panel.setOnClickListener(view->{expanded=!expanded;refreshSelection();});return panel;
  }
- private LinearLayout cards;
+ private LinearLayout cards,suggestion;
+ private TextView suggestionTitle;
+ private String suggestedId="";
+ private void respondToSuggestion(boolean accept){
+  if(suggestedId.isEmpty())return;
+  startService(new Intent(this,TunnelService.class).setAction("respond-suggestion")
+    .putExtra("scenario",suggestedId).putExtra("accept",accept));
+ }
+ private void addSuggestionCard(LinearLayout parent){
+  suggestion=new LinearLayout(this);suggestion.setOrientation(1);suggestion.setPadding(dp(16),dp(12),dp(16),dp(12));
+  suggestion.setBackground(HomeCard.shape(getColor(R.color.home_card_surface),dp(16)));parent.addView(suggestion);
+  suggestionTitle=disclosureText(suggestion,17,getColor(R.color.home_card_ink),true);
+  disclosureText(suggestion,14,getColor(R.color.home_card_secondary),false).setText(t("当前网络匹配另一个场景。","The current network matches another scenario."));
+  LinearLayout actions=new LinearLayout(this);suggestion.addView(actions);
+  Button change=accountAction(t("切换","Switch")),later=accountAction(t("暂不","Not Now"));
+  actions.addView(change);actions.addView(later);change.setOnClickListener(v->respondToSuggestion(true));later.setOnClickListener(v->respondToSuggestion(false));
+  suggestion.setVisibility(View.GONE);
+ }
  private LinearLayout homeAccounts,settingsAccounts,settingsAccountSection;
  private boolean expanded;
  private Button card(LinearLayout container,String label,Runnable action){
@@ -91,7 +108,6 @@ public final class MainActivity extends LocalizedActivity {
  }
  private void syncDuration(){long since=TunnelService.connectedSince;hint.setVisibility(since==0?View.VISIBLE:View.GONE);hint.setText(TunnelService.active?t("轻点拨盘取消","Tap the dial to cancel"):t("轻点拨盘连接","Tap the dial to connect"));if(since==0){duration.stop();duration.setVisibility(View.GONE);}else if(duration.getVisibility()!=View.VISIBLE||duration.getBase()!=since){duration.setBase(since);duration.setVisibility(View.VISIBLE);duration.start();}}
  private void option(SettingsForm form,LinearLayout layout,String label,String key){Switch control=form.toggle(layout,label);control.setChecked(ConnectionOptions.enabled(this,key));control.setOnCheckedChangeListener((button,checked)->ConnectionOptions.set(this,key,checked));}
- private String pendingSetupLine="";
  private boolean lastActive;
  private long lastSelectionRevision;
  private TextView connectionStatus;
@@ -125,6 +141,7 @@ public final class MainActivity extends LocalizedActivity {
   });
   FrameLayout accessory=new FrameLayout(this);hero.addView(accessory,new LinearLayout.LayoutParams(-1,dp(70)));rate=new TextView(this);rate.setGravity(Gravity.CENTER);rate.setTypeface(android.graphics.Typeface.MONOSPACE);rate.setPadding(dp(16),0,dp(16),0);rate.setBackground(HomeCard.shape(dark?0xff344247:0xfffafcfc,dp(24)));rate.setVisibility(View.GONE);accessory.addView(rate,new FrameLayout.LayoutParams(-2,dp(38),Gravity.CENTER));signIn=new Button(this);signIn.setAllCaps(false);signIn.setTextSize(17);signIn.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));signIn.setTextColor(getColor(R.color.home_card_surface));signIn.setStateListAnimator(null);signIn.setBackgroundTintList(null);signIn.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),HomeCard.shape(getColor(R.color.home_card_accent),dp(16)),null));signIn.setVisibility(View.GONE);signIn.setOnClickListener(view->{if(!requiredAccount.isEmpty())accountPage(requiredAccount);});accessory.addView(signIn,new FrameLayout.LayoutParams(-1,dp(54),Gravity.CENTER));
   problemCard=card(hero,t("连接问题  ›","Connection problem  ›"),()->{HomeProblem issue=TunnelService.homeProblem;if(issue!=null)new AlertDialog.Builder(this).setTitle(issue.title(this)).setMessage(issue.detail(this)).setNegativeButton(t("知道了","Got it"),(dialog,which)->{dismissedProblem=issue;renderHero();}).setPositiveButton(t("再试一次","Try again"),(dialog,which)->{if(!TunnelService.active)dial.performClick();}).show();});problemCard.setVisibility(View.GONE);
+  addSuggestionCard(hero);
   LinearLayout routing=new LinearLayout(this);routing.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams routeParams=new LinearLayout.LayoutParams(-1,-2);choices.addView(routing,routeParams);routing.addView(section(t("上网方式","Routing")),new LinearLayout.LayoutParams(0,-2,1));
   automatic=new Switch(this);automatic.setTextSize(14);automatic.setText(t("自动","Auto"));routing.addView(automatic);
   scenarios=scenarioDisclosure(choices,dark);cards=new LinearLayout(this);cards.setOrientation(1);choices.addView(cards);
@@ -216,7 +233,7 @@ public final class MainActivity extends LocalizedActivity {
  private void confirmWithoutWifi(){new AlertDialog.Builder(this).setTitle(t("Wi-Fi 自动选择不可用","Automatic Wi-Fi selection is unavailable")).setMessage(t("读取 Wi-Fi 名称需要精确位置权限和系统定位开关。继续后只能按地区判断；也可以返回设置权限或手动选择场景。","Reading Wi-Fi names requires precise location permission and Location turned on. Continue to select by region only, or go back to change permissions or choose a scenario manually."))
   .setNegativeButton(t("返回","Go back"),null).setPositiveButton(t("仅按地区继续","Continue by region only"),(d,w)->startConnection()).show();}
  @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==ConnectionAlertSettings.PERMISSION_REQUEST){alertSettings.refresh();return;}if(request==2){refreshSelection();if(connectAfterLocation){connectAfterLocation=false;if(locationAvailable())startConnection();else confirmWithoutWifi();}}}
- @Override protected void onActivityResult(int request,int result,Intent data) { super.onActivityResult(request,result,data); if(request==1 && result==RESULT_OK) connect();if(request==3 && result==RESULT_OK)startTailscale(); }
+ @Override protected void onActivityResult(int request,int result,Intent data) { super.onActivityResult(request,result,data); if(request==1 && result==RESULT_OK) connect(); }
  private void chooseScenario() {
   if(TunnelService.settingUp){Toast.makeText(this,t("请先结束账号设置","Finish account setup first."),Toast.LENGTH_SHORT).show();return;}
   try {
@@ -328,60 +345,6 @@ public final class MainActivity extends LocalizedActivity {
    page.setOnDismissListener(dialog->pass.getText().clear());page.show();window.setLayout(-1,-1);
   }catch(Exception failure){Toast.makeText(this,t("无法读取账号，请重新打开配置","Could not load the account. Reopen the configuration."),Toast.LENGTH_LONG).show();}
  }
- private void tailscale(){
-  if(TunnelService.settingUp){showTailscale();return;}
-  if(TunnelService.active){Toast.makeText(this,t("请先断开再设置 Tailscale","Disconnect before setting up Tailscale."),Toast.LENGTH_SHORT).show();return;}
-  new AlertDialog.Builder(this).setTitle("Tailscale").setMessage(t("准备登录并发现可用出口节点。此步骤不会接管设备流量；身份密钥加密保存在本机。","Sign in to discover available exit nodes. Setup does not route device traffic. Identity keys are stored encrypted on this device."))
-   .setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("开始设置","Start setup"),(d,w)->{
-    try{
-     pendingSetupLine=new ProfileStore(this).prepareTailscale();MobileSelection.invalidate();refreshSelection();
-     Intent consent=VpnService.prepare(this);if(consent!=null)startActivityForResult(consent,3);else startTailscale();
-    }catch(Exception error){Toast.makeText(this,t("无法准备 Tailscale，请检查配置与本机存储","Could not start Tailscale setup. Check your configuration and device storage."),Toast.LENGTH_LONG).show();}
-   }).show();
- }
- private void startTailscale(){
-  if(pendingSetupLine.isEmpty())return;
-  startForegroundService(new Intent(this,TunnelService.class).setAction("tailscale-setup").putExtra("line",pendingSetupLine));
-  handler.postDelayed(()->{if(!isFinishing())showTailscale();},500);
- }
- private void showTailscale(){
-  LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(24),0,dp(24),0);
-  TextView info=new TextView(this);content.addView(info);
-  Button login=new Button(this);login.setText(t("获取登录链接","Get sign-in link"));content.addView(login);
-  Button browser=new Button(this);browser.setText(t("在浏览器中登录","Sign in with browser"));content.addView(browser);
-  Button nodes=new Button(this);nodes.setText(t("选择出口节点","Choose exit node"));content.addView(nodes);
-  Button logout=new Button(this);logout.setText(t("退出 Tailscale 登录","Sign out of Tailscale"));content.addView(logout);
-  logout.setOnClickListener(v->new AlertDialog.Builder(this).setMessage(t("退出本机 Tailscale 登录？已保存的场景会保留，下次连接需要重新登录。","Sign out of Tailscale on this device? Your scenarios will be kept. You’ll need to sign in again the next time you connect."))
-   .setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("退出登录","Sign out"),(d,w)->startService(new Intent(this,TunnelService.class).setAction("tailscale-logout"))).show());
-  final String[] authURL={""};
-  login.setOnClickListener(v->startService(new Intent(this,TunnelService.class).setAction("tailscale-login")));
-  browser.setOnClickListener(v->{
-   if(!Libbox.validateTailscaleAuthURL(authURL[0]))return;
-   try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(authURL[0])));}catch(Exception error){Toast.makeText(this,t("没有可用浏览器，请安装浏览器后重试","No browser is available. Install one and try again."),Toast.LENGTH_LONG).show();}
-  });
-  nodes.setOnClickListener(v->{
-   try{
-    org.json.JSONArray all=new org.json.JSONObject(TunnelService.tailscaleStatus).getJSONArray("exit_nodes");
-    java.util.ArrayList<String> names=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
-    for(int i=0;i<all.length();i++){org.json.JSONObject node=all.getJSONObject(i);if(node.optBoolean("online")){names.add(node.getString("name"));ids.add(node.getString("id"));}}
-    if(ids.isEmpty()){Toast.makeText(this,t("没有在线出口，请在 Tailscale 管理端启用出口节点","No exit nodes are online. Enable an exit node in the Tailscale admin console."),Toast.LENGTH_LONG).show();return;}
-    new AlertDialog.Builder(this).setTitle(t("在线出口节点","Online exit nodes")).setItems(names.toArray(new String[0]),(d,index)->startService(new Intent(this,TunnelService.class).setAction("tailscale-select").putExtra("node",ids.get(index)))).setNegativeButton(t("取消","Cancel"),null).show();
-   }catch(Exception error){Toast.makeText(this,t("节点列表暂不可用，请稍后重试","The node list is unavailable. Try again later."),Toast.LENGTH_LONG).show();}
-  });
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(t("Tailscale 账号","Tailscale account")).setView(content).setNegativeButton(t("收起","Close"),null)
-   .setNeutralButton(t("结束设置","End setup"),(d,w)->startService(new Intent(this,TunnelService.class).setAction("stop"))).create();
-  Runnable update=new Runnable(){public void run(){
-   if(!dialog.isShowing())return;
-   String backend="";authURL[0]="";
-   try{org.json.JSONObject status=new org.json.JSONObject(TunnelService.tailscaleStatus);backend=status.optString("backend_state");authURL[0]=status.optString("auth_url");}catch(Exception ignored){}
-   String label=backend.equals("Running")?t("已登录，可选择出口节点","Signed in. Choose an exit node."):backend.equals("NeedsMachineAuth")?t("请在 Tailscale 管理端批准此设备","Approve this device in the Tailscale admin console."):backend.equals("NeedsLogin")?t("等待浏览器登录","Waiting for browser sign-in"):t("正在准备账号连接","Preparing account connection");
-   info.setText(TunnelService.settingUp?label+"\n"+ServiceText.display(MainActivity.this,TunnelService.setupMessage):ServiceText.display(MainActivity.this,TunnelService.state));
-   login.setEnabled(TunnelService.settingUp&&!backend.equals("Running"));browser.setEnabled(TunnelService.settingUp&&Libbox.validateTailscaleAuthURL(authURL[0]));nodes.setEnabled(TunnelService.settingUp&&backend.equals("Running"));logout.setEnabled(TunnelService.settingUp&&backend.equals("Running"));
-   handler.postDelayed(this,500);
-  }};
-  dialog.setOnShowListener(d->{dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);handler.post(update);});
-  dialog.setOnDismissListener(d->{handler.removeCallbacks(update);authURL[0]="";refreshSelection();});dialog.show();
- }
  private String autoReason(String current){
   String reason=TunnelService.homeObservation;
   if(reason.equals("place"))return t("位于此场景登记的地点","At a place saved for this scenario");
@@ -389,6 +352,7 @@ public final class MainActivity extends LocalizedActivity {
   if(reason.equals("wifi"))return t("已连上场景登记的 Wi-Fi","On a Wi-Fi registered for this scenario");
   if(reason.equals("wifi_pending"))return t("暂时读不到 Wi-Fi 名称，保留当前场景","Wi-Fi name unavailable. Keeping the current scenario.");
   if(reason.startsWith("region:")){String country=new java.util.Locale("",reason.substring(7)).getDisplayCountry(getResources().getConfiguration().getLocales().get(0));return t("网络出口地区：","Network exit region: ")+country;}
+  if(reason.startsWith("suggest:"))return t("当前网络匹配另一个场景","The current network matches another scenario");
   if(reason.equals("unknown"))return t("未识别当前网络，暂沿用「","Network unidentified. Keeping “")+current+t("」","”");
   return t("等待判断当前网络","Waiting to identify the current network");
  }
@@ -402,8 +366,12 @@ public final class MainActivity extends LocalizedActivity {
    boolean employee=state.optBoolean("employeeCatalogEnabled");employeeHome=employee;
    if(employee&&preferred.isEmpty())for(int index=0;index<choices.length()&&preferred.isEmpty();index++)preferred=scenarioAccount(profile,choices.getJSONObject(index).getString("id"));refreshAccounts(profile,preferred);boolean companyPreset=new java.io.File(getNoBackupFilesDir(),"test-preset.json").isFile();importCard.setText(companyPreset?t("管理公司场景  ›","Manage company scenarios  ›"):t("导入场景与配置  ›","Import scenarios and configuration  ›"));importCard.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);emptyNote.setText(t("还没有场景 · 导入配置，或添加 VPN 账号与场景","No scenarios yet. Import a configuration or add a VPN account and scenario."));emptyNote.setVisibility(choices.length()==0?View.VISIBLE:View.GONE);automatic.setVisibility(choices.length()==0?View.GONE:View.VISIBLE);String current=t("未选择","None selected");for(int index=0;index<choices.length();index++){org.json.JSONObject choice=choices.getJSONObject(index);String id=choice.getString("id"),name=choice.getString("name");boolean selected=id.equals(state.getString("selected"));if(selected)current=name;
     org.json.JSONObject scene=HomeCard.byId(profile.optJSONArray("scenarios"),id);if(!auto||expanded)HomeCard.add(cards,HomeCard.icon(scene,profile),name,(!auto&&selected?t("手动选择 · ","Manual selection · "):"")+HomeCard.summary(this,scene,profile),selected,false,()->{if(selected)return;if(TunnelService.settingUp){Toast.makeText(this,t("请先结束账号设置","Finish account setup first."),Toast.LENGTH_SHORT).show();return;}if(TunnelService.active){new AlertDialog.Builder(this).setTitle(t("切换到「","Switch to “")+name+t("」？","”?" )).setMessage(t("新场景准备好后接手，正在进行的下载或通话可能会短暂中断。","The new routing takes over once ready. Downloads or calls in progress may be interrupted briefly.")).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("切换","Switch"),(d,w)->startService(new Intent(this,TunnelService.class).setAction("switch-scenario").putExtra("scenario",id))).show();}else try{MobileSelection.get(this).select(id);refreshSelection();}catch(Exception error){Toast.makeText(this,t("无法保存场景，原配置保留","Could not save the scenario. Your configuration is unchanged."),Toast.LENGTH_LONG).show();}});}
+   suggestedId=state.optString("suggested");
+   boolean showSuggestion=auto&&TunnelService.connectedSince!=0&&!suggestedId.isEmpty()&&TunnelService.homeObservation.equals("suggest:"+suggestedId);
+   if(showSuggestion){String name=HomeCard.byId(profile.optJSONArray("scenarios"),suggestedId).optString("name");suggestionTitle.setText(t("建议切到「","Switch to “")+name+t("」","”?"));}
+   suggestion.setVisibility(showSuggestion?View.VISIBLE:View.GONE);
    chosenScenario.setText(current);selectionNote.setText(autoReason(current));disclosureLabel.setText(expanded?t("收起场景","Hide scenarios"):t("展开场景 · 手动调整","Show scenarios · Adjust manually"));disclosureChevron.setText(expanded?"⌃":"⌄");scenarios.setContentDescription(t("当前选择","Current selection")+" · "+current+" · "+selectionNote.getText()+" · "+disclosureLabel.getText());scenarios.setVisibility(auto&&choices.length()>0?View.VISIBLE:View.GONE);
-  } catch(Exception ignored){requiredAccount="";homeAccounts.removeAllViews();settingsAccounts.removeAllViews();emptyNote.setText(t("场景暂不可用，请检查配置来源","Scenarios are unavailable. Check the configuration source."));emptyNote.setVisibility(View.VISIBLE);importCard.setVisibility(View.VISIBLE);cards.removeAllViews();scenarios.setVisibility(View.GONE);automatic.setEnabled(false);}
+  } catch(Exception ignored){suggestion.setVisibility(View.GONE);requiredAccount="";homeAccounts.removeAllViews();settingsAccounts.removeAllViews();emptyNote.setText(t("场景暂不可用，请检查配置来源","Scenarios are unavailable. Check the configuration source."));emptyNote.setVisibility(View.VISIBLE);importCard.setVisibility(View.VISIBLE);cards.removeAllViews();scenarios.setVisibility(View.GONE);automatic.setEnabled(false);}
   finally{settingsAccountSection.setVisibility(settingsAccounts.getChildCount()==0?View.GONE:View.VISIBLE);refreshingSelection=false;}
  }
  @Override protected void onPostResume(){super.onPostResume();if(!connectOnLaunch)return;connectOnLaunch=false;if(TunnelService.active||!requiredAccount.isEmpty()||VpnService.prepare(this)!=null)return;try{if(MobileSelection.get(this).snapshot().getJSONArray("choices").length()>0)connect();}catch(Exception ignored){}}

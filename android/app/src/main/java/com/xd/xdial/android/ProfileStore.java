@@ -96,9 +96,6 @@ final class ProfileStore {
  String librarySnapshot()throws Exception{synchronized(ProfileStore.class){return readLibrary();}}
  String remoteSource(String id)throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibraryRemoteSource(readLibrary(),id);}}
  String summary()throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibrarySummary(readLibrary());}}
- String prepareTailscale()throws Exception{
-  synchronized(ProfileStore.class){String before=readLibrary();if(new EmployeeCatalog(before).enabled())throw new IOException("Switch to all scenarios before account setup");org.json.JSONObject result=new org.json.JSONObject(Libbox.prepareProfileLibraryTailscaleSetup(before));writeLibrary(result.getString("library"));return result.getString("line_id");}
- }
  void selectSource(String id)throws Exception{synchronized(ProfileStore.class){writeLibrary(Libbox.selectProfileLibrarySource(readLibrary(),id));}}
  void removeSource(String id)throws Exception{
   synchronized(ProfileStore.class){

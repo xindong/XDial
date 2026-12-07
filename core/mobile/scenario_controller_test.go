@@ -125,3 +125,60 @@ func TestIncompleteSelectedScenarioDoesNotBlockPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSurveyBounceGuardScopedToUnderlay(t *testing.T) {
+	c := controller(t)
+	c.SetConnected(true)
+	c.CompleteSurvey(c.BeginNetworkSurvey(1), "Office", "", 1)
+	c.CompleteSurvey(c.BeginNetworkSurvey(2), "Guest", "JP", 2)
+	if c.state.Pending == nil {
+		t.Fatal("guest handover missing")
+	}
+	if err := c.Commit(c.state.Pending.Token, 2); err != nil {
+		t.Fatal(err)
+	}
+	c.CompleteSurvey(c.BeginNetworkSurvey(2), "Office", "", 3)
+	if c.state.Pending != nil {
+		t.Fatal("same underlay bypassed bounce guard")
+	}
+	c.CompleteSurvey(c.BeginNetworkSurvey(3), "Office", "", 4)
+	if c.state.Pending == nil || c.state.Pending.ScenarioID != "office" {
+		t.Fatal("office handover suppressed")
+	}
+}
+
+func TestSameNetworkSuggestionResponse(t *testing.T) {
+	c := controller(t)
+	c.SetConnected(true)
+	observe := func(ssid string) {
+		_, err := c.CompleteSurvey(c.BeginNetworkSurvey(1), ssid, "JP", 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("Guest")
+	if err := c.Commit(c.state.Pending.Token, 1000); err != nil {
+		t.Fatal(err)
+	}
+	observe("Office")
+	if c.state.Suggested != "office" || c.state.Pending != nil {
+		t.Fatal("expected suggestion without switch")
+	}
+	c.RespondToSuggestion("office", false)
+	observe("Office")
+	if c.state.Suggested != "" || c.state.Active != "home" {
+		t.Fatal("dismissed suggestion returned")
+	}
+	observe("Guest")
+	observe("Office")
+	if token, _ := c.RespondToSuggestion("abroad", true); token != 0 {
+		t.Fatal("accepted stale target")
+	}
+	token, err := c.RespondToSuggestion("office", true)
+	if err != nil || token == 0 || c.state.Active != "home" {
+		t.Fatal("accept must prepare before switching")
+	}
+	if err = c.Commit(token, 1001); err != nil || c.state.Active != "office" || !c.state.Automatic {
+		t.Fatal("accepted switch lost automatic mode")
+	}
+}

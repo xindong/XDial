@@ -68,6 +68,8 @@ type scenarioChoice struct {
 	Name string `json:"name"`
 }
 type scenarioState struct {
+	Suggested string `json:"suggested,omitempty"`
+
 	Selected  string            `json:"selected"`
 	Active    string            `json:"active,omitempty"`
 	Automatic bool              `json:"automatic"`
@@ -84,14 +86,16 @@ type scenarioDeparture struct {
 // never changes the active selection: commit only after the host transaction
 // succeeds, abort on failure. Pass a monotonic millisecond clock for cooldowns.
 type ScenarioController struct {
-	mu         sync.Mutex
-	profile    map[string]json.RawMessage
-	scenarios  []config.Scenario
-	regions    map[string]string
-	state      scenarioState
-	next       int64
-	survey     int64
-	departures []scenarioDeparture
+	mu            sync.Mutex
+	profile       map[string]json.RawMessage
+	scenarios     []config.Scenario
+	regions       map[string]string
+	state         scenarioState
+	next          int64
+	survey        int64
+	dismissed     string
+	surveyNetwork int64
+	departures    []scenarioDeparture
 }
 
 func NewScenarioController(profileJSON, regionsJSON string, automatic bool) (*ScenarioController, error) {
@@ -130,6 +134,7 @@ func (c *ScenarioController) SetAutomatic(enabled bool) error {
 	if c.state.Pending != nil {
 		return fmt.Errorf("scenario transaction pending")
 	}
+	c.clearSuggestion()
 	c.state.Automatic = enabled
 	c.survey++
 	return nil
@@ -140,6 +145,7 @@ func (c *ScenarioController) SetConnected(connected bool) error {
 	if c.state.Pending != nil {
 		return fmt.Errorf("scenario transaction pending")
 	}
+	c.clearSuggestion()
 	if connected {
 		c.state.Active = c.state.Selected
 	} else {
@@ -150,6 +156,20 @@ func (c *ScenarioController) SetConnected(connected bool) error {
 func (c *ScenarioController) BeginSurvey() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.survey++
+	return c.survey
+}
+
+// BeginNetworkSurvey scopes bounce protection to a physical Android network.
+// The handle is stable across DNS and validation changes on the same network.
+func (c *ScenarioController) BeginNetworkSurvey(handle int64) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if handle != 0 && handle != c.surveyNetwork {
+		c.clearSuggestion()
+		c.departures = nil
+		c.surveyNetwork = handle
+	}
 	c.survey++
 	return c.survey
 }
@@ -171,6 +191,10 @@ func (c *ScenarioController) CompleteSurvey(ticket int64, ssid, country string, 
 	// Consume the ticket even when no decision was available.
 	c.survey++
 	pick := pickScenario(c.scenarios, c.regions, ssid, country)
+	c.state.Suggested = ""
+	if pick == nil || pick.ScenarioID != c.dismissed {
+		c.dismissed = ""
+	}
 	if pick == nil || pick.ScenarioID == c.state.Selected {
 		return c.snapshot(), nil
 	}
@@ -184,15 +208,41 @@ func (c *ScenarioController) CompleteSurvey(ticket int64, ssid, country string, 
 	if c.state.Active != "" {
 		for _, entry := range live {
 			if entry.from == pick.ScenarioID {
+				if pick.ScenarioID != c.dismissed {
+					c.state.Suggested = pick.ScenarioID
+				}
 				return c.snapshot(), nil
 			}
 		}
 	}
 	return c.propose(pick.ScenarioID, true)
 }
+func (c *ScenarioController) clearSuggestion() {
+	c.state.Suggested = ""
+	c.dismissed = ""
+}
+
+func (c *ScenarioController) RespondToSuggestion(target string, accept bool) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if target == "" || c.state.Suggested != target || !c.state.Automatic || c.state.Active == "" || c.state.Pending != nil {
+		return 0, nil
+	}
+	if !accept {
+		c.dismissed = target
+		c.state.Suggested = ""
+		return 0, nil
+	}
+	if _, err := c.propose(target, true); err != nil {
+		return 0, err
+	}
+	return c.state.Pending.Token, nil
+}
+
 func (c *ScenarioController) SelectScenario(target string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.clearSuggestion()
 	if target == c.state.Selected && c.state.Pending == nil {
 		// Reaffirming the visible scenario is still an explicit manual intent.
 		c.state.Automatic = false
@@ -219,6 +269,7 @@ func (c *ScenarioController) propose(target string, automatic bool) (string, err
 		c.state.Automatic = false
 		c.survey++
 	}
+	c.clearSuggestion()
 	c.next++
 	c.state.Pending = &scenarioProposal{c.next, target, automatic}
 	return c.snapshot(), nil

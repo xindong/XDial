@@ -79,7 +79,12 @@ final class LineEditor {
   ScrollView scroll=new ScrollView(host);root.addView(scroll,-1,-1);LinearLayout content=new LinearLayout(host);content.setOrientation(1);content.setPadding(dp(16),0,dp(16),dp(24));scroll.addView(content);form=new SettingsForm(content,dark);
   fields=form.group(host.t("基本信息","Basics"));field("name","名称","Name");String type=line.optString("type"),prefix=type.equals("shadowsocks")?"ss":type;
   form.detail(fields,host.t("类型","Type"),typeName(type),R.drawable.settings_info,null);enabled=form.toggle(fields,host.t("启用","Enabled"));enabled.setChecked(line.optBoolean("enabled"));enabled.setOnCheckedChangeListener((button,on)->changed());fields=form.group(typeName(type));
-  if(type.equals("tailscale")){field("tailscale_exit_node","出口节点（可选）","Exit node (optional)");option("tailscale_magic_dns","使用 MagicDNS","Use MagicDNS");}
+  if(type.equals("tailscale")){field("tailscale_exit_node","出口节点（可选）","Exit node (optional)");option("tailscale_magic_dns","使用 MagicDNS","Use MagicDNS");
+   form.action(fields,host.t("登录与出口节点","Sign-in and exit node"),()->{
+    if(dirty){submit(dialog,false);if(dialog.isShowing())return;}else dialog.dismiss();
+    host.tailscale(line.optString("id"),inputs.get("name").getText().toString());
+   });
+  }
   else if(type.equals("ss")||java.util.Arrays.asList(TYPES).contains(type)){
    field(prefix+"_server","服务器","Server");if(!type.equals("vpn"))field(prefix+"_port","端口","Port");
    if(type.equals("vpn"))field("vpn_username","用户名","Username");if(prefix.equals("ss"))field("ss_method","加密方法","Cipher method");

@@ -23,13 +23,14 @@ func RetrySeconds(attemptsUsed int) int {
 // budget. Hosts provide opaque OS network identities and execute one attempt at
 // a time. It never selects interfaces, resolves names or opens sockets.
 type ConnectionController struct {
-	mu       sync.Mutex
-	desired  bool
-	network  string
-	epoch    int64
-	phase    string
-	failures int
-	retryAt  int64
+	mu          sync.Mutex
+	desired     bool
+	network     string
+	epoch       int64
+	phase       string
+	failures    int
+	retryAt     int64
+	established bool
 }
 
 type connectionState struct {
@@ -49,6 +50,7 @@ func (c *ConnectionController) RequestConnection(enabled bool) {
 		return
 	}
 	c.desired = enabled
+	c.established = false
 	c.epoch++
 	c.failures = 0
 	c.retryAt = 0
@@ -58,7 +60,9 @@ func (c *ConnectionController) ready() {
 	if !c.desired {
 		c.phase = "disconnected"
 	} else if c.network == "" {
-		c.phase = "waiting_network"
+		if c.phase != "waiting_initial_network" {
+			c.phase = "waiting_network"
+		}
 	} else {
 		c.phase = "ready"
 	}
@@ -79,12 +83,22 @@ func (c *ConnectionController) ObserveUnderlay(identity string) {
 	c.ready()
 }
 
+// RestartConnected replaces a running session within the same connection intent.
+func (c *ConnectionController) RestartConnected() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phase == "connected" {
+		c.epoch++
+		c.ready()
+	}
+}
+
 // NetworkBecameReachable wakes a parked attempt when OS reachability returns on
 // the same interface. A healthy or in-flight session keeps its lease.
 func (c *ConnectionController) NetworkBecameReachable() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.desired || c.network == "" || (c.phase != "waiting_network" && c.phase != "backoff") {
+	if !c.desired || c.network == "" || (c.phase != "waiting_network" && c.phase != "waiting_initial_network" && c.phase != "backoff") {
 		return
 	}
 	c.epoch++
@@ -114,12 +128,30 @@ func (c *ConnectionController) NextAttempt(nowMS int64) int64 {
 func (c *ConnectionController) CompleteAttempt(epoch int64, success, retryable bool, nowMS int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.completeAttempt(epoch, success, retryable, false, nowMS)
+}
+
+// FailTrafficAttempt parks initial transient failures until a network event.
+// Once traffic has been established the ordinary bounded retry budget applies.
+func (c *ConnectionController) FailTrafficAttempt(epoch int64, retryable bool, nowMS int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.completeAttempt(epoch, false, retryable, !c.established, nowMS)
+}
+
+func (c *ConnectionController) completeAttempt(epoch int64, success, retryable, waitForNetwork bool, nowMS int64) {
 	if epoch != c.epoch || !c.desired || c.network == "" || (c.phase != "connecting" && c.phase != "connected") {
 		return
 	}
 	if success {
+		c.established = true
 		c.phase = "connected"
 		c.failures = 0
+		c.retryAt = 0
+		return
+	}
+	if retryable && waitForNetwork {
+		c.phase = "waiting_initial_network"
 		c.retryAt = 0
 		return
 	}
@@ -141,6 +173,12 @@ func (c *ConnectionController) Snapshot() string {
 	defer c.mu.Unlock()
 	data, _ := json.Marshal(connectionState{c.desired, c.epoch, c.phase, c.retryAt})
 	return string(data)
+}
+
+func (c *ConnectionController) WaitingForInitialNetwork() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.phase == "waiting_initial_network"
 }
 
 // RetryAfter returns the remaining backoff or -1 when only a new underlay may wake recovery.

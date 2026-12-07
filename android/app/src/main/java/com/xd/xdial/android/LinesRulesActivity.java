@@ -1,5 +1,9 @@
 package com.xd.xdial.android;
 
+import android.app.AlertDialog;
+import android.net.VpnService;
+import android.os.Handler;
+import libbox.Libbox;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -32,6 +36,8 @@ public final class LinesRulesActivity extends LocalizedActivity {
  private SettingsForm form;
  private Button add;
  PopupMenu newAddMenu(){return new PopupMenu(this,add,android.view.Gravity.END,0,R.style.LineTypePopup);}
+ private final Handler handler=new Handler(android.os.Looper.getMainLooper());
+ private String pendingLine,pendingTitle,dialogLine,dialogTitle;
  private int section,generation;
  private boolean failed;
  String t(String chinese,String english){return AppLanguage.english(this)?english:chinese;}
@@ -39,6 +45,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
 
  @Override protected void onCreate(Bundle state){
   super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+  if(state!=null){pendingLine=state.getString("pendingLine");pendingTitle=state.getString("pendingTitle");}
   section=state==null?0:Math.max(0,Math.min(KEYS.length-1,state.getInt("section")));
   LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);
   LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(16),dp(8),dp(16),dp(8));page.addView(body,-1,-1);
@@ -60,10 +67,11 @@ public final class LinesRulesActivity extends LocalizedActivity {
   ImageView link=new ImageView(this);link.setImageResource(R.drawable.subscription_link);link.setColorFilter(getColor(R.color.home_card_tertiary));emptySubscriptions.addView(link,dp(56),dp(56));TextView emptyTitle=new TextView(this);emptyTitle.setGravity(android.view.Gravity.CENTER);emptyTitle.setText(t("暂无订阅","No subscriptions"));emptyTitle.setTextColor(getColor(R.color.home_card_ink));emptyTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);emptyTitle.setTextSize(22);emptyTitle.setPadding(0,dp(14),0,dp(2));emptySubscriptions.addView(emptyTitle);TextView explanation=new TextView(this);explanation.setGravity(android.view.Gravity.CENTER);explanation.setText(t("点击右上角添加并解析订阅。","Add and parse a subscription from the toolbar."));explanation.setTextSize(15);explanation.setTextColor(getColor(R.color.home_card_secondary));emptySubscriptions.addView(explanation);
   list=new ListView(this);list.setSaveEnabled(false);list.setBackground(HomeCard.shape(getColor(R.color.home_card_surface),dp(10)));list.setClipToOutline(true);list.setDivider(new android.graphics.drawable.ColorDrawable(getColor(R.color.home_card_hairline)));list.setDividerHeight(dp(1));body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
   actions=form.group(t("管理","Manage"));setContentView(page);
+  if(state!=null&&state.getString("dialogLine")!=null)showTailscale(state.getString("dialogLine"),state.getString("dialogTitle"));
  }
- @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("section",section);}
+ @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("section",section);state.putString("pendingLine",pendingLine);state.putString("pendingTitle",pendingTitle);state.putString("dialogLine",dialogLine);state.putString("dialogTitle",dialogTitle);}
  @Override protected void onResume(){super.onResume();reload();}
- @Override protected void onDestroy(){generation++;reader.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){generation++;handler.removeCallbacksAndMessages(null);reader.shutdownNow();super.onDestroy();}
  void reload(){
   if(isDestroyed()||isFinishing())return;
   final int request=++generation;failed=false;if(snapshot==null)render();
@@ -124,7 +132,69 @@ public final class LinesRulesActivity extends LocalizedActivity {
    .setMessage(entry.details)
    .setNeutralButton(t("编辑","Edit"),(button,which)->edit(entry.id))
    .setPositiveButton(section==0?t("返回线路","Back to lines"):t("返回规则","Back to rules"),null).create();
+  if(section==0&&"tailscale".equals(entry.lineType))dialog.setButton(AlertDialog.BUTTON_NEGATIVE,t("登录与出口节点","Sign-in and exit node"),(button,which)->tailscale(entry.id,entry.title));
   dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.show();
+ }
+ void tailscale(String line,String title){
+  if(TunnelService.ownsSetup(line)){showTailscale(line,title);return;}
+  if(TunnelService.active||TunnelService.settingUp){Toast.makeText(this,t("请先断开连接并结束其他线路设置。","Disconnect or finish the other line’s setup first."),Toast.LENGTH_LONG).show();return;}
+  new AlertDialog.Builder(this).setTitle(title).setMessage(t("登录并发现可用出口节点。设置期间不会接管设备流量。","Sign in to discover available exit nodes. Setup does not route device traffic."))
+   .setNegativeButton(android.R.string.cancel,null).setPositiveButton(t("开始设置","Start setup"),(dialog,which)->{
+    pendingLine=line;pendingTitle=title;
+    Intent consent=VpnService.prepare(this);
+    if(consent==null)completeConsent(true);else startActivityForResult(consent,3);
+   }).show();
+ }
+ @Override protected void onActivityResult(int request,int result,Intent data){
+  super.onActivityResult(request,result,data);if(request==3)completeConsent(result==RESULT_OK);
+ }
+ private void completeConsent(boolean granted){
+  String line=pendingLine,title=pendingTitle;pendingLine=null;pendingTitle=null;
+  if(!granted||line==null)return;
+  startForegroundService(new Intent(this,TunnelService.class).setAction("tailscale-setup").putExtra("line",line));
+  showTailscale(line,title);
+ }
+ private void showTailscale(String line,String title){
+  dialogLine=line;dialogTitle=title;
+  LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(24),0,dp(24),0);
+  TextView info=new TextView(this);content.addView(info);
+  Button login=new Button(this);login.setText(t("获取登录链接","Get sign-in link"));content.addView(login);
+  Button browser=new Button(this);browser.setText(t("在浏览器中登录","Sign in with browser"));content.addView(browser);
+  Button nodes=new Button(this);nodes.setText(t("选择出口节点","Choose exit node"));content.addView(nodes);
+  Button logout=new Button(this);logout.setText(t("退出 Tailscale 登录","Sign out of Tailscale"));content.addView(logout);
+  logout.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(title).setMessage(t("退出此线路使用的 Tailscale 身份？共享该身份的线路下次连接时需要重新登录。","Sign out of this line’s Tailscale identity? Lines that share this identity will need to sign in again."))
+   .setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("退出登录","Sign out"),(d,w)->startService(new Intent(this,TunnelService.class).putExtra("line",line).setAction("tailscale-logout"))).show());
+  final String[] authURL={""};
+  login.setOnClickListener(v->startService(new Intent(this,TunnelService.class).putExtra("line",line).setAction("tailscale-login")));
+  browser.setOnClickListener(v->{
+   if(!TunnelService.ownsSetup(line)||!Libbox.validateTailscaleAuthURL(authURL[0]))return;
+   try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(authURL[0])));}catch(Exception error){Toast.makeText(this,t("没有可用浏览器，请安装浏览器后重试","No browser is available. Install one and try again."),Toast.LENGTH_LONG).show();}
+  });
+  nodes.setOnClickListener(v->{
+   try{
+    if(!TunnelService.ownsSetup(line))return;
+    org.json.JSONArray all=new org.json.JSONObject(TunnelService.tailscaleStatus).getJSONArray("exit_nodes");
+    java.util.ArrayList<String> names=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
+    for(int i=0;i<all.length();i++){org.json.JSONObject node=all.getJSONObject(i);if(node.optBoolean("online")){names.add(node.getString("name"));ids.add(node.getString("id"));}}
+    if(ids.isEmpty()){Toast.makeText(this,t("没有在线出口，请在 Tailscale 管理端启用出口节点","No exit nodes are online. Enable an exit node in the Tailscale admin console."),Toast.LENGTH_LONG).show();return;}
+    new AlertDialog.Builder(this).setTitle(t("在线出口节点","Online exit nodes")).setItems(names.toArray(new String[0]),(d,index)->startService(new Intent(this,TunnelService.class).putExtra("line",line).setAction("tailscale-select").putExtra("node",ids.get(index)))).setNegativeButton(t("取消","Cancel"),null).show();
+   }catch(Exception error){Toast.makeText(this,t("节点列表暂不可用，请稍后重试","The node list is unavailable. Try again later."),Toast.LENGTH_LONG).show();}
+  });
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(content).setNegativeButton(t("收起","Close"),null)
+   .setNeutralButton(t("结束设置","End setup"),(d,w)->startService(new Intent(this,TunnelService.class).putExtra("line",line).setAction("tailscale-end"))).create();
+  Runnable update=new Runnable(){public void run(){
+   if(!dialog.isShowing())return;
+   boolean owned=TunnelService.ownsSetup(line);
+   String backend="",device="";authURL[0]="";
+   if(owned)try{org.json.JSONObject status=new org.json.JSONObject(TunnelService.tailscaleStatus);device=status.optString("device_name");backend=status.optString("backend_state");authURL[0]=status.optString("auth_url");}catch(Exception ignored){}
+   String label=backend.equals("Running")?t("已登录，可选择出口节点","Signed in. Choose an exit node."):backend.equals("NeedsMachineAuth")?t("请在 Tailscale 管理端批准此设备","Approve this device in the Tailscale admin console."):backend.equals("NeedsLogin")?t("等待浏览器登录","Waiting for browser sign-in"):t("正在准备账号连接","Preparing account connection");
+   info.setText(owned?(device.isEmpty()?"":device+"\n")+label+"\n"+ServiceText.display(LinesRulesActivity.this,TunnelService.setupMessage):ServiceText.display(LinesRulesActivity.this,TunnelService.state));
+   login.setEnabled(owned&&!backend.equals("Running"));browser.setEnabled(owned&&Libbox.validateTailscaleAuthURL(authURL[0]));nodes.setEnabled(owned&&backend.equals("Running"));logout.setEnabled(owned&&backend.equals("Running"));
+   dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(owned);
+   handler.postDelayed(this,500);
+  }};
+  dialog.setOnShowListener(d->{dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);handler.post(update);});
+  dialog.setOnDismissListener(d->{handler.removeCallbacks(update);dialogLine=null;dialogTitle=null;authURL[0]="";reload();});dialog.show();
  }
  private void edit(String id){
   if(TunnelService.active||TunnelService.settingUp){Toast.makeText(this,t("请先断开连接并结束账号设置。","Disconnect and finish account setup first."),Toast.LENGTH_LONG).show();return;}

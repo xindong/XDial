@@ -154,7 +154,7 @@ func EditScenario(raw, command string) (string, error) {
 			}
 			scene["name"] = field(edit.Name)
 		case "default":
-			if !validLine() {
+			if edit.LineID != "" && !validLine() {
 				return "", fmt.Errorf("line unavailable")
 			}
 			scene["default_line_id"] = field(edit.LineID)

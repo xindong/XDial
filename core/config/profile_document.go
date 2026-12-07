@@ -491,9 +491,9 @@ func importDocumentOutbound(raw json.RawMessage, tags map[string]string, allowIn
 // Documents may contain unfinished forms or redacted credentials. Reference
 // validation is separate from runtime preparation, which still fails closed.
 func validateDocumentProfile(profile *Profile) error {
-	return validateDocumentProfileWithEmptyGroups(profile, false)
+	return validateDocumentProfileForEditing(profile, false)
 }
-func validateDocumentProfileWithEmptyGroups(profile *Profile, allowEmpty bool) error {
+func validateDocumentProfileForEditing(profile *Profile, editing bool) error {
 	var groupErr error
 	profile, groupErr = ExpandRuleSetGroups(profile)
 	if groupErr != nil {
@@ -516,7 +516,7 @@ func validateDocumentProfileWithEmptyGroups(profile *Profile, allowEmpty bool) e
 		switch line.Type {
 		case LineTypeDirect, LineTypeVPN, LineTypeTailscale, LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
 		case LineTypeSelector, LineTypeURLTest:
-			if err := validateGroupReferences(profile, line, false, allowEmpty); err != nil {
+			if err := validateGroupReferences(profile, line, false, editing); err != nil {
 				return err
 			}
 		default:
@@ -549,7 +549,8 @@ func validateDocumentProfileWithEmptyGroups(profile *Profile, allowEmpty bool) e
 			return fmt.Errorf("missing or duplicate scenario identity")
 		}
 		seen[scenario.ID] = true
-		if !lines[scenario.DefaultLineID] || scenario.DefaultSubscriptionID != "" {
+		missingDraftExit := editing && scenario.DefaultLineID == ""
+		if (!missingDraftExit && !lines[scenario.DefaultLineID]) || scenario.DefaultSubscriptionID != "" {
 			return fmt.Errorf("Scenario references an unavailable default line")
 		}
 		for _, binding := range scenario.Bindings {

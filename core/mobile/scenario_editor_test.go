@@ -160,3 +160,33 @@ func TestScenarioEditorEmptyLibraryAndUnusedGroup(t *testing.T) {
 	unused := strings.Replace(editorFixture, `"lines":[`, `"lines":[{"id":"empty","type":"selector","enabled":true,"group_members":[]},`, 1)
 	editOK(t, unused, `{"action":"rename","id":"edit","name":"Changed"}`)
 }
+
+func TestScenarioEditorPersistsUnsetDefault(t *testing.T) {
+	library, err := config.NewProfileLibrary(editorFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"", "direct"} {
+		raw, err := config.ProfileLibraryRuntime(library)
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft := editOK(t, raw, `{"action":"default","id":"one","line_id":"`+target+`"}`)
+		library, err = config.ApplyProfileLibraryRuntime(library, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := config.ProfileLibraryRuntime(library)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := editProfile(t, saved)
+		if profile.ActiveScenario().DefaultLineID != target {
+			t.Fatal("default did not survive reload")
+		}
+		_, err = config.BuildConnectionPlan(profile)
+		if (err != nil) != (target == "") {
+			t.Fatalf("target %q: %v", target, err)
+		}
+	}
+}

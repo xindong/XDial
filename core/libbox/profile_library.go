@@ -9,6 +9,10 @@ import (
 	"github.com/kafeifei/xdial/core/subscription"
 )
 
+func SetTailscaleLineExit(profileJSON, lineID, statusJSON, nodeID string) (string, error) {
+	return mobile.SetTailscaleLineExit(profileJSON, lineID, statusJSON, nodeID)
+}
+
 func NewProfileLibrary(profileJSON string) (string, error) {
 	return config.NewProfileLibrary(profileJSON)
 }

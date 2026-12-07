@@ -77,6 +77,15 @@ func EnsureTailscaleSetupForSource(raw, sourceID string) (string, error) {
 // SelectTailscaleExit accepts only a currently online exit advertised by LocalAPI.
 // It adds a new Scenario/Line instead of silently altering existing bindings.
 func SelectTailscaleExit(raw, lineID, statusJSON, nodeID string) (string, error) {
+	return selectTailscaleExit(raw, lineID, statusJSON, nodeID, false)
+}
+
+// SetTailscaleLineExit saves a discovered exit on an existing line.
+func SetTailscaleLineExit(raw, lineID, statusJSON, nodeID string) (string, error) {
+	return selectTailscaleExit(raw, lineID, statusJSON, nodeID, true)
+}
+
+func selectTailscaleExit(raw, lineID, statusJSON, nodeID string, inPlace bool) (string, error) {
 	doc, err := profileDocument(raw)
 	if err != nil {
 		return "", err
@@ -102,11 +111,8 @@ func SelectTailscaleExit(raw, lineID, statusJSON, nodeID string) (string, error)
 	if err != nil || !address.IsValid() || address.IsUnspecified() {
 		return "", fmt.Errorf("exit node unavailable")
 	}
-	var lines, scenarios []map[string]json.RawMessage
+	var lines []map[string]json.RawMessage
 	if err = json.Unmarshal(doc["lines"], &lines); err != nil {
-		return "", err
-	}
-	if err = json.Unmarshal(doc["scenarios"], &scenarios); err != nil {
 		return "", err
 	}
 	var selected map[string]json.RawMessage
@@ -121,6 +127,16 @@ func SelectTailscaleExit(raw, lineID, statusJSON, nodeID string) (string, error)
 	}
 	if selected == nil {
 		return "", fmt.Errorf("Tailscale line unavailable")
+	}
+	if inPlace {
+		selected["tailscale_exit_node"], _ = json.Marshal(ip)
+		doc["lines"], _ = json.Marshal(lines)
+		encoded, err := json.Marshal(doc)
+		return string(encoded), err
+	}
+	var scenarios []map[string]json.RawMessage
+	if err = json.Unmarshal(doc["scenarios"], &scenarios); err != nil {
+		return "", err
 	}
 	copyLine := map[string]json.RawMessage{}
 	for key, value := range selected {

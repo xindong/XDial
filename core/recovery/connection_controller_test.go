@@ -105,6 +105,79 @@ func TestRetryAttemptRejectsPreviousCoreCallback(t *testing.T) {
 	}
 }
 
+func TestTrafficInitialFailureWaitsForNetworkEvent(t *testing.T) {
+	for _, event := range []string{"validation", "replacement", "loss and return", "stop"} {
+		t.Run(event, func(t *testing.T) {
+			c := NewConnectionController()
+			c.ObserveUnderlay("wifi")
+			c.RequestConnection(true)
+			first := c.NextAttempt(0)
+			c.FailTrafficAttempt(first, true, 0)
+			c.ObserveUnderlay("wifi")
+			if !c.WaitingForInitialNetwork() || c.RetryAfter(0) != -1 || c.NextAttempt(100000) != 0 {
+				t.Fatal(c.Snapshot())
+			}
+			switch event {
+			case "validation":
+				c.NetworkBecameReachable()
+			case "replacement":
+				c.ObserveUnderlay("cellular")
+			case "loss and return":
+				c.ObserveUnderlay("")
+				c.NetworkBecameReachable()
+				if !c.WaitingForInitialNetwork() || c.NextAttempt(100001) != 0 {
+					t.Fatal(c.Snapshot())
+				}
+				c.ObserveUnderlay("wifi")
+			case "stop":
+				c.RequestConnection(false)
+				c.NetworkBecameReachable()
+				c.ObserveUnderlay("cellular")
+				if c.NextAttempt(100001) != 0 {
+					t.Fatal(c.Snapshot())
+				}
+				return
+			}
+			second := c.NextAttempt(100001)
+			if second <= first || c.NextAttempt(100001) != 0 {
+				t.Fatal(c.Snapshot())
+			}
+			c.CompleteAttempt(first, true, false, 100001)
+			c.FailTrafficAttempt(second, true, 100001)
+			if !c.WaitingForInitialNetwork() {
+				t.Fatal(c.Snapshot())
+			}
+		})
+	}
+}
+
+func TestTrafficReconnectUsesBudgetUntilNewIntent(t *testing.T) {
+	c := NewConnectionController()
+	c.ObserveUnderlay("wifi")
+	c.RequestConnection(true)
+	c.CompleteAttempt(c.NextAttempt(0), true, false, 0)
+	c.RestartConnected()
+	c.FailTrafficAttempt(c.NextAttempt(1), true, 1)
+	if c.RetryAfter(1) != 2000 || c.NextAttempt(2000) != 0 {
+		t.Fatal(c.Snapshot())
+	}
+	c.FailTrafficAttempt(c.NextAttempt(2001), true, 2001)
+	if c.RetryAfter(2001) != 5000 {
+		t.Fatal(c.Snapshot())
+	}
+	c.ObserveUnderlay("cellular")
+	c.FailTrafficAttempt(c.NextAttempt(2002), true, 2002)
+	if c.RetryAfter(2002) != 2000 {
+		t.Fatal(c.Snapshot())
+	}
+	c.RequestConnection(false)
+	c.RequestConnection(true)
+	c.FailTrafficAttempt(c.NextAttempt(2003), true, 2003)
+	if !c.WaitingForInitialNetwork() {
+		t.Fatal(c.Snapshot())
+	}
+}
+
 func TestReachabilityOnSameNetwork(t *testing.T) {
 	c := NewConnectionController()
 	c.RequestConnection(true)

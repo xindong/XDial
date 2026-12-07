@@ -192,7 +192,7 @@ func (l *profileLibrary) validate() error {
 	if json.Unmarshal(libraryJSON(l.runtime()), &profile) != nil {
 		return fmt.Errorf("invalid runtime projection")
 	}
-	if err := validateDocumentProfileWithEmptyGroups(&profile, true); err != nil {
+	if err := validateDocumentProfileForEditing(&profile, true); err != nil {
 		return err
 	}
 	for _, record := range l.Profiles {
@@ -803,5 +803,5 @@ func ResolveProfileLibraryIdentityNamespace(raw, basePath, namespace string) (st
 // ValidateProfileLibraryRuntime validates an offline editor projection while
 // allowing the same temporarily empty global groups as the library itself.
 func ValidateProfileLibraryRuntime(profile *Profile) error {
-	return validateDocumentProfileWithEmptyGroups(profile, true)
+	return validateDocumentProfileForEditing(profile, true)
 }

@@ -27,6 +27,9 @@ func (c *ScenarioController) SetConnected(connected bool) error {
 	return c.controller.SetConnected(connected)
 }
 func (c *ScenarioController) BeginSurvey() int64 { return c.controller.BeginSurvey() }
+func (c *ScenarioController) BeginNetworkSurvey(handle int64) int64 {
+	return c.controller.BeginNetworkSurvey(handle)
+}
 func (c *ScenarioController) NeedsCountrySurvey(ssid string) bool {
 	return c.controller.NeedsCountrySurvey(ssid)
 }
@@ -39,6 +42,9 @@ func UpdateScenarioConditions(profileJSON, scenarioID, ssids, countries string) 
 }
 func (c *ScenarioController) CompleteSurvey(ticket int64, ssid, country string, nowMS int64) (string, error) {
 	return c.controller.CompleteSurvey(ticket, ssid, country, nowMS)
+}
+func (c *ScenarioController) RespondToSuggestion(target string, accept bool) (int64, error) {
+	return c.controller.RespondToSuggestion(target, accept)
 }
 func (c *ScenarioController) SelectScenario(target string) (string, error) {
 	return c.controller.SelectScenario(target)
@@ -71,6 +77,16 @@ func (c *ConnectionController) CompleteAttempt(epoch int64, success, retryable b
 	c.controller.CompleteAttempt(epoch, success, retryable, nowMS)
 }
 func (c *ConnectionController) Snapshot() string { return c.controller.Snapshot() }
+
+func (c *ConnectionController) FailTrafficAttempt(epoch int64, retryable bool, nowMS int64) {
+	c.controller.FailTrafficAttempt(epoch, retryable, nowMS)
+}
+
+func (c *ConnectionController) RestartConnected() { c.controller.RestartConnected() }
+
+func (c *ConnectionController) WaitingForInitialNetwork() bool {
+	return c.controller.WaitingForInitialNetwork()
+}
 
 // AddAnyConnectScenario returns a credential-bearing document for encrypted host storage.
 func AddAnyConnectScenario(profileJSON, name, server, username, password string) (string, error) {

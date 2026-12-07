@@ -67,6 +67,7 @@ final class MobileSelection {
   if(result.optJSONObject("pending")==null)automatic(result.getBoolean("automatic"));
   else persistProposal(result);
  }
+ synchronized long respondToSuggestion(String id,boolean accept)throws Exception{return controller.respondToSuggestion(id,accept);}
  synchronized long proposeConnected(String id) throws Exception {
   JSONObject result=new JSONObject(controller.selectScenario(id));
   JSONObject pending=result.optJSONObject("pending");
@@ -124,7 +125,7 @@ final class MobileSelection {
   JSONObject regions=scoped.optJSONObject("region_scenarios");String code=country.toUpperCase(java.util.Locale.ROOT);
   return code.matches("[A-Z]{2}")&&regions!=null&&selected.equals(regions.optString(code,regions.optString("*")))?"region:"+code:"unknown";
  }
- synchronized long beginSurvey() {return controller.beginSurvey();}
+ synchronized long beginSurvey(android.net.Network network) {return controller.beginNetworkSurvey(network.getNetworkHandle());}
  synchronized boolean needsCountry(String ssid) {return controller.needsCountrySurvey(ssid);}
  synchronized void observeBeforeConnect(long ticket,String ssid,String country) throws Exception {
   persistProposal(new JSONObject(controller.completeSurvey(ticket,ssid,country,SystemClock.elapsedRealtime())));

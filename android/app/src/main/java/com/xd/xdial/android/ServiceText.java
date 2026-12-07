@@ -34,6 +34,7 @@ public final class ServiceText {
 
  private static String message(String value){
   switch(value){
+   case "请先为此场景选择默认出口":return "Choose a default exit for this scenario first.";
    case "未连接":return "Disconnected";
    case "正在启动":return "Starting";
    case "等待可用网络":return "Waiting for a network";
@@ -54,7 +55,7 @@ public final class ServiceText {
    case "暂未取得登录地址，请检查网络后重试":return "Could not get the sign-in URL. Check your network and try again.";
    case "已退出登录":return "Signed out";
    case "退出登录未完成，请检查网络后重试":return "Could not sign out. Check your network and try again.";
-   case "Tailscale 场景已保存，可拨动拨盘连接":return "Tailscale scenario saved. Turn the dial to connect.";
+   case "Tailscale 出口节点已保存":return "Tailscale exit node saved.";
    case "节点暂不可用或无法保存，请刷新后重试":return "The node is unavailable or could not be saved. Refresh and try again.";
    case "无法保存场景，原配置保留":return "Could not save the scenario. Your previous profile was kept.";
    case "安全存储验收失败":return "Secure storage check failed";
