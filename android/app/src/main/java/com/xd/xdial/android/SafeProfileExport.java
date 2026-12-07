@@ -14,7 +14,18 @@ final class SafeProfileExport {
  private static final Pattern NETWORK=Pattern.compile("[0-9a-fA-F:.]+(?:/[0-9]{1,3})?");
 
  static byte[] encode(String runtime,int limit)throws Exception{
+  String exported=Libbox.exportProfile(prepareProfile(runtime).toString());
+  byte[] bytes=exported.getBytes(StandardCharsets.UTF_8);
+  if(bytes.length>limit)throw new IOException();
+  JSONObject document=new JSONObject(exported);
+  if(!document.getJSONObject("xdial").getBoolean("requires_input"))throw new IOException();
+  checkText(document,false);
+  return bytes;
+ }
+
+ static JSONObject prepareProfile(String runtime)throws Exception{
   JSONObject profile=new JSONObject(runtime);
+  profile.remove("region_scenarios");
   checkFieldNames(profile);
   for(String field:new String[]{"subscriptions","import_warnings","import_adjustments"}){
    if(!profile.isNull(field)&&profile.getJSONArray(field).length()!=0)throw new IOException();
@@ -26,13 +37,7 @@ final class SafeProfileExport {
    for(String field:OMIT_LINE)line.remove(field);
   }
   if(!profile.isNull("rule_sets"))checkRules(profile.getJSONArray("rule_sets"));
-  String exported=Libbox.exportProfile(profile.toString());
-  byte[] bytes=exported.getBytes(StandardCharsets.UTF_8);
-  if(bytes.length>limit)throw new IOException();
-  JSONObject document=new JSONObject(exported);
-  if(!document.getJSONObject("xdial").getBoolean("requires_input"))throw new IOException();
-  checkText(document,false);
-  return bytes;
+  return profile;
  }
 
  private static void checkRules(JSONArray rules)throws Exception{
