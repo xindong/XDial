@@ -14,9 +14,17 @@ final class ConnectionActivityController {
 
     private let app: AppState
     private var subscriptions: Set<AnyCancellable> = []
-    private var queue: Task<Void, Never>?
-    private var lastState: XDialConnectionAttributes.ContentState?
     private var sampler: Task<Void, Never>?
+    private var activityObservers: [String: Task<Void, Never>] = [:]
+    private lazy var reconciler = ConnectionActivityReconciler(
+        client: ConnectionActivityKitClient(),
+        desiredState: { [weak self] in self?.desiredState },
+        isForeground: { UIApplication.shared.applicationState == .active },
+        shouldSample: { [weak self] in self?.shouldSample ?? false },
+        disconnectTitle: { [weak self] in self?.app.tr("断开", "Disconnect") ?? "Disconnect" },
+        didReconcile: { [weak self] in self?.observeActivities() },
+        requestFailed: { appLog("LiveActivity: request failed: \($0.localizedDescription)") }
+    )
 
     /// 用户可以在设置里关掉；默认打开。
     static var isEnabledByUser: Bool {
@@ -32,10 +40,12 @@ final class ConnectionActivityController {
             .sink { [weak self] _ in self?.sync() }
             .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-            .merge(with: NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification))
+            .sink { [weak self] _ in self?.sync(force: true) }
+            .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.sync() }
             .store(in: &subscriptions)
-        sync(force: !Self.isEnabledByUser)
+        sync(force: true)
     }
 
     private var shouldSample: Bool {
@@ -50,18 +60,7 @@ final class ConnectionActivityController {
             guard let stopped = sampler else { return }
             stopped.cancel()
             sampler = nil
-            let previous = queue
-            queue = Task { [weak self] in
-                await previous?.value
-                await stopped.value
-                // A stale date alone may leave the compact island showing its last number.
-                for activity in Activity<XDialConnectionAttributes>.activities {
-                    guard let self, !self.shouldSample else { return }
-                    let state = activity.content.state
-                    guard state.speedSampledAt != nil else { continue }
-                    await activity.update(ActivityContent(state: state.clearingSpeed(), staleDate: nil))
-                }
-            }
+            reconciler.clearSpeed()
             return
         }
         guard sampler == nil else { return }
@@ -93,15 +92,7 @@ final class ConnectionActivityController {
                 guard let rate = estimator.update(totals, sampledAt: now), continuous,
                       self.app.engine.connectedAt == start,
                       rate.downloadBytesPerSecond != nil else { continue }
-                for activity in Activity<XDialConnectionAttributes>.activities {
-                    guard !Task.isCancelled else { return }
-                    var state = activity.content.state
-                    guard state.connectedAt != nil else { continue }
-                    state.downloadBytesPerSecond = rate.downloadBytesPerSecond
-                    state.uploadBytesPerSecond = rate.uploadBytesPerSecond
-                    state.speedSampledAt = now
-                    await activity.update(ActivityContent(state: state, staleDate: state.speedExpiresAt))
-                }
+                self.reconciler.updateSpeed(.init(rate: rate, connectedAt: start, sampledAt: now))
             }
         }
     }
@@ -147,57 +138,22 @@ final class ConnectionActivityController {
 
     private func sync(force: Bool = false) {
         refreshSampling()
-        let desired = desiredState
-        guard force || desired != lastState else { return }
-        lastState = desired
-        let disconnectTitle = app.tr("断开", "Disconnect")
-        let previous = queue
-        queue = Task { [weak self] in
-            await previous?.value
-            await Self.apply(desired, disconnectTitle: disconnectTitle)
-            // 新建失败（多半是 App 不在前台）时清掉记录，回到前台后会再试一次。
-            if desired != nil, Activity<XDialConnectionAttributes>.activities.isEmpty {
-                self?.lastState = nil
-            }
-        }
+        reconciler.sync(force: force)
     }
 
-    private static func apply(
-        _ desired: XDialConnectionAttributes.ContentState?,
-        disconnectTitle: String
-    ) async {
+    private func observeActivities() {
         let activities = Activity<XDialConnectionAttributes>.activities
-        guard let desired else {
-            for activity in activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
+        let activityIDs = Set(activities.map(\.id))
+        for id in Array(activityObservers.keys) where !activityIDs.contains(id) {
+            activityObservers.removeValue(forKey: id)?.cancel()
+        }
+        for activity in activities where activityObservers[activity.id] == nil {
+            activityObservers[activity.id] = Task { [weak self] in
+                for await _ in activity.activityStateUpdates {
+                    guard !Task.isCancelled, let self else { return }
+                    self.sync()
+                }
             }
-            return
-        }
-        var state = desired
-        if let current = activities.first, state.connectedAt != nil, state.connectedAt == current.content.state.connectedAt {
-            // 网速由采样单独刷新，这里更新状态时保留上一次的读数。
-            state.speedSampledAt = current.content.state.speedSampledAt
-            state.downloadBytesPerSecond = current.content.state.downloadBytesPerSecond
-            state.uploadBytesPerSecond = current.content.state.uploadBytesPerSecond
-        }
-        let content = ActivityContent(state: state, staleDate: state.speedExpiresAt)
-        if let current = activities.first {
-            // 只保留一个，多出来的（比如上次没来得及结束的）收掉。
-            for extra in activities.dropFirst() {
-                await extra.end(nil, dismissalPolicy: .immediate)
-            }
-            await current.update(content)
-            return
-        }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        do {
-            _ = try Activity.request(
-                attributes: XDialConnectionAttributes(disconnectTitle: disconnectTitle),
-                content: content,
-                pushType: nil
-            )
-        } catch {
-            appLog("LiveActivity: request failed: \(error.localizedDescription)")
         }
     }
 }
