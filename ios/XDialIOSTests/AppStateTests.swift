@@ -346,6 +346,11 @@ private final class RuntimeSpyManager: TunnelManaging {
     private(set) var lastAllowSystemOnDemand: Bool?
     private(set) var systemOnDemandRequests: [Bool] = []
     private(set) var systemOnDemandSetupSuspensions: [Bool] = []
+    private(set) var disconnectSSIDs: [String] = []
+    private(set) var heldCatalogIDs: [[String]] = []
+    private(set) var heldPreparationModes: [Bool] = []
+    private(set) var heldDeferralModes: [Bool] = []
+    var needsUncachedResources = false
     var repeatConnectedWhileStopping = false
     var hasPendingAppUpdateRecovery = false
     var onRefreshProfileStatus: (() -> Void)?
@@ -391,6 +396,23 @@ private final class RuntimeSpyManager: TunnelManaging {
     func simulateSystemOnDemandActive() {
         systemOnDemandActive = true
         systemOnDemandState = .active
+    }
+
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
+        disconnectSSIDs = ssids
+    }
+
+    func refreshHeldStartPackages(
+        inputs: [ScenarioCatalogInput],
+        activeScenarioID: String,
+        policy: ScenarioAutoPolicy,
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
+    ) async -> Bool {
+        heldCatalogIDs.append(inputs.map(\.scenarioID))
+        heldPreparationModes.append(preparingUncached)
+        heldDeferralModes.append(deferCacheMiss)
+        return !needsUncachedResources || preparingUncached
     }
 
     func simulateSystemOnDemandFailure() {
@@ -1632,6 +1654,226 @@ final class AppStateTests: XCTestCase {
         manager.simulateSystemOnDemandFailure()
         await Task.yield()
         XCTAssertEqual(app.systemOnDemandState, .failed("simulated failure"))
+    }
+
+    func testQuickHomeScenarioUsesNormalSelectionAndPreservesRunningRoute() async throws {
+        let persistence = makePersistence()
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: persistence)
+        app.profile = configuredProfile()
+        app.language = .zh
+        app.currentWiFiSSID = { "Home" }
+        app.wifiVPNPolicyProvider = { WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true) }
+        app.updateWiFiVPNPolicy()
+        await waitUntil { app.currentWiFi == "Home" }
+        XCTAssertEqual(app.currentWiFi, "Home") // 首个 Wi-Fi 也能添加。
+        XCTAssertTrue(manager.disconnectSSIDs.isEmpty)
+        app.connect()
+        manager.simulateSystemOnDemandActive()
+        XCTAssertTrue(app.isConnected)
+        XCTAssertNil(app.addDirectWiFiScenario(name: app.suggestedHomeName(), ssid: "Home"))
+        let home = try XCTUnwrap(app.scenarioForWiFi("Home"))
+        XCTAssertEqual(home.name, "在家")
+        XCTAssertEqual(home.defaultLineID, "direct")
+        XCTAssertEqual(app.suggestedHomeName(), "在家 2")
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
+        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.disconnectSSIDs, ["Home"])
+        let reloaded = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        XCTAssertEqual(reloaded.scenarioForWiFi("Home")?.id, home.id)
+        XCTAssertNil(reloaded.scenarioForWiFi("Cafe"))
+        XCTAssertEqual(WiFiVPNPolicy.make(profile: app.profile, modes: [home.id: "keep"],
+                                           automatic: true).disconnectSSIDs, [])
+    }
+
+    func testStandbyNeverReplacesAwaySelectionAndStartsTheMatchedPlace() async throws {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.systemOnDemandEnabled = true
+        app.currentWiFiSSID = { "Home" }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        app.wifiVPNPolicyProvider = { WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true) }
+        XCTAssertNil(app.addDirectWiFiScenario(name: "Home", ssid: "Home"))
+        let home = try XCTUnwrap(app.scenarioForWiFi("Home"))
+        let pick = ScenarioAutoPick(scenarioID: home.id, reason: .wifi("Home"))
+        XCTAssertNil(app.connectionScenario(for: pick))
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
+        XCTAssertTrue(app.onDemandStandby)
+        XCTAssertNil(app.connectionScenario(for: pick))
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
+        XCTAssertNil(app.connectionScenario(for: nil))
+
+        // 模拟升级前已保存了直连场景；仅靠地点匹配的目标不在旧目录中。
+        XCTAssertTrue(app.selectScenario(home.id))
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "test-scenario", expires: Date().addingTimeInterval(600))
+            return policy
+        }
+        app.wifiVPNPolicyProvider = {
+            WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true, placeScenarioID: "test-scenario")
+        }
+        app.updateScenarioAutoPolicy()
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.lastProfile?.activeScenarioID, "test-scenario")
+        XCTAssertNotNil(manager.lastAnyConnect)
+        XCTAssertTrue(manager.disconnectSSIDs.isEmpty)
+
+        // 系统规则仍保留地点优先时的结果。地点已过期时，原本待命的 Wi-Fi
+        // 也不能把下一次离开后的默认场景改成全直连。
+        XCTAssertEqual(app.connectionScenario(for: pick)?.scenarioID, "test-scenario")
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "test-scenario", expires: .distantPast)
+            return policy
+        }
+        XCTAssertNil(app.connectionScenario(for: pick))
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
+    }
+
+    func testQuickHomeRejectsDuplicatesAndLossyWiFiNames() {
+        let app = AppState(engine: NoopTunnelEngine(), persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios[0].matchSSIDs = ["Office"]
+        let before = app.profile
+        for ssid in ["Office", " Home", "Home ", "A,B", "A，B", ""] {
+            XCTAssertNotNil(app.addDirectWiFiScenario(name: "Home", ssid: ssid))
+        }
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: " Test ", ssid: "Home"))
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: " ", ssid: "Home"))
+        XCTAssertEqual(app.profile, before)
+    }
+
+    func testOnDemandStandbyOnlyOnWiFiWhereAScenarioTurnsTheVPNOff() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.language = .en
+        let policy = Self.officeTurnsVPNOff
+        app.currentWiFiSSID = { "Office" }
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.updateWiFiVPNPolicy()
+        XCTAssertEqual(manager.disconnectSSIDs, ["Office"])
+
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
+        XCTAssertTrue(app.waitingForNetwork)
+        XCTAssertEqual(app.vpnOffScenarioID, "test-scenario")
+        XCTAssertEqual(app.statusText, "VPN Not Needed")
+
+        // 换到没登记的 Wi-Fi：系统接管但不是待命，显示等网络。
+        app.currentWiFiSSID = { "Cafe" }
+        app.refreshOnDemandStandby()
+        await waitUntil { !app.onDemandStandby }
+        XCTAssertFalse(app.onDemandStandby)
+        XCTAssertTrue(app.waitingForNetwork)
+        XCTAssertEqual(app.statusText, "Waiting for Network…")
+    }
+
+    func testControlCenterOffWhileSystemIsDisconnectingStopsOnDemand() async throws {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        manager.simulateSystemOnDemandActive()
+        engine.setStatus("disconnecting")
+        XCTAssertFalse(app.waitingForNetwork)
+        try await MobileIntentHost(app: app).disconnect()
+        XCTAssertEqual(manager.stopCallCount, 1)
+    }
+
+    func testDelayedWiFiLookupRetriesCacheOnlyPreparationWithoutHomeView() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        manager.needsUncachedResources = true
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios[0].matchSSIDs = ["Office"]
+        let policy = Self.officeTurnsVPNOff
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        app.currentWiFiSSID = { nil }
+        app.updateWiFiVPNPolicy()
+        let (probe, response) = AsyncStream<String>.makeStream()
+        defer { response.finish() }
+        app.currentWiFiSSID = {
+            var iterator = probe.makeAsyncIterator()
+            return await iterator.next()
+        }
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { manager.heldPreparationModes == [false] }
+        XCTAssertFalse(app.onDemandStandby)
+        response.yield("Office")
+        await waitUntil { manager.heldPreparationModes.count >= 2 }
+        XCTAssertTrue(app.onDemandStandby)
+        XCTAssertEqual(manager.heldPreparationModes, [false, true])
+        XCTAssertEqual(manager.heldDeferralModes, [true, false])
+    }
+
+    func testWaitingForNetworkPreparesNewPlaceWithoutProfileEdits() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios.append(Scenario(id: "place", name: "Place", defaultLineID: "direct"))
+        let unchanged = app.profile
+        app.currentWiFiSSID = { nil }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { !manager.heldCatalogIDs.isEmpty }
+        XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"]])
+
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "place", expires: Date().addingTimeInterval(600))
+            return policy
+        }
+        app.updateScenarioAutoPolicy()
+        await waitUntil { manager.heldCatalogIDs.count >= 2 }
+        XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"], ["test-scenario", "place"]])
+        XCTAssertEqual(manager.heldDeferralModes, [true, true])
+        XCTAssertEqual(app.profile, unchanged)
+        XCTAssertEqual(manager.startCallCount, 0)
+    }
+
+    func testStandbyConnectsWhenItsWiFiNoLongerTurnsTheVPNOff() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        let policy = Self.officeTurnsVPNOff
+        app.currentWiFiSSID = { "Office" }
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.updateWiFiVPNPolicy()
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
+        XCTAssertTrue(app.onDemandStandby)
+
+        // 例如关掉了「自动」：这个 Wi-Fi 不再断开 VPN，马上按现在的配置连接。
+        app.wifiVPNPolicyProvider = { _ in .empty }
+        app.updateWiFiVPNPolicy()
+
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.lastOrigin, .configurationChange)
+        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.disconnectSSIDs, [])
+        XCTAssertFalse(app.onDemandStandby)
+    }
+
+    private static let officeTurnsVPNOff = WiFiVPNPolicy(
+        disconnectSSIDs: ["Office"],
+        scenarios: [.init(id: "test-scenario", mode: "auto", wifi: ["Office"], directOnly: true, standby: true, vpnOff: true)]
+    )
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     func testAppStateStronglyRetainsTunnelManager() {
@@ -2932,6 +3174,9 @@ final class AppStateTests: XCTestCase {
         )
 
         let app = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        XCTAssertTrue(app.persistenceRequiresRecovery)
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: "Home", ssid: "Home"))
+        XCTAssertNil(app.scenarioForWiFi("Home"))
         XCTAssertTrue(app.persistenceRequiresRecovery)
         XCTAssertFalse(app.canConnect)
         XCTAssertNotNil(app.engine.lastError)
@@ -4346,7 +4591,7 @@ final class DataUseNoticeTests: XCTestCase {
         defer { for (key, value) in zip(keys, original) { defaults.set(value, forKey: key) } }
         for key in keys { defaults.set(true, forKey: key) }
 
-        for previousVersion in [4, 5] {
+        for previousVersion in [4, 5, 6] {
             let persistence = makePersistence(accepted: false)
             persistence.defaults.set(previousVersion, forKey: persistence.dataUseNoticeKey)
             let (app, engine, _) = makeApp(persistence)

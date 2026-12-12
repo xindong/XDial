@@ -52,7 +52,12 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     @Published private(set) var precise = true
     @Published private(set) var failed = false
-    private(set) var match: ScenarioAutoPolicy.PlaceMatch?
+    private var match: ScenarioAutoPolicy.PlaceMatch?
+    private var awaitingInitialProfile = false
+    var currentMatch: ScenarioAutoPolicy.PlaceMatch? {
+        guard let match, match.expires > Date() else { return nil }
+        return match
+    }
     private weak var app: AppState?
     private var subscriptions: Set<AnyCancellable> = []
     private var tracking = false
@@ -69,6 +74,22 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         self.app = app
         authorization = manager.authorizationStatus
         precise = manager.accuracyAuthorization == .fullAccuracy
+        // 只复用已获授权且仍然有效的本机匹配，不启动后台定位、不延长有效期。
+        // 初次异步读系统配置前，状态暂时是未连接，不能据此删除尚有效的匹配。
+        if canUseSavedPlaces, app.systemOnDemandEnabled, !eligiblePlaces.isEmpty,
+           case .available(let catalog) = ScenarioSwitchCatalogStore.load() {
+            match = Self.restorableMatch(in: catalog.policy, savedIDs: Set(eligiblePlaces.map(\.scenarioID)))
+            if match != nil {
+                awaitingInitialProfile = true
+                app.$helperInstalled.dropFirst().prefix(1)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in
+                        self?.awaitingInitialProfile = false
+                        self?.reconcile()
+                    }
+                    .store(in: &subscriptions)
+            }
+        }
         manager.delegate = self
         renewalManager.delegate = self
         renewalManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
@@ -76,7 +97,7 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         manager.distanceFilter = 50
         manager.pausesLocationUpdatesAutomatically = false
         manager.showsBackgroundLocationIndicator = true
-        app.engine.statusPublisher.combineLatest(app.$profile, app.$dataUseNoticeAccepted)
+        app.engine.statusPublisher.combineLatest(app.$profile, app.$dataUseNoticeAccepted, app.$systemOnDemandState)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.reconcile() }
             .store(in: &subscriptions)
@@ -131,14 +152,50 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         return places.filter { ids.contains($0.scenarioID) }
     }
 
+    private var canUseSavedPlaces: Bool {
+        enabled && app?.dataUseNoticeAccepted == true && ScenarioAutoPilot.isAutoEnabled && precise
+            && (authorization == .authorizedWhenInUse || authorization == .authorizedAlways)
+    }
+
+    static func restorableMatch(
+        in policy: ScenarioAutoPolicy, savedIDs: Set<String>, at now: Date = Date()
+    ) -> ScenarioAutoPolicy.PlaceMatch? {
+        guard let pick = policy.placePick(at: now), savedIDs.contains(pick.scenarioID) else { return nil }
+        return policy.placeMatch
+    }
+
+    /// 已有匹配与启动定位分开判断。后台快捷指令无法开启新定位会话，但真实的连接事务
+    /// 读写系统配置时仍可沿用合法的匹配；仅有「待启用」偏好不够。
+    static func canRetainMatch(
+        _ match: ScenarioAutoPolicy.PlaceMatch?, eligible: Bool, monitoring: Bool,
+        loadingProfile: Bool, arming: Bool, at now: Date = Date()
+    ) -> Bool {
+        guard eligible, let match, match.expires > now else { return false }
+        return monitoring || loadingProfile || arming
+    }
+
     private var shouldMonitor: Bool {
-        enabled && app?.dataUseNoticeAccepted == true && Self.keepsMonitoring(status: app?.engine.status ?? "", alreadyTracking: tracking)
+        enabled && app?.dataUseNoticeAccepted == true
+            && Self.keepsMonitoring(
+                status: app?.engine.status ?? "",
+                alreadyTracking: tracking,
+                onDemandArmed: app?.systemOnDemandState == .active,
+                // 续期计时器只属于地点匹配，不能把一次性保存地点或测速升级成后台匹配。
+                resuming: renewalTimer != nil && app?.isArmingOnDemand == true
+            )
             && ScenarioAutoPilot.isAutoEnabled && !eligiblePlaces.isEmpty
     }
 
-    static func keepsMonitoring(status: String, alreadyTracking: Bool) -> Bool {
+    /// onDemandArmed：系统接管开着。在不需要 VPN 的 Wi-Fi 上待命、等网络恢复时连接意图还在，
+    /// 照常判断地点：命中需要 VPN 的场景时这个 Wi-Fi 不再断开 VPN，系统随即连上。系统按规则断开时
+    /// 接管一直开着，后台的位置更新也不会因此中断。
+    static func keepsMonitoring(
+        status: String, alreadyTracking: Bool, onDemandArmed: Bool = false, resuming: Bool = false
+    ) -> Bool {
         status == "connected" || status == "action-required"
             || (alreadyTracking && status == "reconnecting")
+            || (alreadyTracking && resuming && (status == "connecting" || status == "disconnected"))
+            || onDemandArmed
     }
 
     func reconcile() {
@@ -161,7 +218,15 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
             && (status == "connected" || (tracking && status == "reconnecting"))
         let background = monitor || backgroundSpeed
         let want = background || (saving != nil && authorized)
-        if !monitor || !eligiblePlaces.contains(where: { $0.scenarioID == match?.scenarioID }) { publish(nil) }
+        if let match, !Self.canRetainMatch(
+            match,
+            eligible: canUseSavedPlaces && eligiblePlaces.contains(where: { $0.scenarioID == match.scenarioID }),
+            monitoring: monitor,
+            loadingProfile: awaitingInitialProfile && app?.systemOnDemandEnabled == true,
+            arming: app?.isArmingOnDemand == true
+        ) {
+            publish(nil)
+        }
         manager.allowsBackgroundLocationUpdates = background
         manager.desiredAccuracy = monitor || saving != nil ? kCLLocationAccuracyHundredMeters : kCLLocationAccuracyKilometer
         if want && !tracking && UIApplication.shared.applicationState == .active {
@@ -244,8 +309,8 @@ struct LocationScenarioSettings: View {
                     get: { location.enabled }, set: { location.setEnabled($0) }))
                     .accessibilityIdentifier("place-enabled")
             } footer: {
-                Text(app.tr("开启自动场景并连接 VPN 后，在后台匹配已保存地点。地点优先于 Wi-Fi 和出口地区。位置仅在本机使用。后台定位可能增加耗电。",
-                            "While automatic scenarios and the VPN are on, match saved places in the background. Places take priority over Wi-Fi and exit region. Location stays on this device. Background location may increase battery use."))
+                Text(app.tr("开启自动选场景后，连接 VPN 或等待自动连接期间会在后台匹配已保存地点。地点优先于 Wi-Fi 和出口地区。位置仅在本机使用。后台定位可能增加耗电。",
+                            "With automatic scenarios enabled, match saved places in the background while connected or waiting to connect automatically. Places take priority over Wi-Fi and exit region. Location stays on this device. Background location may increase battery use."))
             }
             if location.enabled {
                 if location.authorization == .denied || location.authorization == .restricted {

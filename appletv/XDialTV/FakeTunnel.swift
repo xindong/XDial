@@ -174,6 +174,13 @@ final class FakeTunnelEngine: TunnelEngine, ObservableObject {
         }
     }
 
+    /// 在不需要 VPN 的 Wi-Fi 上不拨号：作废进行中的模拟连接，回到未连接。
+    func simulateHold() {
+        epoch += 1
+        status = "disconnected"
+        connectedAt = nil
+    }
+
     /// 进入 disconnecting，0.8s 后到 disconnected。若已 disconnecting/disconnected 则忽略。
     /// AppState 通过 FakeTunnelManager.stopTunnel() 走到这里，与真机的系统管理路径一致。
     func simulateDisconnect() {
@@ -310,6 +317,10 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     }
     private var systemOnDemandRequested = false
     private var systemOnDemandSuspendedForSetup = false
+    private var restoreOnDemandAfterSetup = false
+    #if os(iOS)
+    private var onDemandDisconnectSSIDs: [String] = []
+    #endif
 
     /// 被驱动的引擎。weak：存活锚点在 engine.retainedManager（engine 强持有 manager），
     /// 这里再强引用回 engine 会成环。engine 由 AppState 强持有，本 weak 不会先于它释放。
@@ -336,6 +347,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     func setSystemOnDemandEnabled(_ enabled: Bool) {
         systemOnDemandRequested = enabled
         if !enabled {
+            restoreOnDemandAfterSetup = false
             systemOnDemandActive = false
             systemOnDemandState = .disabled
         } else if !systemOnDemandActive {
@@ -347,14 +359,40 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         _ suspended: Bool,
         completion: @escaping () -> Void
     ) {
-        systemOnDemandSuspendedForSetup = suspended
         if suspended {
+            if !systemOnDemandSuspendedForSetup { restoreOnDemandAfterSetup = systemOnDemandActive }
             systemOnDemandActive = false
             systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         } else if systemOnDemandRequested {
+            #if os(iOS)
+            if restoreOnDemandAfterSetup { systemOnDemandActive = true }
+            #endif
             systemOnDemandState = systemOnDemandActive ? .active : .pending
         }
+        systemOnDemandSuspendedForSetup = suspended
+        if !suspended { restoreOnDemandAfterSetup = false }
         completion()
+    }
+
+    #if os(iOS)
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
+        onDemandDisconnectSSIDs = ssids
+        if systemOnDemandActive, !systemOnDemandSuspendedForSetup, engine?.isConnected == true, holdsOnFakeWiFi {
+            engine?.simulateHold()
+        }
+    }
+    #endif
+
+    /// 模拟器里用 -XDialFakeSSID 假装连着的 Wi-Fi 被场景设成不需要 VPN。
+    private var holdsOnFakeWiFi: Bool {
+        #if os(iOS)
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-XDialFakeSSID"),
+              arguments.indices.contains(index + 1) else { return false }
+        return onDemandDisconnectSSIDs.contains(arguments[index + 1])
+        #else
+        return false
+        #endif
     }
 
     /// 记录不含连接参数的日志，0.3s 后回调成功，并立即驱动引擎进入
@@ -372,6 +410,15 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         engine?.simulateConnect()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
+            if allowSystemOnDemand, systemOnDemandRequested, !systemOnDemandSuspendedForSetup, holdsOnFakeWiFi {
+                // 与真机一致：生成配置后发现连着不需要 VPN 的 Wi-Fi，就不拨号，交给系统接管。
+                appLog("FakeTunnelManager.startTunnel — 模拟在不需要 VPN 的 Wi-Fi 上待命")
+                systemOnDemandActive = true
+                systemOnDemandState = .active
+                engine?.simulateHold()
+                completion(.success(()))
+                return
+            }
             systemOnDemandActive = allowSystemOnDemand
                 && systemOnDemandRequested
                 && !systemOnDemandSuspendedForSetup
@@ -384,6 +431,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
 
     func stopTunnel() {
         appLog("FakeTunnelManager.stopTunnel — 模拟停止隧道")
+        restoreOnDemandAfterSetup = false
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         engine?.simulateDisconnect()
@@ -394,6 +442,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
             completion(.failure(TunnelRuntimeError.unavailable))
             return
         }
+        restoreOnDemandAfterSetup = false
         isProfileInstalled = false
         completion(.success(()))
     }

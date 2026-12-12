@@ -49,6 +49,7 @@ extension AppState {
         settings["automaticScenario"] = String(ScenarioAutoPilot.isAutoEnabled)
         settings["iosLiveActivity"] = String(ConnectionActivityController.isEnabledByUser)
         settings["iosSystemOnDemand"] = String(systemOnDemandEnabled)
+        settings["iosWiFiVPNModes"] = WiFiVPNModes.cloudValue()
         #endif
         #endif
         #if !os(tvOS)
@@ -85,6 +86,11 @@ extension AppState {
         if let value = settings["automaticScenario"].flatMap(Bool.init) {
             UserDefaults.standard.set(value, forKey: ScenarioAutoPilot.autoEnabledKey)
         }
+        if let value = settings["iosWiFiVPNModes"] {
+            WiFiVPNModes.applyCloudValue(value)
+        }
+        // 「自动」开关和各场景的 Wi-Fi VPN 设置都会改变哪些 Wi-Fi 不需要 VPN。
+        updateWiFiVPNPolicy()
         #endif
         #endif
         #if !os(tvOS)

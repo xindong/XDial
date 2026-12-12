@@ -102,6 +102,47 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertNil(persistedConfiguration["password"])
     }
 
+    func testColdOnDemandRestorePrefersRefreshedPlanForTheSameScenario() throws {
+        func plan(_ tag: String) -> TunnelAcceptancePlan {
+            let target = TunnelAcceptanceTarget(tag: tag, label: tag)
+            return TunnelAcceptancePlan(
+                requiresAnyConnect: false, currentRouteTag: tag,
+                targets: [target], generatedTailscaleTargets: [target]
+            )
+        }
+        let original = plan("previous")
+        let refreshed = plan("refreshed")
+        let saved = NETunnelProviderProtocol()
+        saved.providerConfiguration = TunnelManager.systemProviderConfiguration(acceptancePlan: original)
+        let envelope = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: [
+                "scenario_id": "away",
+                "acceptance_plan": String(decoding: try JSONEncoder().encode(refreshed), as: UTF8.self),
+            ],
+            configJSON: "{\"route\":{}}"
+        )
+
+        let resumed = TunnelManager()
+        resumed.applyLoadedSystemOnDemandState(true)
+        let status = resumed.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .available(envelope))
+        XCTAssertEqual(status, .available)
+        XCTAssertEqual(resumed.activeAcceptancePlan, refreshed)
+        resumed.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .missing)
+        XCTAssertEqual(resumed.activeAcceptancePlan, refreshed)
+
+        let fallback = TunnelManager()
+        fallback.applyLoadedSystemOnDemandState(true)
+        let missing = fallback.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .corrupt)
+        XCTAssertEqual(missing, .missing)
+        XCTAssertEqual(fallback.activeAcceptancePlan, original)
+
+        let manual = TunnelManager()
+        manual.applyLoadedSystemOnDemandState(false)
+        manual.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .available(envelope))
+        XCTAssertEqual(manual.activeAcceptancePlan, original)
+    }
+
     func testPendingReconnectNoticeSurvivesStartupWithSystemOnDemandActive() throws {
         let suite = "xdial.tests.reconnect-notice." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -246,6 +287,60 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertEqual(connect.interfaceTypeMatch, .any)
     }
 
+    func testSystemOnDemandKeepsVPNOffOnWiFiThatScenariosMarkAsNotNeeded() throws {
+        let rules = TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office", "Office-5G"])
+        let disconnect = try XCTUnwrap(rules.first as? NEOnDemandRuleDisconnect)
+        let connect = try XCTUnwrap(rules.last as? NEOnDemandRuleConnect)
+
+        // 规则按顺序匹配：先在这些 Wi-Fi 上保持断开，其余网络一律连接。
+        XCTAssertEqual(rules.count, 2)
+        XCTAssertEqual(disconnect.interfaceTypeMatch, .wiFi)
+        XCTAssertEqual(disconnect.ssidMatch, ["Office", "Office-5G"])
+        XCTAssertEqual(connect.interfaceTypeMatch, .any)
+        XCTAssertNil(connect.ssidMatch)
+    }
+
+    func testSetupResumesOnlyAnActuallySuspendedIntent() {
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true, tunnelReady: false, hasStartEnvelope: true, restoringSuspendedIntent: false
+        ))
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: true,
+            restoringSuspendedIntent: true
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: false,
+            tunnelReady: false,
+            hasStartEnvelope: true,
+            restoringSuspendedIntent: true
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: false,
+            restoringSuspendedIntent: true
+        ))
+    }
+
+    func testSavedOnDemandRulesAreRewrittenOnlyWhenTheyDifferFromTheWiFiPolicy() {
+        let office = TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"])
+
+        XCTAssertTrue(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"]), office
+        ))
+        // 升级前保存的只有一条 Connect，或者名单换了：都要改写。
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(TunnelManager.makeSystemOnDemandRules(), office))
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Home"]), office
+        ))
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(nil, office))
+        XCTAssertTrue(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(), TunnelManager.makeSystemOnDemandRules()
+        ))
+    }
+
     func testPostUpdateTransitionFailuresKeepSecureEnvelopeIntact() {
         for stage in [
             "network_settings_failed",
@@ -297,6 +392,53 @@ final class OnDemandReconnectTests: XCTestCase {
 
         AppUpdateRecoveryMarker.clear(defaults: defaults)
         XCTAssertFalse(AppUpdateRecoveryMarker.isPending(defaults: defaults, now: now))
+    }
+
+    func testOfflinePlaceCanPrepareOnColdStartButCannotSwitchLive() throws {
+        let deferred = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "away", "preparation_profile": "{\"active_scenario_id\":\"away\"}"],
+            configJSON: "{}"
+        )
+        var held = TunnelManager.ScenarioCatalogGeneration()
+        held.include(deferred, scenarioID: "away", heldScenarioID: "direct")
+        XCTAssertTrue(held.entries.isEmpty)
+        XCTAssertNil(held.startupEnvelope)
+        var policy = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["direct", "away"])
+        let now = Date()
+        policy.placeMatch = .init(scenarioID: "away", expires: now.addingTimeInterval(60))
+        let catalog = ScenarioSwitchCatalog(policy: policy, entries: held.entries, deferredStarts: held.deferredStarts)
+        let restored = try JSONDecoder().decode(ScenarioSwitchCatalog.self, from: JSONEncoder().encode(catalog))
+        let pick = try XCTUnwrap(restored.policy.placePick(at: now))
+        let data = try XCTUnwrap(restored.coldStartEntry(for: pick.scenarioID))
+        XCTAssertEqual(try JSONDecoder().decode(OnDemandStartEnvelope.self, from: data), deferred)
+        XCTAssertNil(restored.entries[pick.scenarioID])
+        XCTAssertNil(restored.policy.placePick(at: now.addingTimeInterval(61)))
+    }
+
+    func testDeferredStandbyEnvelopeIsOnlyUsedForTheActiveColdStart() throws {
+        let deferred = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "away", "preparation_profile": "{\"active_scenario_id\":\"away\"}"],
+            configJSON: "{}"
+        )
+        let ready = OnDemandStartEnvelope(
+            transport: "standalone", parameters: ["scenario_id": "other"], configJSON: "{\"route\":{}}"
+        )
+        var held = TunnelManager.ScenarioCatalogGeneration()
+        held.include(deferred, scenarioID: "away", heldScenarioID: "away")
+        XCTAssertEqual(held.startupEnvelope, deferred)
+        XCTAssertTrue(held.entries.isEmpty)
+        held.include(ready, scenarioID: "other", heldScenarioID: "away")
+        XCTAssertEqual(held.startupEnvelope, deferred)
+        XCTAssertNil(held.entries["away"])
+        let entry = try XCTUnwrap(held.entries["other"])
+        XCTAssertEqual(try JSONDecoder().decode(OnDemandStartEnvelope.self, from: entry), ready)
+
+        var live = TunnelManager.ScenarioCatalogGeneration()
+        live.include(deferred, scenarioID: "away", heldScenarioID: nil)
+        XCTAssertTrue(live.entries.isEmpty)
+        XCTAssertNil(live.startupEnvelope)
     }
 
     func testNeedsPreparationDetectsDeferredConfigAndPurgedLocalRuleSets() {

@@ -12,6 +12,52 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertNil(state.currentPick)
     }
 
+    func testStandbyMatchesStayOutOfTunnelSwitchesAndOldCatalogsStillDecode() throws {
+        let rule = try JSONDecoder().decode(ScenarioAutoPolicy.WiFiRule.self,
+            from: Data(#"{"scenario_id":"home","ssids":["Home"]}"#.utf8))
+        let old = ScenarioAutoPolicy(enabled: true, wifiRules: [rule], regionScenarios: [:], scenarioIDs: ["home", "away"])
+        let wifi = ScenarioAutoDecision.wifiPick(ssid: "Home", rules: old.wifiRules)
+        XCTAssertFalse(old.waitsOnWiFi(wifi, place: nil))
+        var marked = old
+        marked.wifiRules[0].standby = true
+        let expiry = Date()
+        marked.placeMatch = .init(scenarioID: "away", expires: expiry)
+        let decoded = try JSONDecoder().decode(ScenarioAutoPolicy.self, from: JSONEncoder().encode(marked))
+        XCTAssertFalse(old.hasSameRules(as: decoded))
+        XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: nil))
+        XCTAssertFalse(decoded.waitsOnWiFi(nil, place: nil))
+        XCTAssertFalse(decoded.waitsOnWiFi(wifi, place: decoded.placePick(at: expiry.addingTimeInterval(-1))))
+        XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: decoded.placePick(at: expiry.addingTimeInterval(1))))
+    }
+
+    @MainActor
+    func testBackgroundLaunchRestoresOnlyLiveLocalPlaceWithoutRenewing() {
+        let now = Date()
+        let saved = ScenarioAutoPolicy.PlaceMatch(scenarioID: "away", expires: now.addingTimeInterval(10))
+        var policy = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["away"])
+        policy.placeMatch = saved
+        XCTAssertEqual(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: now), saved)
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: [], at: now))
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: saved.expires))
+        policy.enabled = false
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: now))
+    }
+
+    @MainActor
+    func testBackgroundConnectKeepsRestoredMatchWithoutStartingLocation() {
+        let now = Date()
+        let saved = ScenarioAutoPolicy.PlaceMatch(scenarioID: "away", expires: now.addingTimeInterval(60))
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "connecting", alreadyTracking: false, resuming: true))
+        XCTAssertTrue(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: true, at: now))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: false, monitoring: false, loadingProfile: false, arming: true, at: now))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: true, at: saved.expires))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: false, at: now))
+    }
+
     func testPlaceRenewalPreservesRulesButDepartureAndDisableInvalidateThem() {
         let now = Date()
         var original = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["home", "away"])
@@ -37,6 +83,26 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "reconnecting", alreadyTracking: false))
         XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true))
         XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "connecting", alreadyTracking: true))
+    }
+
+    @MainActor
+    func testLocationSessionContinuesWhileStandingByForAutoConnect() {
+        // 在不需要 VPN 的 Wi-Fi 上，系统按规则断开时接管一直开着：断开中、已断开都接着判断地点。
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnecting", alreadyTracking: true, onDemandArmed: true))
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true, onDemandArmed: true))
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: false, onDemandArmed: true))
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true, onDemandArmed: false))
+    }
+
+    @MainActor
+    func testPlaceMatchSurvivesOnlyAnInFlightResumeFromStandby() {
+        // ensureConfigured 先暂停按需规则，reload 可能短暂读到 disconnected，再提交启动。
+        for status in ["connecting", "disconnected", "connecting"] {
+            XCTAssertTrue(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: true, resuming: true))
+            XCTAssertFalse(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: false, resuming: true))
+            XCTAssertFalse(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: true, resuming: false))
+        }
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnecting", alreadyTracking: true, resuming: true))
     }
 
     func testPlaceEntryBoundaryAndDeparture() {
