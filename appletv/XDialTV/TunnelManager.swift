@@ -1537,9 +1537,14 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     /// App 里发起的这次连接已被接受（自检通过，或没通过但保留连接）：保存为系统设置启动包。
+    /// 只在正在运行的隧道确实由 App 拉起时保存：用户随后从系统开关断开、改了配置、再从系统开关
+    /// 连上，App 进程里留着的旧包不能覆盖断开期间刷新过的包。
     private func retainSystemSettingsStartIfReady() {
         guard systemSettingsStartAllowed, let envelope = pendingSystemSettingsEnvelope,
-              manager?.connection.status == .connected else { return }
+              manager?.connection.status == .connected,
+              SystemSettingsStartPolicy.retainsAppStart(startSource: SystemSettingsStartPolicy.lastStartSource(
+                  defaults: UserDefaults(suiteName: kAppGroupIdentifier)
+              )) else { return }
         if case .available(let stored) = OnDemandStartEnvelopeStore.load(.systemSettings), stored == envelope {
             return
         }

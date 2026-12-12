@@ -338,6 +338,12 @@ enum SystemSettingsStartPolicy {
         defaults?.string(forKey: startSourceKey).flatMap(StartSource.init(rawValue:))
     }
 
+    /// App 只把自己发起的那次连接的启动包存为系统设置启动包。正在运行的隧道若是系统开关
+    /// 或按需重连拉起的，App 内存里那份可能早于之后的配置刷新，存下去会覆盖较新的包。
+    static func retainsAppStart(startSource: StartSource?) -> Bool {
+        startSource == .app
+    }
+
     /// 刷新时只能沿用已经连接成功过的 AnyConnect 账号。换了服务器、账号或密码
     /// （包括从不需要账号的场景换到需要账号的场景）时不写新包，而是撤销旧包，
     /// 等用户在 App 里用新账号连接成功后再保存。

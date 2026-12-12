@@ -88,6 +88,14 @@ final class SystemSettingsStartTests: XCTestCase {
         XCTAssertFalse(SystemSettingsStartPolicy.shouldRevoke(afterFailureStage: "engine_failed", startSource: nil))
     }
 
+    func testOnlyTheAppsOwnStartIsSavedAsTheSystemSettingsPackage() {
+        XCTAssertTrue(SystemSettingsStartPolicy.retainsAppStart(startSource: .app))
+        // 从系统开关或按需重连拉起的隧道：App 内存里的旧包可能早于断开期间的刷新，不能写回。
+        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: .systemSettings))
+        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: .onDemand))
+        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: nil))
+    }
+
     func testPreferenceDefaultsOnAndStartSourceRoundTrips() {
         XCTAssertTrue(SystemSettingsStartPolicy.isAllowed(defaults: defaults))
         XCTAssertTrue(SystemSettingsStartPolicy.isAllowed(defaults: nil))
