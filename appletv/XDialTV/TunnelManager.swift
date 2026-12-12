@@ -1151,6 +1151,11 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
     /// 本次手动连接开始时读到的 Wi-Fi，和生成配置同时进行。
     private var startWiFiProbe: (operationID: UUID, task: Task<String?, Never>)?
+    /// 「允许从系统设置连接」。关闭时撤销系统设置启动包，之后也不再保存。
+    private(set) var systemSettingsStartAllowed = true
+    /// 本次在 App 里发起的连接对应的启动包，绑定这次连接的 attemptID；连接被接受
+    /// （自检通过或保留连接）后写进钥匙串，供「设置 › VPN」开关使用。
+    private var pendingSystemSettingsStart = PendingSystemSettingsStart()
     #endif
     private var systemOnDemandSuspendedForSetup = false
     private var restoreOnDemandAfterSetup = false
@@ -1351,6 +1356,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         startWatchdogTask?.cancel()
         startWatchdogTask = nil
         armSystemOnDemandIfReady()
+        #if os(iOS)
+        retainSystemSettingsStartIfReady()
+        #endif
         engine?.applySystemStatus("connected", connectedAt: connection.connectedDate)
         if let summary {
             engine?.dataPathSummary = recheckPolicy.shouldDeferProbe ? summary : dataPathDegradedPrefix + summary
@@ -1399,6 +1407,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 self.manager = mine
                 self.isProfileInstalled = (mine != nil)
                 self.applyLoadedSystemOnDemandState(mine?.isOnDemandEnabled == true)
+                #if os(iOS)
+                self.restoreAcceptancePlanFromSystemSettingsStartIfNeeded(status: mine?.connection.status)
+                #endif
                 let envelopeStatus = self.restoreAcceptancePlanIfNeeded(
                     from: mine?.protocolConfiguration as? NETunnelProviderProtocol,
                     secureEnvelope: OnDemandStartEnvelopeStore.load()
@@ -1439,6 +1450,11 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         _ = OnDemandStartEnvelopeStore.clear()
+        #if os(iOS)
+        // 删除 VPN 配置后系统开关也随之消失，保留的账号和场景目录一并删除。
+        pendingSystemSettingsStart.clear()
+        revokeSystemSettingsStart(reason: "profile_removed", clearingCatalog: !isTunnelActiveOrStarting)
+        #endif
         clearPendingAppUpdateRecovery()
         guard let manager else {
             isProfileInstalled = false
@@ -1489,6 +1505,101 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     #if os(iOS)
+    // MARK: - 系统设置开关（iOS「设置 › VPN」）
+
+    /// 设置项「允许从系统设置连接」。关掉时立即撤销已保存的包；打开时若正连着且连接已被接受，
+    /// 马上保存，不用等下次连接。
+    func setSystemSettingsStartAllowed(_ allowed: Bool) {
+        systemSettingsStartAllowed = allowed
+        UserDefaults(suiteName: kAppGroupIdentifier)?.set(
+            allowed, forKey: SystemSettingsStartPolicy.allowedPreferenceKey
+        )
+        if !allowed {
+            revokeSystemSettingsStart(reason: "disabled", clearingCatalog: !isTunnelActiveOrStarting)
+        } else if dataPathVerified || recheckPolicy.isDegraded {
+            retainSystemSettingsStartIfReady()
+        }
+    }
+
+    /// 隧道没在运行、也没有手动连接在进行时，系统设置开关会用到保存的包，App 要让它跟上当前配置。
+    var holdsSystemSettingsStartPackage: Bool {
+        guard systemSettingsStartAllowed, !startOperationState.hasPendingOperation,
+              manager?.connection.status == .disconnected,
+              case .available = OnDemandStartEnvelopeStore.load(.systemSettings) else { return false }
+        return true
+    }
+
+    private var isTunnelActiveOrStarting: Bool {
+        switch manager?.connection.status {
+        case .connected?, .connecting?, .reasserting?, .disconnecting?: true
+        default: false
+        }
+    }
+
+    /// App 里发起的这次连接已被接受（自检通过，或没通过但保留连接）：保存为系统设置启动包。
+    /// 只在正在运行的隧道正是这次连接拉起时保存（按扩展记录的 attemptID 对照）：用户随后从
+    /// 系统开关断开、改了配置、再从系统开关连上，App 进程里留着的旧包不能覆盖断开期间刷新过的包。
+    private func retainSystemSettingsStartIfReady() {
+        guard systemSettingsStartAllowed, manager?.connection.status == .connected,
+              let envelope = pendingSystemSettingsStart.envelope(
+                  forRunningAppAttempt: SystemSettingsStartPolicy.runningAppStartAttemptID(
+                      defaults: UserDefaults(suiteName: kAppGroupIdentifier)
+                  )
+              ) else { return }
+        if case .available(let stored) = OnDemandStartEnvelopeStore.load(.systemSettings), stored == envelope {
+            return
+        }
+        let status = OnDemandStartEnvelopeStore.save(envelope, to: .systemSettings)
+        recordTimeline("system_settings_start.saved", result: status == errSecSuccess ? .ok : .failed,
+                       detail: status == errSecSuccess ? nil : "keychain=\(status)")
+    }
+
+    /// 撤销系统设置启动包。clearingCatalog 时一并删除场景目录：隧道没在运行、
+    /// 系统接管也没开时，目录只是给系统设置开关准备的。
+    func revokeSystemSettingsStart(reason: String, clearingCatalog: Bool = false) {
+        let hadPackage: Bool
+        if case .missing = OnDemandStartEnvelopeStore.load(.systemSettings) {
+            hadPackage = false
+        } else {
+            hadPackage = true
+        }
+        _ = OnDemandStartEnvelopeStore.clear(.systemSettings)
+        if clearingCatalog, !systemOnDemandActive, onDemandSaveID == nil {
+            scenarioCatalogBuildState.clear()
+            ScenarioSwitchCatalogStore.clear()
+        }
+        if hadPackage { recordTimeline("system_settings_start.revoked", detail: reason) }
+    }
+
+    /// 隧道没在运行时，把系统设置启动包换成按当前配置生成的包。AnyConnect 账号变了时改为撤销。
+    private func refreshSystemSettingsStart(with candidate: OnDemandStartEnvelope) -> Bool {
+        guard case .available(let stored) = OnDemandStartEnvelopeStore.load(.systemSettings) else { return false }
+        guard SystemSettingsStartPolicy.mayRefresh(stored: stored, with: candidate) else {
+            revokeSystemSettingsStart(reason: "account_changed", clearingCatalog: true)
+            return false
+        }
+        guard stored != candidate else { return true }
+        return OnDemandStartEnvelopeStore.save(candidate, to: .systemSettings) == errSecSuccess
+    }
+
+    /// 没有开启系统接管时，系统设置开关用的是这份包：隧道没在运行，或最近一次正是从它启动的，
+    /// 自检计划就以它为准；其余情况仍按原顺序取系统配置或按需启动包里的计划。
+    private func restoreAcceptancePlanFromSystemSettingsStartIfNeeded(status: NEVPNStatus?) {
+        guard activeAcceptancePlan == nil, !systemOnDemandActive else { return }
+        let running: Bool
+        switch status {
+        case .connected?, .connecting?, .reasserting?, .disconnecting?: running = true
+        default: running = false
+        }
+        if running, SystemSettingsStartPolicy.lastStartSource(
+            defaults: UserDefaults(suiteName: kAppGroupIdentifier)
+        ) != .systemSettings {
+            return
+        }
+        guard case .available(let envelope) = OnDemandStartEnvelopeStore.load(.systemSettings) else { return }
+        _ = restoreAcceptancePlanFromSecureEnvelopeIfNeeded(.available(envelope))
+    }
+
     func foregroundReconnectScheduled() {
         providerFailureNotice?.foregroundWillRetry = true
         guard let sessionID = ConnectionNotice.pendingReconnectSession(defaults: noticeDefaults) else { return }
@@ -2192,6 +2303,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 self.startWatchdogTask?.cancel()
                 self.startWatchdogTask = nil
                 self.armSystemOnDemandIfReady()
+                #if os(iOS)
+                self.retainSystemSettingsStartIfReady()
+                #endif
                 self.engine?.applySystemStatus("connected", connectedAt: connection.connectedDate)
                 appLog("DataPathProbe: passed \(outcome.logSummary)")
                 self.recordTimeline("check.passed", result: .ok,
@@ -3245,8 +3359,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
         clearLegacyStartOptions()
         _ = OnDemandStartEnvelopeStore.clear()
-        if allowSystemOnDemand,
-           let activeAcceptancePlan,
+        var startEnvelope: OnDemandStartEnvelope?
+        if let activeAcceptancePlan,
            let planData = try? JSONEncoder().encode(activeAcceptancePlan),
            let planJSON = String(data: planData, encoding: .utf8) {
             var parameters = [
@@ -3259,14 +3373,17 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 parameters["password"] = anyConnect.password
             }
             parameters.merge(switchParameters) { current, _ in current }
-            pendingOnDemandEnvelope = OnDemandStartEnvelope(
+            startEnvelope = OnDemandStartEnvelope(
                 transport: anyConnect == nil ? "standalone" : "anyconnect",
                 parameters: parameters,
                 configJSON: configJSON
             )
-        } else {
-            pendingOnDemandEnvelope = nil
         }
+        pendingOnDemandEnvelope = allowSystemOnDemand ? startEnvelope : nil
+        #if os(iOS)
+        // 发出连接时绑定 attemptID，这次连接被接受后才写进钥匙串（见 retainSystemSettingsStartIfReady）。
+        pendingSystemSettingsStart.prepare(startEnvelope)
+        #endif
 
         ensureConfigured(
             serverAddress: anyConnect?.server ?? "XDial",
@@ -3320,6 +3437,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                         self.dataPathProbeID = nil
                         self.startWatchdogTask?.cancel()
                         self.activeStartAttemptID = attemptID
+                        #if os(iOS)
+                        self.pendingSystemSettingsStart.bind(attemptID: attemptID)
+                        #endif
                         TunnelDiagnosticFormatter.recordLaunchRequested(attemptID: attemptID)
                         var startOptions = options
                         startOptions["attemptID"] = attemptID as NSString
@@ -3330,6 +3450,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             guard !Task.isCancelled, let self,
                                   self.activeStartAttemptID == attemptID else { return }
                             self.activeStartAttemptID = nil
+                            #if os(iOS)
+                            self.pendingSystemSettingsStart.clear()
+                            #endif
                             self.cancelActiveDataPathProbe()
                             self.dataPathProbeTask = nil
                             self.dataPathProbeID = nil
@@ -3381,6 +3504,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             _ = OnDemandStartEnvelopeStore.clear()
                         }
                         self.activeStartAttemptID = nil
+                        #if os(iOS)
+                        self.pendingSystemSettingsStart.clear()
+                        #endif
                         self.startWatchdogTask?.cancel()
                         self.startWatchdogTask = nil
                         self.engine?.applySystemStatus("disconnected")
@@ -3538,7 +3664,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         // 缺少任一输入对应的启动包时，待命刷新不能把整个目录记为已备齐。
         var build = ScenarioCatalogBuild(retryLater: entries.count != inputs.count)
         guard let policy = scenarioCatalogBuildState.policyForCompletion(buildID, cancelled: Task.isCancelled),
-              heldScenarioID == nil || holdsSystemStartPackage,
+              heldScenarioID == nil || holdsSystemStartPackage || holdsSystemSettingsStartPackage,
               !entries.isEmpty || generated.startupEnvelope != nil else { return build }
         var merged = entries
         if keepingOthers, case .available(let existing) = ScenarioSwitchCatalogStore.load() {
@@ -3564,6 +3690,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     /// 系统接管、隧道没在运行（等网络恢复，或在不需要 VPN 的 Wi-Fi 上待命）时，按最新配置重建场景目录，
     /// 再把系统冷启动要用的启动包换成当前场景的新包。期间系统开始连接、用户断开或发起了连接就作罢。
     /// 有场景缺资源这次没生成时仍换上能生成的部分，但返回 false，下次再补。
+    /// 保留了系统设置启动包（iOS「设置 › VPN」开关）时同样处理，让系统开关按当前线路和场景连接，
+    /// 扩展也能按场景目录先选场景；这份包只替换已有的，AnyConnect 账号变了则撤销。
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
@@ -3571,21 +3699,27 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         preparingUncached: Bool,
         deferCacheMiss: Bool
     ) async -> Bool {
-        guard holdsSystemStartPackage else { return false }
+        guard holdsSystemStartPackage || holdsSystemSettingsStartPackage else { return false }
         let build = await buildScenarioCatalog(
             inputs: inputs, policy: policy, keepingOthers: false, preparingUncached: preparingUncached,
             deferCacheMiss: deferCacheMiss, heldScenarioID: activeScenarioID
         )
-        guard !Task.isCancelled, build.revision != nil, holdsSystemStartPackage,
-              let envelope = build.startupEnvelope,
-              OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
-        pendingOnDemandEnvelope = envelope
+        guard !Task.isCancelled, build.revision != nil, let envelope = build.startupEnvelope else { return false }
+        let onDemand = holdsSystemStartPackage
+        if onDemand {
+            guard OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
+            pendingOnDemandEnvelope = envelope
+        }
+        let systemSettings = holdsSystemSettingsStartPackage && refreshSystemSettingsStart(with: envelope)
+        guard onDemand || systemSettings else { return false }
         if let rawPlan = envelope.parameters["acceptance_plan"],
            let plan = try? JSONDecoder().decode(TunnelAcceptancePlan.self, from: Data(rawPlan.utf8)) {
             activeAcceptancePlan = plan
         }
-        recordTimeline("on_demand.start_package_refreshed", detail: build.retryLater ? "partial" : nil)
-        appLog("TunnelManager.onDemand: start package refreshed\(build.retryLater ? " (partial)" : "")")
+        recordTimeline(onDemand ? "on_demand.start_package_refreshed" : "system_settings_start.refreshed",
+                       detail: build.retryLater ? "partial" : nil)
+        appLog("TunnelManager.onDemand: start package refreshed\(build.retryLater ? " (partial)" : "")"
+               + (systemSettings ? " system-settings" : ""))
         return !build.retryLater
     }
 
@@ -3715,6 +3849,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         if pendingOnDemandEnvelope != nil {
             pendingOnDemandEnvelope = envelope
         }
+        // 系统设置启动包同理（仍绑定同一次连接）；钥匙串里那份已由扩展在切换成功时替换。
+        pendingSystemSettingsStart.replaceEnvelope(envelope)
         guard plan != activeAcceptancePlan else {
             if dataPathVerified { engine?.dataPathDidPass.send() }
             return
@@ -3750,7 +3886,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         let connection = manager?.connection
         #if os(iOS)
         startWiFiProbe = nil
-        // 用户断开后不再有扩展使用场景目录；下次连接会重建。
+        // 用户断开后正在运行的扩展不再使用场景目录；下次连接会重建。保留了系统设置启动包时，
+        // App 随后按当前配置重建目录和启动包（见 refreshHeldStartPackages）。
+        // 手动断开只停掉按需重连，不撤销系统设置启动包。
+        pendingSystemSettingsStart.clear()
         scenarioCatalogBuildState.clear()
         ScenarioSwitchCatalogStore.clear()
         #endif
