@@ -16,6 +16,12 @@ enum ConnectionNotice: Equatable {
     static let networkPreferenceKey = "xdial.notify.network"
     #endif
 
+    #if os(iOS)
+    /// 用户在系统「设置 › VPN」里打开开关，但扩展没有可用的启动包（从没在 App 里连接成功过，
+    /// 或关闭了「允许从系统设置连接」）。allowed 为当时这项设置的值。
+    case startInApp(allowed: Bool)
+    #endif
+
     static let disconnectPreferenceKey = "xdial.notify.disconnect"
     static let scenarioPreferenceKey = "xdial.notify.scenario"
     static let pendingReconnectKey = "xdial.notify.pendingReconnect"
@@ -28,7 +34,18 @@ enum ConnectionNotice: Equatable {
         #if os(macOS)
         case .network: Self.networkPreferenceKey
         #endif
+        #if os(iOS)
+        case .startInApp: Self.disconnectPreferenceKey
+        #endif
         }
+    }
+
+    /// 直接回应用户刚做的操作，不受通知偏好开关控制（仍需要系统通知授权）。
+    var answersUserAction: Bool {
+        #if os(iOS)
+        if case .startInApp = self { return true }
+        #endif
+        return false
     }
 
     struct Payload: Equatable {
@@ -140,6 +157,19 @@ enum ConnectionNotice: Equatable {
                 title: chinese ? "XDial 场景已切换" : "XDial switched scenarios",
                 body: scenarioName
             )
+        #if os(iOS)
+        case let .startInApp(allowed):
+            return Payload(
+                title: chinese ? "XDial 未连接" : "XDial didn't connect",
+                body: allowed
+                    ? (chinese
+                        ? "请在 XDial 里连接一次，之后就能用系统设置里的开关连接。"
+                        : "Connect once in XDial. After that, the switch in Settings can connect too.")
+                    : (chinese
+                        ? "「允许从系统设置连接」已关闭，请在 XDial 里连接。"
+                        : "“Allow connecting from Settings” is off. Connect in XDial.")
+            )
+        #endif
         }
     }
 
@@ -150,7 +180,7 @@ enum ConnectionNotice: Equatable {
         completion: @escaping @Sendable (Submission) -> Void = { _ in }
     ) {
         let defaults = Self.preferences
-        guard defaults.bool(forKey: preferenceKey) else { completion(.disabled); return }
+        guard answersUserAction || defaults.bool(forKey: preferenceKey) else { completion(.disabled); return }
         let language = defaults.string(forKey: "xdial.language") ?? Locale.preferredLanguages.first
         let chinese = language?.hasPrefix("zh") == true
         let payload = payload(chinese: chinese, scenarioName: scenarioName)
@@ -171,6 +201,23 @@ enum ConnectionNotice: Equatable {
 
     #if os(iOS)
     static let foregroundNoticeGracePeriod: TimeInterval = 1
+
+    static let startInAppIdentifier = "xdial.tunnel.start-in-app"
+    static let startInAppNoticeKey = "xdial.notify.startInAppAt"
+    static let startInAppNoticeInterval: TimeInterval = 300
+
+    /// 「请在 XDial 里连接」在一段时间内只提示一次。包被撤销后系统可能反复冷启动扩展，
+    /// 不能每次都弹。返回 true 表示这次可以提示，并记下时间。
+    static func claimStartInAppNotice(
+        defaults: UserDefaults = Self.preferences,
+        now: Date = Date()
+    ) -> Bool {
+        let last = defaults.double(forKey: startInAppNoticeKey)
+        let elapsed = now.timeIntervalSince1970 - last
+        guard last <= 0 || elapsed < 0 || elapsed >= startInAppNoticeInterval else { return false }
+        defaults.set(now.timeIntervalSince1970, forKey: startInAppNoticeKey)
+        return true
+    }
 
     static func tunnelDisconnectIdentifier(sessionID: String) -> String {
         "xdial.tunnel.disconnect.\(sessionID)"

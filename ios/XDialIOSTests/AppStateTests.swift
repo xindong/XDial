@@ -356,6 +356,19 @@ private final class RuntimeSpyManager: TunnelManaging {
     var onRefreshProfileStatus: (() -> Void)?
     private(set) var clearPendingAppUpdateRecoveryCount = 0
     private weak var engine: RuntimeSpyEngine?
+    var holdsSystemSettingsStartPackage = false
+    private(set) var systemSettingsStartRequests: [Bool] = []
+    private(set) var systemSettingsStartRevocations: [String] = []
+
+    func setSystemSettingsStartAllowed(_ allowed: Bool) {
+        systemSettingsStartRequests.append(allowed)
+        if !allowed { holdsSystemSettingsStartPackage = false }
+    }
+
+    func revokeSystemSettingsStart(reason: String, clearingCatalog: Bool) {
+        systemSettingsStartRevocations.append(reason)
+        holdsSystemSettingsStartPackage = false
+    }
 
     func clearPendingAppUpdateRecovery() {
         hasPendingAppUpdateRecovery = false
@@ -1862,6 +1875,80 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.stopCallCount, 0)
         XCTAssertEqual(manager.disconnectSSIDs, [])
         XCTAssertFalse(app.onDemandStandby)
+    }
+
+    func testSystemSettingsStartPreferenceDefaultsOnAndPersistsLocally() {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let persistence = makePersistence()
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: persistence)
+        app.currentWiFiSSID = { nil }
+        XCTAssertTrue(app.systemSettingsStartEnabled)
+        XCTAssertEqual(manager.systemSettingsStartRequests, [true])
+
+        app.systemSettingsStartEnabled = false
+        XCTAssertEqual(manager.systemSettingsStartRequests, [true, false])
+        XCTAssertEqual(persistence.defaults.object(forKey: persistence.systemSettingsStartKey) as? Bool, false)
+
+        let relaunched = AppState(engine: engine, tunnelManager: RuntimeSpyManager(engine: engine), persistence: persistence)
+        XCTAssertFalse(relaunched.systemSettingsStartEnabled)
+    }
+
+    func testSystemSettingsStartPackageFollowsCurrentScenarioWithoutOnDemand() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.currentWiFiSSID = { nil }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: false, regionScenarios: [:]) }
+        app.profile = configuredProfile()
+        manager.holdsSystemSettingsStartPackage = true
+
+        app.refreshOnDemandStandby()
+        await waitUntil { !manager.heldCatalogIDs.isEmpty }
+
+        // 「换网络后自动连回」没有开启，也按当前场景刷新；只用缓存，缺的规则留给扩展冷启动时获取。
+        XCTAssertFalse(app.waitingForNetwork)
+        XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"]])
+        XCTAssertEqual(manager.heldPreparationModes, [false])
+        XCTAssertEqual(manager.heldDeferralModes, [true])
+        XCTAssertEqual(manager.startCallCount, 0)
+        XCTAssertTrue(manager.systemSettingsStartRevocations.isEmpty)
+    }
+
+    func testSystemSettingsStartPackageIsNotRefreshedWhenNotHeldOrDisabled() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.currentWiFiSSID = { nil }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: false, regionScenarios: [:]) }
+        app.profile = configuredProfile()
+
+        app.refreshOnDemandStandby()
+        app.systemSettingsStartEnabled = false
+        manager.holdsSystemSettingsStartPackage = true
+        app.refreshOnDemandStandby()
+        try? await Task.sleep(for: .milliseconds(1_000))
+
+        XCTAssertTrue(manager.heldCatalogIDs.isEmpty)
+    }
+
+    func testSystemSettingsStartPackageIsRevokedWhenCurrentScenarioCannotConnect() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.currentWiFiSSID = { nil }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: false, regionScenarios: [:]) }
+        var profile = configuredProfile()
+        profile.lines[1].vpnPassword = ""
+        app.profile = profile
+        manager.holdsSystemSettingsStartPackage = true
+
+        app.refreshOnDemandStandby()
+        try? await Task.sleep(for: .milliseconds(1_000))
+
+        // 在 App 里点拨盘也会先提示缺密码：系统开关不能继续用旧账号连接。
+        XCTAssertEqual(manager.systemSettingsStartRevocations, ["scenario_unavailable"])
+        XCTAssertTrue(manager.heldCatalogIDs.isEmpty)
     }
 
     private static let officeTurnsVPNOff = WiFiVPNPolicy(

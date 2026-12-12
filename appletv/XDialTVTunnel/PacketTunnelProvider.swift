@@ -50,6 +50,26 @@ private final class StopCompletionGate: @unchecked Sendable {
     }
 }
 
+#if os(iOS)
+/// 先到的一方执行动作，之后的调用忽略（提示提交回调与超时兜底谁先到都只失败一次）。
+private final class OnceAction: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (() -> Void)?
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    func run() {
+        lock.lock()
+        let pending = action
+        action = nil
+        lock.unlock()
+        pending?()
+    }
+}
+#endif
+
 /// XDial iOS / tvOS 的 packet-tunnel 扩展。
 ///
 /// 进程内跑 Libbox(sslcon + gVisor + sing-box):
@@ -215,8 +235,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         //    没有 options，只允许读取双方共享 Keychain 中本次连接意图的版本化启动包。
         guard let bundle = resolveStartBundle(options: options) else {
             let err = providerError(2, "缺少完整的安全启动配置")
-            failAttempt(generation, error: err, diagnosticStage: "start_bundle_missing")
             os_log("startTunnel: missing credentials/config", log: log, type: .error)
+            #if os(iOS)
+            // 多半是用户在「设置 › VPN」里打开了开关，但还没有可用的启动包。不再静默失败：
+            // 提示到 XDial 里连接。失败回调后扩展可能马上被终止，先等提示交给系统（最多 2 秒）。
+            let fail = OnceAction { [weak self] in
+                self?.failAttempt(generation, error: err, diagnosticStage: "start_bundle_missing")
+            }
+            postStartInAppNoticeIfNeeded { fail.run() }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { fail.run() }
+            #else
+            failAttempt(generation, error: err, diagnosticStage: "start_bundle_missing")
+            #endif
             return
         }
         setSecureEnvelopeUsage(bundle.fromSecureEnvelope || (options?["onDemandEnvelopeSaved"] as? NSNumber)?.boolValue == true,
@@ -824,6 +854,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             ConnectionNotice.clearPendingReconnect()
             #endif
         }
+        #if os(iOS)
+        // 系统设置开关用保存的包启动，而账号、证书或配置已经不能用：不能再拿同一份包反复失败。
+        if SystemSettingsStartPolicy.shouldRevoke(
+            afterFailureStage: diagnosticStage,
+            startSource: SystemSettingsStartPolicy.lastStartSource(defaults: UserDefaults(suiteName: Self.appGroupID))
+        ) {
+            _ = OnDemandStartEnvelopeStore.clear(.systemSettings)
+        }
+        #endif
         setLastError(error.localizedDescription)
         recordDiagnostic(diagnosticStage)
         // iOS may terminate this extension immediately after the failure callback.
@@ -1027,6 +1066,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             return true
         }
         return false
+    }
+
+    private func postStartInAppNoticeIfNeeded(then done: @escaping @Sendable () -> Void) {
+        // 包被撤销后按需规则可能反复冷启动；同一段时间里只提示一次。
+        guard ConnectionNotice.claimStartInAppNotice() else {
+            done()
+            return
+        }
+        let allowed = SystemSettingsStartPolicy.isAllowed(defaults: UserDefaults(suiteName: Self.appGroupID))
+        diagnosticLock.lock()
+        let sessionID = timelineSessionID
+        diagnosticLock.unlock()
+        ConnectionNotice.startInApp(allowed: allowed).post(
+            identifier: ConnectionNotice.startInAppIdentifier
+        ) { [timeline] outcome in
+            timeline?.append(
+                session: sessionID,
+                source: .tunnel,
+                stage: "tunnel.start_in_app_notice",
+                result: outcome == .failed ? .failed : (outcome == .disabled ? .notRun : .ok),
+                detail: outcome.rawValue
+            )
+            done()
+        }
     }
 
     private func postReconnectNoticeIfNeeded(scenarioName: String) {
@@ -1463,6 +1526,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             )
             bundle.readSwitchParameters { options?[$0] as? String }
             bundle.acceptancePlanJSON = options?["acceptance_plan"] as? String ?? ""
+            #if os(iOS)
+            SystemSettingsStartPolicy.recordStartSource(.app, defaults: defaults)
+            #endif
             return bundle
         }
 
@@ -1474,14 +1540,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             case .available(let envelope):
                 let bundle = StartBundle.from(envelope: envelope, fromSecureEnvelope: true)
                 recordTimeline("start_envelope_decoded", result: bundle == nil ? .failed : .ok)
+                #if os(iOS)
+                if bundle != nil { SystemSettingsStartPolicy.recordStartSource(.onDemand, defaults: defaults) }
+                #endif
                 return bundle
             case .missing:
                 recordTimeline("start_envelope_missing", result: .failed)
             case .unavailable(let status):
                 recordTimeline("start_envelope_unavailable", result: .failed, detail: "keychain=\(status)")
+                // 两份启动包访问级别相同，钥匙串暂时读不了时另一份也读不了。
+                return nil
             case .corrupt:
                 recordTimeline("start_envelope_invalid", result: .failed)
             }
+            #if os(iOS)
+            // 按需重连没有保存启动包（未开启或用户已手动断开）。系统冷启动来自用户在
+            // 「设置 › VPN」里打开开关时，改用 App 上次连接成功后保留的系统设置启动包。
+            // 两种冷启动在扩展里无法区分；按需规则只在按需启动包存在时由 App 开启，
+            // 所以这份包不会让系统在用户断开后自动连回。
+            switch OnDemandStartEnvelopeStore.load(.systemSettings) {
+            case .available(let envelope):
+                let bundle = StartBundle.from(envelope: envelope, fromSecureEnvelope: true)
+                recordTimeline("system_settings_start_decoded", result: bundle == nil ? .failed : .ok)
+                if bundle != nil { SystemSettingsStartPolicy.recordStartSource(.systemSettings, defaults: defaults) }
+                return bundle
+            case .missing:
+                recordTimeline("system_settings_start_missing", result: .failed)
+            case .unavailable(let status):
+                recordTimeline("system_settings_start_unavailable", result: .failed, detail: "keychain=\(status)")
+            case .corrupt:
+                recordTimeline("system_settings_start_invalid", result: .failed)
+            }
+            #endif
             return nil
         }
     }
@@ -2290,9 +2380,13 @@ extension PacketTunnelProvider {
         if case .success(let switched) = outcome {
             setDiagnosticSensitiveValues(from: switched.bundle)
             // 系统按需冷启动以后也用新场景。只在 App 开启了按需连接（信封存在）时写。
-            if let envelope = switched.bundle.envelope,
-               case .available = OnDemandStartEnvelopeStore.load() {
-                OnDemandStartEnvelopeStore.save(envelope)
+            // 系统设置启动包同理：只替换已有的包，新场景已经在这次切换里连通。
+            if let envelope = switched.bundle.envelope {
+                for slot in OnDemandStartEnvelopeStore.Slot.allCases {
+                    if case .available = OnDemandStartEnvelopeStore.load(slot) {
+                        OnDemandStartEnvelopeStore.save(envelope, to: slot)
+                    }
+                }
             }
             if source.scenarioID != scenarioID {
                 ConnectionNotice.scenario.post(scenarioName: switched.bundle.scenarioName)

@@ -268,6 +268,14 @@ struct MobileSettingsView: View {
                     isOn: $app.systemOnDemandEnabled
                 )
                 .accessibilityIdentifier("system-on-demand-reconnect")
+                Toggle(isOn: $app.systemSettingsStartEnabled) {
+                    Text(app.tr("允许从系统设置连接", "Allow connecting from Settings"))
+                    Text(app.tr(
+                        "在 XDial 里连接成功后，账号和当前线路、场景会保存在本机钥匙串，「设置 › VPN」里的开关就能直接连接。关闭后立即删除这份保存。",
+                        "After XDial connects, the account and the current line and scenario are kept in this device's keychain so the switch in Settings › VPN can connect. Turning this off deletes them right away."
+                    ))
+                }
+                .accessibilityIdentifier("settings-system-settings-start")
                 Toggle(
                     MobileDeviceCopy.liveActivityToggleTitle(isChinese: app.language == .zh, isPad: isPad),
                     isOn: Binding(

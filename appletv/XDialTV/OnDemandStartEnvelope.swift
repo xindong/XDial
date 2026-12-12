@@ -214,16 +214,32 @@ enum OnDemandStartEnvelopeStore {
         case corrupt
     }
 
+    /// 两份启动包共用同一服务、共享访问组和访问级别（首次解锁后、仅限本机），
+    /// 只按用途分开存放，生命周期互不影响。
+    enum Slot: Sendable, CaseIterable {
+        /// 「换网络后自动连回」：存在即代表系统接管意图，手动断开、关闭开关时撤销。
+        case onDemand
+        /// iOS「设置 › VPN」里的开关：在 App 里连接成功后保留，手动断开不撤销；
+        /// 只供用户从系统开关发起的冷启动使用，本身不开启按需规则。
+        case systemSettings
+
+        var account: String {
+            switch self {
+            case .onDemand: "start-envelope-v1"
+            case .systemSettings: "system-settings-start-v1"
+            }
+        }
+    }
+
     private static let infoKey = "XDialSharedKeychainAccessGroup"
     private static let productionAccessGroup = "UVZM439VGU.com.kafeifei.xdial.shared"
     private static let service = "com.kafeifei.xdial.on-demand"
-    private static let account = "start-envelope-v1"
 
-    static func load(bundle: Bundle = .main) -> LoadResult {
+    static func load(_ slot: Slot = .onDemand, bundle: Bundle = .main) -> LoadResult {
         guard let accessGroup = accessGroup(bundle: bundle) else {
             return .unavailable(errSecMissingEntitlement)
         }
-        var query = baseQuery(accessGroup: accessGroup)
+        var query = baseQuery(accessGroup: accessGroup, slot: slot)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
@@ -240,7 +256,11 @@ enum OnDemandStartEnvelopeStore {
     }
 
     @discardableResult
-    static func save(_ envelope: OnDemandStartEnvelope, bundle: Bundle = .main) -> OSStatus {
+    static func save(
+        _ envelope: OnDemandStartEnvelope,
+        to slot: Slot = .onDemand,
+        bundle: Bundle = .main
+    ) -> OSStatus {
         guard envelope.isValid,
               let data = try? JSONEncoder().encode(envelope) else {
             return errSecParam
@@ -249,7 +269,7 @@ enum OnDemandStartEnvelopeStore {
             return errSecMissingEntitlement
         }
 
-        let query = baseQuery(accessGroup: accessGroup)
+        let query = baseQuery(accessGroup: accessGroup, slot: slot)
         let values: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -264,11 +284,11 @@ enum OnDemandStartEnvelopeStore {
     }
 
     @discardableResult
-    static func clear(bundle: Bundle = .main) -> OSStatus {
+    static func clear(_ slot: Slot = .onDemand, bundle: Bundle = .main) -> OSStatus {
         guard let accessGroup = accessGroup(bundle: bundle) else {
             return errSecMissingEntitlement
         }
-        let status = SecItemDelete(baseQuery(accessGroup: accessGroup) as CFDictionary)
+        let status = SecItemDelete(baseQuery(accessGroup: accessGroup, slot: slot) as CFDictionary)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
 
@@ -278,12 +298,65 @@ enum OnDemandStartEnvelopeStore {
         return !trimmed.isEmpty && !trimmed.contains("$(") ? trimmed : productionAccessGroup
     }
 
-    private static func baseQuery(accessGroup: String) -> [String: Any] {
+    private static func baseQuery(accessGroup: String, slot: Slot) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: slot.account,
             kSecAttrAccessGroup as String: accessGroup,
         ]
+    }
+}
+
+/// iOS「设置 › VPN」开关所用启动包的保留规则。
+///
+/// 包在主 App 里连接成功（自检通过或保留连接）后写入，之后隧道没在运行时随配置刷新，
+/// 让系统开关按当前线路和场景连接。它只是一份可启动的配置，不代表连接意图：
+/// 手动断开不撤销，也从不开启按需规则。
+enum SystemSettingsStartPolicy {
+    static let credentialKeys = ["server", "username", "password"]
+    /// 「允许从系统设置连接」，默认开启。主 App 同步写进 App Group，扩展只用它选提示文案。
+    static let allowedPreferenceKey = "xdial.system-settings-start"
+
+    static func isAllowed(defaults: UserDefaults?) -> Bool {
+        defaults?.object(forKey: allowedPreferenceKey) as? Bool ?? true
+    }
+
+    /// 扩展记下最近一次启动用的是哪份配置，App 冷启动接上已在运行的隧道时据此恢复自检计划。
+    static let startSourceKey = "xdial.tunnel.start-source"
+    enum StartSource: String {
+        case app
+        case onDemand = "on_demand"
+        case systemSettings = "system_settings"
+    }
+
+    static func recordStartSource(_ source: StartSource, defaults: UserDefaults?) {
+        defaults?.set(source.rawValue, forKey: startSourceKey)
+    }
+
+    static func lastStartSource(defaults: UserDefaults?) -> StartSource? {
+        defaults?.string(forKey: startSourceKey).flatMap(StartSource.init(rawValue:))
+    }
+
+    /// 刷新时只能沿用已经连接成功过的 AnyConnect 账号。换了服务器、账号或密码
+    /// （包括从不需要账号的场景换到需要账号的场景）时不写新包，而是撤销旧包，
+    /// 等用户在 App 里用新账号连接成功后再保存。
+    static func mayRefresh(
+        stored: OnDemandStartEnvelope,
+        with candidate: OnDemandStartEnvelope
+    ) -> Bool {
+        guard stored.isValid, candidate.isValid else { return false }
+        guard candidate.transport == "anyconnect" else { return true }
+        return stored.transport == "anyconnect"
+            && credentialKeys.allSatisfy { stored.parameters[$0] == candidate.parameters[$0] }
+    }
+
+    /// 用这份包发起的启动非临时性失败（认证、证书、配置）时，说明保存的账号或配置已经不能用，
+    /// 撤销它，免得系统开关反复失败。App 里发起的连接失败不影响这份包：它记录的是上次成功的连接。
+    /// 没找到启动包时 startSource 还是上一次的记录，不据此撤销。
+    static func shouldRevoke(afterFailureStage stage: String, startSource: StartSource?) -> Bool {
+        startSource == .systemSettings
+            && stage != "start_bundle_missing"
+            && !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: stage)
     }
 }

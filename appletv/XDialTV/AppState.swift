@@ -269,6 +269,12 @@ protocol TunnelManaging: AnyObject {
     /// 场景设成不需要 VPN 的 Wi-Fi。系统接管时在这些 Wi-Fi 上让 VPN 保持断开，离开后自动连接。
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String])
     var isArmingOnDemand: Bool { get }
+    /// 「允许从系统设置连接」。关闭时立即撤销系统设置启动包。
+    func setSystemSettingsStartAllowed(_ allowed: Bool)
+    /// 隧道没在运行，并保留着系统设置启动包（iOS「设置 › VPN」开关会用它连接）。
+    var holdsSystemSettingsStartPackage: Bool { get }
+    /// 撤销系统设置启动包；clearingCatalog 时，系统接管没开的话一并删除场景目录。
+    func revokeSystemSettingsStart(reason: String, clearingCatalog: Bool)
     #endif
     /// Tailscale 独立设置期间临时暂停系统接管。与用户开关不同，这个租约必须保留
     /// 已验收的安全启动包，并在系统偏好确认停用后才回调。
@@ -360,6 +366,9 @@ extension TunnelManaging {
     func cancelReconnectNoticeRecovery() {}
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {}
     var isArmingOnDemand: Bool { false }
+    func setSystemSettingsStartAllowed(_ allowed: Bool) {}
+    var holdsSystemSettingsStartPackage: Bool { false }
+    func revokeSystemSettingsStart(reason: String, clearingCatalog: Bool) {}
     #endif
     func recheckDataPath() {}
     func setSystemOnDemandSuspendedForSetup(
@@ -481,6 +490,8 @@ struct AppPersistenceContext {
     var seedRevisionKey: String { "xdial.preset-scenario-version" }
     /// 「打开 XDial 后自动连接」，默认关闭。
     var connectOnOpenKey: String { "xdial.connect-on-open" }
+    /// 「允许从系统设置连接」（iOS），默认开启。只存本机，不随 iCloud 同步。
+    var systemSettingsStartKey: String { "xdial.system-settings-start" }
     /// 用户上次修改并保存本机配置的 Unix 时间戳；不因云端同步、启动迁移或切场景改写。
     var profileModifiedAtKey: String { "xdial.cloud.v1.localProfileSaveAt" }
     /// 用户已确认的「数据使用说明」版本。说明内容有实质变化时把 AppState.dataUseNoticeVersion 加一。
@@ -651,6 +662,19 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var systemOnDemandState: SystemOnDemandState = .disabled
+
+    #if os(iOS)
+    /// 「允许从系统设置连接」：在 App 里连接成功后，把这次连接的启动包长期留在本机钥匙串，
+    /// 让 iOS「设置 › VPN」里的开关按当前线路和场景连接。关闭时立即删除这份包。
+    /// 与「换网络后自动连回」无关：保留启动包不会让系统在手动断开后自动连回。
+    @Published var systemSettingsStartEnabled: Bool {
+        didSet {
+            persistence.defaults.set(systemSettingsStartEnabled, forKey: persistence.systemSettingsStartKey)
+            tunnelManager?.setSystemSettingsStartAllowed(systemSettingsStartEnabled)
+            if systemSettingsStartEnabled != oldValue { refreshOnDemandStandby() }
+        }
+    }
+    #endif
 
     /// 引擎引用。默认注入一个空实现（NoopEngine），等并行的引擎层实现好后
     /// 通过 init(engine:) 或后续绑定替换成真实引擎。
@@ -1380,6 +1404,11 @@ final class AppState: ObservableObject {
         self.systemOnDemandEnabled = persistence.defaults.object(
             forKey: persistence.systemOnDemandKey
         ) as? Bool ?? true
+        #if os(iOS)
+        self.systemSettingsStartEnabled = persistence.defaults.object(
+            forKey: persistence.systemSettingsStartKey
+        ) as? Bool ?? true
+        #endif
         self.systemOnDemandState = tunnelManager?.systemOnDemandState
             ?? (systemOnDemandEnabled ? .failed("系统连接管理层不可用") : .disabled)
         onDemandStateSub = tunnelManager?.systemOnDemandStatePublisher
@@ -1400,6 +1429,9 @@ final class AppState: ObservableObject {
         }
         tunnelManager?.setAppAutoReconnectEnabled(autoReconnectEnabled)
         tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
+        #if os(iOS)
+        tunnelManager?.setSystemSettingsStartAllowed(systemSettingsStartEnabled)
+        #endif
 
         observedEngineStatus = engine.status
         engineSub = engine.objectWillChange.sink { [weak self] _ in
@@ -3574,22 +3606,36 @@ extension AppState {
     /// 隧道没运行时，系统用保存的启动包连接，扩展再按场景目录换场景。这两样按最新配置生成：
     /// 停在系统接管后补齐，之后配置改了就重新生成，离开这里时系统连上的就是最新配置。
     /// 有场景缺资源没生成好时不记为完成，下次刷新（回到前台、状态变化、改配置）再补。
+    /// 保留着系统设置启动包（iOS「设置 › VPN」开关）时同样刷新，让系统开关和拨盘用同一套线路和场景。
     private func refreshHeldStartPackages() {
         // 先作废还在生成的那份：配置可能刚改回已经备好的样子，那份生成完会换上撤销了的配置。
         // 作废的生成不会写入（写入前确认没被取消），已备好的启动包保持原样。
         heldStartRefresh?.cancel()
         heldStartRefresh = nil
         // 引擎刚报「已断开」时（@Published 在 willSet 里发出）engine.status 可能还是旧值，
-        // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
-        guard systemOnDemandState == .active, let tunnelManager,
+        // 这里只看系统接管或系统设置启动包，隧道是否真的没在运行等下面稍后再确认。
+        guard let tunnelManager else { return }
+        let holdsSystemSettingsStart = systemSettingsStartEnabled && tunnelManager.holdsSystemSettingsStartPackage
+        guard systemOnDemandState == .active || holdsSystemSettingsStart,
               let policy = scenarioPolicy(for: profile),
               let identity = heldStartIdentity(for: policy), identity != preparedHeldStart else { return }
         let inputs = identity.scenarioIDs.compactMap { scenarioCatalogInput(for: $0, in: profile) }
         let activeScenarioID = profile.activeScenarioID
+        // 当前场景现在连不上（缺账号、线路不可用等）：在 App 里点拨盘也会先提示问题，
+        // 系统开关不能继续用旧配置连接，撤销这份包，之后在 App 里连接成功再保存。
+        if holdsSystemSettingsStart, !inputs.contains(where: { $0.scenarioID == activeScenarioID }) {
+            tunnelManager.revokeSystemSettingsStart(
+                reason: "scenario_unavailable", clearingCatalog: systemOnDemandState != .active
+            )
+            guard systemOnDemandState == .active else { return }
+        }
         heldStartRefresh = Task { @MainActor [weak self] in
             // 连续修改配置时只生成一次。
             try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled, let self, self.waitingForNetwork else { return }
+            guard !Task.isCancelled, let self,
+                  self.waitingForNetwork
+                    || (self.engine.status == "disconnected" && self.systemSettingsStartEnabled
+                        && tunnelManager.holdsSystemSettingsStartPackage) else { return }
             // 在不需要 VPN 的 Wi-Fi 上网络直连可用，缺的规则等资源就地下载；等网络恢复时只用缓存。
             // 还没确认数据使用说明时也只用缓存，确认后再补（见 acceptDataUseNotice）。
             let prepared = await tunnelManager.refreshHeldStartPackages(
