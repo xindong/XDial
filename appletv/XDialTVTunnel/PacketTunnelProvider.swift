@@ -1527,7 +1527,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             bundle.readSwitchParameters { options?[$0] as? String }
             bundle.acceptancePlanJSON = options?["acceptance_plan"] as? String ?? ""
             #if os(iOS)
-            SystemSettingsStartPolicy.recordStartSource(.app, defaults: defaults)
+            // 记下这次 App 连接的 attemptID：App 只在运行中的隧道正是它拉起的时候保存系统设置启动包。
+            SystemSettingsStartPolicy.recordStartSource(
+                .app, attemptID: options?["attemptID"] as? String, defaults: defaults
+            )
             #endif
             return bundle
         }

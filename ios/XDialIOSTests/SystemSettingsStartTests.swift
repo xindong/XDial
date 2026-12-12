@@ -88,12 +88,90 @@ final class SystemSettingsStartTests: XCTestCase {
         XCTAssertFalse(SystemSettingsStartPolicy.shouldRevoke(afterFailureStage: "engine_failed", startSource: nil))
     }
 
-    func testOnlyTheAppsOwnStartIsSavedAsTheSystemSettingsPackage() {
-        XCTAssertTrue(SystemSettingsStartPolicy.retainsAppStart(startSource: .app))
-        // 从系统开关或按需重连拉起的隧道：App 内存里的旧包可能早于断开期间的刷新，不能写回。
-        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: .systemSettings))
-        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: .onDemand))
-        XCTAssertFalse(SystemSettingsStartPolicy.retainsAppStart(startSource: nil))
+    /// App 用配置 A 连上 → 从系统设置断开 → 在 App 里把同一个场景改成配置 B → 从系统开关以 B 连上、
+    /// 自检通过：App 内存里还留着 A，不能写回钥匙串，下次系统开关仍按 B 连接。
+    func testSettingsReconnectAfterEditingKeepsTheRefreshedPackage() {
+        let configA = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "office"],
+            configJSON: "{\"route\":{\"final\":\"a\"}}"
+        )
+        let configB = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "office"],
+            configJSON: "{\"route\":{\"final\":\"b\"}}"
+        )
+        var keychain: OnDemandStartEnvelope?
+        var pending = PendingSystemSettingsStart()
+        // 同 TunnelManager.retainSystemSettingsStartIfReady：自检通过（或保留连接）时调用。
+        func acceptanceSettled() {
+            if let envelope = pending.envelope(
+                forRunningAppAttempt: SystemSettingsStartPolicy.runningAppStartAttemptID(defaults: defaults)
+            ) {
+                keychain = envelope
+            }
+        }
+
+        // 1. App 里用配置 A 连接：生成配置、发出连接，扩展记下这次连接，自检通过后保存。
+        pending.prepare(configA)
+        pending.bind(attemptID: "app-attempt-a")
+        SystemSettingsStartPolicy.recordStartSource(.app, attemptID: "app-attempt-a", defaults: defaults)
+        acceptanceSettled()
+        XCTAssertEqual(keychain, configA)
+
+        // 2. 从「设置 › VPN」断开：App 只收到状态通知，内存里的待保存包还在。
+        XCTAssertEqual(pending.envelope, configA)
+
+        // 3. 回到 App 把同一个场景改成配置 B：隧道没在运行，refreshHeldStartPackages 刷新钥匙串。
+        XCTAssertTrue(SystemSettingsStartPolicy.mayRefresh(stored: try XCTUnwrap(keychain), with: configB))
+        keychain = configB
+
+        // 4. 从系统开关连接：扩展读钥匙串里的 B，记下来源，不带 App 的 attemptID。
+        XCTAssertEqual(keychain, configB)
+        SystemSettingsStartPolicy.recordStartSource(.systemSettings, defaults: defaults)
+        XCTAssertNil(SystemSettingsStartPolicy.runningAppStartAttemptID(defaults: defaults))
+
+        // 5. 自检通过：运行中的隧道不是 App 那次连接拉起的，A 不写回。
+        acceptanceSettled()
+
+        // 6. 下次系统开关连接仍用配置 B。
+        XCTAssertEqual(keychain, configB)
+    }
+
+    func testOnlyTheRunningAppAttemptsPackageIsSaved() {
+        let first = standalone(scenarioID: "office")
+        let switched = standalone(scenarioID: "home")
+        var pending = PendingSystemSettingsStart()
+
+        // 配置已生成但连接还没发出：不保存。
+        pending.prepare(first)
+        SystemSettingsStartPolicy.recordStartSource(.app, attemptID: "attempt-1", defaults: defaults)
+        XCTAssertNil(pending.envelope(forRunningAppAttempt: "attempt-1"))
+        pending.bind(attemptID: "")
+        XCTAssertNil(pending.attemptID)
+
+        pending.bind(attemptID: "attempt-1")
+        XCTAssertEqual(SystemSettingsStartPolicy.runningAppStartAttemptID(defaults: defaults), "attempt-1")
+        XCTAssertEqual(pending.envelope(forRunningAppAttempt: "attempt-1"), first)
+        // 这次连接里切换场景：换成新场景的包，仍属于同一次连接。
+        pending.replaceEnvelope(switched)
+        XCTAssertEqual(pending.envelope(forRunningAppAttempt: "attempt-1"), switched)
+
+        // 运行中的隧道是另一次连接拉起的（App 的另一次连接、按需重连、系统开关）：不保存。
+        XCTAssertNil(pending.envelope(forRunningAppAttempt: "attempt-2"))
+        XCTAssertNil(pending.envelope(forRunningAppAttempt: nil))
+        SystemSettingsStartPolicy.recordStartSource(.onDemand, defaults: defaults)
+        XCTAssertNil(SystemSettingsStartPolicy.runningAppStartAttemptID(defaults: defaults))
+        // App 发起但没带 attemptID 时也不沿用上一次的记录。
+        SystemSettingsStartPolicy.recordStartSource(.app, attemptID: "attempt-3", defaults: defaults)
+        SystemSettingsStartPolicy.recordStartSource(.app, defaults: defaults)
+        XCTAssertNil(SystemSettingsStartPolicy.runningAppStartAttemptID(defaults: defaults))
+
+        // 连接结束（断开、启动失败、超时）后清掉；没有待保存包时切换场景不会凭空补上。
+        pending.clear()
+        XCTAssertNil(pending.envelope(forRunningAppAttempt: "attempt-1"))
+        pending.replaceEnvelope(switched)
+        XCTAssertNil(pending.envelope)
     }
 
     func testPreferenceDefaultsOnAndStartSourceRoundTrips() {

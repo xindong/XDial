@@ -330,18 +330,28 @@ enum SystemSettingsStartPolicy {
         case systemSettings = "system_settings"
     }
 
-    static func recordStartSource(_ source: StartSource, defaults: UserDefaults?) {
+    /// 正在运行的隧道由 App 的哪一次连接拉起（App 随启动参数传入的 attemptID）。
+    static let startAttemptKey = "xdial.tunnel.start-attempt"
+
+    /// 扩展取到启动配置后记录来源。只有 App 发起的连接带 attemptID；系统开关和按需重连
+    /// 拉起时清掉旧记录，App 留着的待保存包就对不上了。
+    static func recordStartSource(_ source: StartSource, attemptID: String? = nil, defaults: UserDefaults?) {
         defaults?.set(source.rawValue, forKey: startSourceKey)
+        if source == .app, let attemptID, !attemptID.isEmpty {
+            defaults?.set(attemptID, forKey: startAttemptKey)
+        } else {
+            defaults?.removeObject(forKey: startAttemptKey)
+        }
     }
 
     static func lastStartSource(defaults: UserDefaults?) -> StartSource? {
         defaults?.string(forKey: startSourceKey).flatMap(StartSource.init(rawValue:))
     }
 
-    /// App 只把自己发起的那次连接的启动包存为系统设置启动包。正在运行的隧道若是系统开关
-    /// 或按需重连拉起的，App 内存里那份可能早于之后的配置刷新，存下去会覆盖较新的包。
-    static func retainsAppStart(startSource: StartSource?) -> Bool {
-        startSource == .app
+    /// 正在运行的隧道若由 App 拉起，返回那次连接的 attemptID；其余来源返回 nil。
+    static func runningAppStartAttemptID(defaults: UserDefaults?) -> String? {
+        guard lastStartSource(defaults: defaults) == .app else { return nil }
+        return defaults?.string(forKey: startAttemptKey)
     }
 
     /// 刷新时只能沿用已经连接成功过的 AnyConnect 账号。换了服务器、账号或密码
@@ -364,5 +374,44 @@ enum SystemSettingsStartPolicy {
         startSource == .systemSettings
             && stage != "start_bundle_missing"
             && !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: stage)
+    }
+}
+
+/// App 里发起的一次连接对应的待保存系统设置启动包。生成配置时记下，发出连接时绑定到
+/// 这次连接的 attemptID；只有正在运行的隧道正是这次连接拉起时才写进钥匙串。
+/// 用户从系统开关断开、在 App 里改了配置、再从系统开关连上时，运行中的隧道不是这次连接，
+/// 内存里的旧包不会覆盖断开期间刷新过的包。
+struct PendingSystemSettingsStart: Equatable {
+    private(set) var envelope: OnDemandStartEnvelope?
+    private(set) var attemptID: String?
+
+    /// 生成配置后、发出连接前。
+    mutating func prepare(_ envelope: OnDemandStartEnvelope?) {
+        self.envelope = envelope
+        attemptID = nil
+    }
+
+    /// 发出连接时绑定 attemptID。
+    mutating func bind(attemptID: String) {
+        guard envelope != nil, !attemptID.isEmpty else { return }
+        self.attemptID = attemptID
+    }
+
+    /// 这次连接里切换了场景：换成新场景的包，仍属于同一次连接。
+    mutating func replaceEnvelope(_ envelope: OnDemandStartEnvelope) {
+        guard self.envelope != nil else { return }
+        self.envelope = envelope
+    }
+
+    mutating func clear() {
+        envelope = nil
+        attemptID = nil
+    }
+
+    /// runningAppAttemptID 来自扩展的记录（见 SystemSettingsStartPolicy.runningAppStartAttemptID）。
+    /// 正在运行的隧道不是这次连接拉起的（系统开关、按需重连，或 App 后来的另一次连接）时返回 nil。
+    func envelope(forRunningAppAttempt runningAppAttemptID: String?) -> OnDemandStartEnvelope? {
+        guard let envelope, let attemptID, runningAppAttemptID == attemptID else { return nil }
+        return envelope
     }
 }
