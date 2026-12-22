@@ -1,6 +1,6 @@
 # HarmonyOS 客户端
 
-用 OHOS Clang 和 Go 的 `android/arm64` 目标构建共享核心的动态库，经 Node-API 桥接到 ArkTS 主应用和 VPN 扩展。已接入系统 VPN、Direct / Shadowsocks 双出口、会话恢复和手动场景切换。配置仍由验收环境提供，用户导入与完整首页见[交付路线](../docs/plans/harmony-roadmap.md)。
+用 OHOS Clang 和 Go 的 `android/arm64` 目标构建共享核心的动态库，经 Node-API 桥接到 ArkTS 主应用和 VPN 扩展。支持系统 VPN、Direct、Shadowsocks、公司 VPN（AnyConnect）、会话恢复和手动场景切换。首页展示会话、速率、场景与脱敏诊断。
 
 ## 环境
 
@@ -33,7 +33,7 @@ macOS arm64，安装以下工具，可用 `OHOS_SDK`、`ANDROID_NDK_HOME` 和 `D
   2. 按 `scripts/build-android-core.sh` 的 API 级别和构建标签，构建 Android arm64 的 libbox 测试程序作为对照。
   3. 构建鸿蒙动态库，推送到目标设备。加载器在 4 个原生线程中各执行 20 次实例创建、状态检查和停止，输出 `XDIAL_CHECK_OK`。
   4. 再次构建 Android 对照程序，要求与第 2 步逐字节一致。
-- `bash harmony/scripts/build-hap.sh [app|device|egress|recovery]`：构建 Debug HAP，包名 `com.xd.xdial.debug`，production 产品沿用 `com.xd.xdial`。脚本检查包名、桥接依赖和导出符号；只有 `device` 包含验收入口，只有 `egress` 包含 DNS 追踪。
+- `bash harmony/scripts/build-hap.sh [app|enterprise|profile|device|egress|recovery]`：构建 Debug HAP，包名 `com.xd.xdial.debug`，production 产品沿用 `com.xd.xdial`。脚本检查包名、桥接依赖和导出符号；只有 `device` 包含验收入口，只有 `egress` 包含 DNS 追踪。
 
 CI 的 `make test-harmony-core` 只检查共享核心，不编译本目录。修改共享编译器后需在本机运行 `check-host.sh`。
 
@@ -47,7 +47,7 @@ hdc -t "$target" install -r harmony/app/entry/build/default/outputs/default/entr
 hdc -t "$target" shell aa start -b com.xd.xdial.debug -a EntryAbility
 ```
 
-`device` 和 `egress` 包分别在 `build/harmony/device/app/` 和 `build/harmony/egress-test/app/` 下独立组装，输出相对目录同上。`recovery` 包在 `build/harmony/recovery/app/` 下组装。四种包使用同一包名，会相互覆盖；验收结束后覆盖安装普通包。
+`device` 和 `egress` 包分别在 `build/harmony/device/app/` 和 `build/harmony/egress-test/app/` 下独立组装，输出相对目录同上。`recovery` 包在 `build/harmony/recovery/app/` 下组装。这些 Debug 包使用同一包名，会相互覆盖。验收结束后覆盖安装对应渠道的候选包。
 
 ## 原生桥接验收
 
@@ -57,11 +57,7 @@ hdc -t "$target" shell aa start -b com.xd.xdial.debug -a EntryAbility
 
 ## 系统 VPN 与 Direct
 
-需要真机：模拟器没有系统 VPN 授权组件，`startVpnExtensionAbility` 不会弹出授权。应用最低系统版本为 API 22，扩展用到该版本起提供的进程保护能力。包内无默认配置，验收 Profile 由测试环境提供。
-
-```sh
-hdc -t "$target" file send -b com.xd.xdial.debug "$profile" /data/storage/el2/base/haps/entry/files/vpn-profile.json
-```
+需要真机：模拟器没有系统 VPN 授权组件，`startVpnExtensionAbility` 不会弹出授权。应用最低系统版本为 API 22，扩展用到该版本起提供的进程保护能力。普通包首次使用时从首页选择 Profile 文件。导入会先校验内容，成功后以 HUKS 加密保存。上限为 64 KiB，导入失败保留原配置。第 5 期验收用明文文件不再读取。
 
 1. 记录默认网络和已有 VPN。点连接后取消授权，确认没有新增 `vpn-tun`。再次连接并允许。
 2. 用 `hdc -t "$target" shell hilog -T XDialVPN -z 20` 核对启动结果，用 `hdc -t "$target" shell ifconfig vpn-tun` 核对地址、MTU 与编译出的 TUN 入站一致，以及收发计数。
@@ -80,7 +76,7 @@ GOTOOLCHAIN="go$(awk '$1 == "go" { print $2; exit }' go.mod)" GOWORK="$PWD/build
 build/harmony/egress "$lan" build/harmony/split.json
 ```
 
-在另一终端下发 `profile=build/harmony/split.json` 并连接。
+将临时的 `build/harmony/split.json` 传到测试设备，通过文件选择器导入并连接。
 
 - 用系统浏览器打开 `http://<lan>:18086/probe` 和 `http://192.0.2.6:18086/probe`，后者只有测试代理会转到同一接收端。核对 TCP 对端分别为手机和 Mac，页面上两个 WebRTC 连接的 STUN 探测均成功，代理端记录解密后的 TCP 和 UDP 目标。
 - DNS 核验安装 `egress` 包。访问 `http://xdial-trace-<新编号>.example.org/` 和 `http://xdial-trace-<新编号>.example.net/`，取回日志，核对 org 经系统 DNS（传输 `xdial-underlay`）、net 经 HTTPS 且代理端出现 `1.1.1.1:443`。返回码 -1 表示交换失败。
@@ -89,13 +85,13 @@ build/harmony/egress "$lan" build/harmony/split.json
 hdc -t "$target" file recv -b com.xd.xdial.debug /data/storage/el2/base/haps/entry/files/xdial-trace.log build/harmony/dns.log
 ```
 
-把临时副本中的 `ss_port` 改为未监听端口，重新下发并重连。更换编号，确认 net 失败且未改走 UDP，org 仍可解析。最后断开、停止服务、覆盖安装普通包，并用无密钥的 Direct Profile 覆盖设备上的配置。
+把临时副本中的 `ss_port` 改为未监听端口，重新导入并重连。更换编号，确认 net 失败且未改走 UDP，org 仍可解析。最后断开、停止服务、覆盖安装普通包，并用无密钥的 Direct Profile 覆盖设备上的配置。
 
 ## 会话、恢复与手动场景
 
 主应用先写入连接意图，扩展确认连接后写入该次会话的回执。主应用回到前台时按会话和请求编号核对快照。只有已确认连接、仍有连接意图且进程查询确认扩展已退出时，才尝试重建一次。主动断开先移走连接意图，待系统确认扩展退出。查询超时保留待确认状态。
 
-扩展持有系统 TUN。网络事件触发重新采样，Go 的 `ConnectionController` 决定等待、重试或重启引擎。恢复时检查地址、路由、DNS 与 MTU，切换场景时复用共享核心对完整 TUN 模板的比较。候选就绪前原引擎继续转发。成功后只将配置摘要与场景序号经 HUKS 加密并原子写入，失败每 5 秒重试保存。更换配置后原选择不生效。验收用的 `vpn-profile.json` 仍为明文，请勿使用真实账号。
+扩展持有系统 TUN。网络事件触发重新采样，Go 的 `ConnectionController` 决定等待、重试或重启引擎。恢复时检查地址、路由、DNS 与 MTU，切换场景时复用共享核心对完整 TUN 模板的比较。候选就绪前原引擎继续转发。成功后将配置版本与场景序号另行加密并原子写入，失败每 5 秒重试保存。更换配置后原选择不生效。
 
 1. 安装 `recovery` 包，用上面的双出口配置连接。依次切换 Wi-Fi、蜂窝、离线和重新联网，检查同一系统 TUN、页面状态及新请求。验收包额外写入 `files/recovery07.log`，只记录时间、事件、连接阶段、网络类型和流量计数。
 2. 回到前台并重开主应用，确认存活的扩展没有被重复启动。在专用测试机上模拟扩展异常退出，核对回前台重建。主动断开后再切网、重开应用，确认没有新隧道。
@@ -103,3 +99,10 @@ hdc -t "$target" file recv -b com.xd.xdial.debug /data/storage/el2/base/haps/ent
 4. 对照 `check-host.sh` 中的故障测试，核对候选失败时原场景仍生效、保存重试不重复提交、断开后迟到的回调不再启动引擎。真实设备上的故障注入仅在独立验收副本中执行。
 
 结果见[验证摘要](../docs/verification/harmony-checkpoint.md)。
+
+## 企业包和加密配置验收
+
+- 运行 `bash harmony/scripts/build-hap.sh enterprise`。环境变量 `XDIAL_PRIVATE_CONFIG_DIR` 指向经授权的私有目录，内含移动端 `Seed.json`。可通过 `XDIAL_HARMONY_SIGN_CONFIG` 指向含 `signingConfigs` 的本地 JSON 文件。不要将预置、签名文件或企业构建目录上传至公共仓库或 CI 产物。
+- 脚本在 `build/harmony/enterprise/app` 独立组装并核对包内预置。首次启动初始化企业配置，之后保留本机修改。普通配置与企业配置分文件存储。账号按线路保存，密码不回显。离线规则从文件选择器导入，单份上限 1 MiB，由共享核心校验。
+- 连接后检查企业目标与公网对照目标、切换场景、Wi-Fi 与蜂窝互切、主动断开及覆盖安装。展开基础诊断检查网络类型、连接代次、场景序号和流量计数，分享面板不得带出账号、场景名称或目标地址。
+- 运行 `bash harmony/scripts/build-hap.sh profile` 构建独立验收包。安装后启动，确认页面出现 `PROFILE_OK`。测试使用缓存目录和合成配置，覆盖边界大小、非法替换、场景版本隔离与密文篡改。

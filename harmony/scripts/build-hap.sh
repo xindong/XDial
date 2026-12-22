@@ -6,11 +6,30 @@ export JAVA_HOME="$studio/jbr/Contents/Home" DEVECO_SDK_HOME="$studio/sdk"
 export OHOS_SDK="${OHOS_SDK:-$studio/sdk/default/openharmony}"
 export PATH="$JAVA_HOME/bin:$studio/tools/node/bin:$studio/tools/ohpm/bin:$studio/tools/hvigor/bin:$PATH"
 mode=${1:-app}
+root=$PWD
+staged_profile=
+tmp=$(mktemp -d)
+cleanup() {
+    rm -rf "$tmp"
+    if [[ "$mode" == enterprise ]]; then
+        rm -f "$root/build/harmony/enterprise/app/entry/src/main/resources/rawfile/PrivateConfig/Seed.json"
+    fi
+    if [[ -n "$staged_profile" ]]; then
+        rm -f "$staged_profile"
+    fi
+}
+trap cleanup EXIT
+if [[ "$mode" == enterprise ]]; then
+    umask 077
+    : "${XDIAL_PRIVATE_CONFIG_DIR:?Set the authorized directory containing Seed.json}"
+    XDIAL_PRIVATE_CONFIG_DIR="$(cd "$XDIAL_PRIVATE_CONFIG_DIR" && pwd)"
+    export XDIAL_PRIVATE_CONFIG_DIR
+fi
 out=build/harmony
 app=harmony/app
 case "$mode" in
     app) ;;
-    device|egress|recovery)
+    device|egress|recovery|profile|enterprise)
         dest="$out/$mode"
         if [[ "$mode" == egress ]]; then dest="$out/egress-test"; fi
         out="$dest"
@@ -19,6 +38,21 @@ case "$mode" in
             --exclude=oh_modules --exclude=.idea --exclude=.sign "$app/" "$dest/app/"
         app="$dest/app"
         cp harmony/bridge/module.cpp "$dest/bridge/"
+        if [[ -n "${XDIAL_HARMONY_SIGN_CONFIG:-}" ]]; then
+            umask 077
+            staged_profile="$root/$app/build-profile.json5"
+            python3 - "$staged_profile" "$XDIAL_HARMONY_SIGN_CONFIG" <<'PY'
+import json, pathlib, sys
+path, signing = map(pathlib.Path, sys.argv[1:])
+config = json.loads(path.read_text())
+config['app']['signingConfigs'] = json.loads(signing.read_text())['signingConfigs']
+path.unlink()
+path.write_text(json.dumps(config))
+PY
+        fi
+        if [[ "$mode" == profile ]]; then
+            cp harmony/tests/profile/Index.ets "$app/entry/src/main/ets/pages/"
+        fi
         if [[ "$mode" == recovery ]]; then
             cp harmony/tests/recovery/RecoveryLog.ets "$app/entry/src/main/ets/vpn/"
         fi
@@ -29,38 +63,56 @@ case "$mode" in
         fi
         if [[ -d harmony/app/.sign ]]; then ln -sfn "$PWD/harmony/app/.sign" "$app/.sign"; fi
         ;;
-    *) echo 'expected app, egress, recovery or device' >&2; exit 2 ;;
+    *) echo 'expected app, enterprise, profile, egress, recovery or device' >&2; exit 2 ;;
 esac
-bash harmony/scripts/build-core.sh "$mode"
+if [[ "$mode" == enterprise || "$mode" == profile ]]; then
+    if [[ "$mode" == enterprise ]]; then python3 harmony/scripts/stage-enterprise.py; fi
+    out=build/harmony
+    bash harmony/scripts/build-core.sh app
+else
+    bash harmony/scripts/build-core.sh "$mode"
+fi
 mkdir -p "$app/entry/libs/arm64-v8a"
 cp "$out/libxdialcore.so" "$out/libxdialcore.h" "$app/entry/libs/arm64-v8a/"
 cd "$app"
+if [[ "$mode" == enterprise || -n "${staged_profile:-}" ]]; then
+    rm -f entry/build/default/outputs/default/entry-default-{un,}signed.hap
+fi
 ohpm install
 product=default
 hvigorw --mode module -p module=entry@default -p product="$product" -p buildMode=debug assembleHap --no-daemon
 hap=entry/build/default/outputs/default/entry-default-unsigned.hap
-[[ -f "$hap" ]] || hap=entry/build/default/outputs/default/entry-default-signed.hap
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+if [[ ! -f "$hap" || -n "${staged_profile:-}" ]]; then
+    hap=entry/build/default/outputs/default/entry-default-signed.hap
+fi
 unzip -q "$hap" module.json 'libs/arm64-v8a/*.so' -d "$tmp"
-# The HAP must carry the bundle name of the product it was built from.
-python3 - "$tmp/module.json" build-profile.json5 "$product" <<'PYTHON'
-import json, sys
-with open(sys.argv[2]) as f:
-    expected = next(p['bundleName'] for p in json.load(f)['app']['products'] if p['name'] == sys.argv[3])
+python3 - "$tmp/module.json" "$hap" "$mode" <<'PYTHON'
+import json, sys, zipfile, os
+with open("build-profile.json5") as f:
+    expected = next(p["bundleName"] for p in json.load(f)["app"]["products"] if p["name"] == "default")
+with zipfile.ZipFile(sys.argv[2]) as package:
+    seeds = [n for n in package.namelist() if n.lower().endswith('/seed.json')]
+    if sys.argv[3] == 'enterprise':
+        with open(os.path.join(os.environ['XDIAL_PRIVATE_CONFIG_DIR'], 'Seed.json'), 'rb') as source:
+            if seeds != ['resources/rawfile/PrivateConfig/Seed.json'] or package.read(seeds[0]) != source.read():
+                sys.exit('unexpected enterprise seed')
+    elif seeds:
+        sys.exit('unexpected private seed')
+    modules = package.read('ets/modules.abc')
+    if (b'PROFILE_OK' in modules) != (sys.argv[3] == 'profile'):
+        sys.exit('unexpected profile test configuration')
+    observer = b'recovery07.log' in modules
+    if observer != (sys.argv[3] == 'recovery'):
+        sys.exit('unexpected recovery observer configuration')
 with open(sys.argv[1]) as f:
     if json.load(f)['app']['bundleName'] != expected:
         sys.exit('unexpected debug bundle name')
 PYTHON
-unzip -p "$hap" ets/modules.abc > "$tmp/modules.abc"
-observer=0
-if LC_ALL=C grep -aq 'recovery07.log' "$tmp/modules.abc"; then observer=1; fi
-if [[ "$mode" == recovery ]]; then [[ "$observer" == 1 ]]; else [[ "$observer" == 0 ]]; fi
 libs="$tmp/libs/arm64-v8a"
 "$OHOS_SDK/native/llvm/bin/llvm-readelf" -d "$libs/libxdialbridge.so" > "$tmp/deps"
 grep -Fq '[libxdialcore.so]' "$tmp/deps"
 symbols=$("$OHOS_SDK/native/llvm/bin/llvm-nm" -D --defined-only "$libs/libxdialcore.so")
-for api in XDialCreate XDialRelease XDialNetwork XDialPrepare XDialStart XDialTraffic XDialRecover XDialSelectScenario; do
+for api in XDialCreate XDialRelease XDialNetwork XDialValidateProfile XDialDocument XDialPrepare XDialStart XDialTraffic XDialRecover XDialSelectScenario; do
     grep -q " T $api$" <<< "$symbols"
 done
 if [[ "$mode" == device ]]; then
