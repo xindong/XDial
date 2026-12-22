@@ -1,10 +1,12 @@
+import { ENTERPRISE } from './PackageMode';
 import { huks } from '@kit.UniversalKeystoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import bridge from 'libxdialbridge.so';
 
-const KEY = 'xdial.acceptance.selection.v1';
-const FILE = '/vpn-profile.json';
+const KEY = 'xdial.profile.v1';
+const FILE = ENTERPRISE ? '/enterprise.profile.v1.gcm' : '/profile.v1.gcm';
 const MAX = 65536;
 const NONCE = 12;
 const TAG = 16;
@@ -52,7 +54,7 @@ async function crypt(input: Uint8Array, nonce: Uint8Array, tag?: Uint8Array): Pr
   }
 }
 
-async function read(path: string, limit: number): Promise<Uint8Array> {
+export async function readBounded(path: string, limit: number): Promise<Uint8Array> {
   const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
   try {
     const buffer = new ArrayBuffer(limit + 1);
@@ -71,11 +73,59 @@ async function read(path: string, limit: number): Promise<Uint8Array> {
   }
 }
 
-// Bind the encrypted choice to the exact acceptance document. Neither the
-// Profile nor its digest is persisted in plaintext by this adapter.
-const CHOICE = '/acceptance-selection.v1.gcm';
-const VERSION_SIZE = 32;
-const RECORD_SIZE = VERSION_SIZE + 4;
+function validate(bytes: Uint8Array): string {
+  const raw = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes);
+  bridge.validateProfile(raw);
+  return raw;
+}
+
+export function hasProfile(dir: string): boolean {
+  return fileIo.accessSync(dir + FILE);
+}
+
+export async function importProfile(dir: string, uri: string): Promise<void> {
+  const source = await readBounded(uri, MAX);
+  try {
+    const raw = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(source);
+    await storeProfile(dir, raw);
+  } finally {
+    source.fill(0);
+  }
+}
+
+export async function storeProfile(dir: string, profile: string): Promise<void> {
+  const bytes = new util.TextEncoder().encodeInto(profile);
+  try {
+    if (bytes.length > MAX) throw new Error('Profile too large');
+    validate(bytes);
+    if (!await huks.hasKeyItem(KEY, { properties: [] })) {
+      await huks.generateKeyItem(KEY, { properties: parameters(ENCRYPT | DECRYPT) });
+    }
+    const nonce = await cryptoFramework.createRandom().generateRandom(NONCE);
+    const sealed = await crypt(bytes, nonce.data);
+    const path = dir + FILE;
+    const tmp = path + '.tmp';
+    const file = await fileIo.open(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try {
+      if (await fileIo.write(file.fd, sealed.buffer) !== sealed.length) throw new Error('Short profile write');
+      await fileIo.fsync(file.fd);
+    } finally {
+      await fileIo.close(file);
+    }
+    await fileIo.rename(tmp, path);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export async function loadProfile(dir: string): Promise<string> {
+  return (await loadSessionProfile(dir)).profile;
+}
+
+// The authenticated Profile nonce changes on every import, even when an
+// identical document is imported twice. Never rewrite the user's Profile.
+const CHOICE = ENTERPRISE ? '/enterprise.scenario.v1.gcm' : '/scenario.v1.gcm';
+const RECORD_SIZE = NONCE + 4;
 
 export class SessionProfile {
   profile: string = '';
@@ -85,26 +135,21 @@ export class SessionProfile {
 
 export async function loadSessionProfile(dir: string): Promise<SessionProfile> {
   const session = new SessionProfile();
-  const bytes = await read(dir + FILE, MAX);
+  const data = await readBounded(dir + FILE, MAX + NONCE + TAG);
+  if (data.length <= NONCE + TAG) throw new Error('Invalid profile');
+  session.version = data.slice(0, NONCE);
+  const bytes = await crypt(data.slice(NONCE, -TAG), session.version, data.slice(-TAG));
   try {
-    session.profile = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes);
-    const hash = cryptoFramework.createMd('SHA256');
-    await hash.update({ data: bytes });
-    session.version = (await hash.digest()).data;
+    session.profile = validate(bytes);
   } finally {
     bytes.fill(0);
   }
   if (fileIo.accessSync(dir + CHOICE)) {
-    const record = await read(dir + CHOICE, NONCE + RECORD_SIZE + TAG);
+    const record = await readBounded(dir + CHOICE, NONCE + RECORD_SIZE + TAG);
     if (record.length !== NONCE + RECORD_SIZE + TAG) throw new Error('Invalid selection');
-    let choice: Uint8Array;
-    try {
-      choice = await crypt(record.slice(NONCE, -TAG), record.slice(0, NONCE), record.slice(-TAG));
-    } catch {
-      throw new Error('selection decryption failed');
-    }
+    const choice = await crypt(record.slice(NONCE, -TAG), record.slice(0, NONCE), record.slice(-TAG));
     if (session.version.every((value, index) => value === choice[index])) {
-      session.selection = new DataView(choice.buffer).getUint32(VERSION_SIZE);
+      session.selection = new DataView(choice.buffer).getUint32(NONCE);
     }
   }
   return session;
@@ -112,12 +157,9 @@ export async function loadSessionProfile(dir: string): Promise<SessionProfile> {
 
 export async function saveSelection(dir: string, version: Uint8Array, selection: number,
   current: () => boolean): Promise<void> {
-  if (!await huks.hasKeyItem(KEY, { properties: [] })) {
-    await huks.generateKeyItem(KEY, { properties: parameters(ENCRYPT | DECRYPT) });
-  }
   const data = new Uint8Array(RECORD_SIZE);
   data.set(version);
-  new DataView(data.buffer).setUint32(VERSION_SIZE, selection);
+  new DataView(data.buffer).setUint32(NONCE, selection);
   const nonce = await cryptoFramework.createRandom().generateRandom(NONCE);
   const sealed = await crypt(data, nonce.data);
   const tmp = dir + CHOICE + '.' + util.generateRandomUUID();

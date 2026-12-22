@@ -24,6 +24,8 @@ export interface Snapshot extends Request {
   phase: string;
   epoch: number;
   network: string;
+  sampledAt: number;
+  connectedAt: number;
   upload: number;
   download: number;
 }

@@ -1,3 +1,4 @@
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { ScenarioSession } from './ScenarioSession';
 import { Scenarios, Intent, QUERY, REPLY, Request, Snapshot } from '../Session';
 import { SessionChannel } from '../SessionChannel';
@@ -82,7 +83,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
   private lease: Lease = { phase: 'connecting', epoch: 0 };
   private network: string = '';
   private scenes: ScenarioSession = new ScenarioSession();
-  private confirmed: boolean = false;
+  private connectedAt: number = -1;
 
   private startupStage: string = 'session';
 
@@ -125,6 +126,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
       const reply: Snapshot = { generation: this.session, request: cmd.request,
         scenarios: this.scenes.view, ticket: this.scenes.ticket, notice: this.scenes.status(),
         phase: this.lease.phase, epoch: this.lease.epoch, network: this.network,
+        sampledAt: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP), connectedAt: this.connectedAt,
         upload: traffic.upload_bytes, download: traffic.download_bytes };
       this.bus?.send(REPLY, JSON.stringify(reply));
     } catch {
@@ -137,7 +139,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     // Only emit local labels. SDK exceptions can contain paths or credentials.
     const message = error?.message ?? '';
     let reason = stage;
-    if (message === 'selection decryption failed') reason = 'huks_decrypt';
+    if (message === 'Profile authentication failed') reason = 'huks_decrypt';
     if (message === 'session cancelled') reason = 'cancelled';
     if (message.startsWith('underlay bind failed')) reason = 'network_bind';
     if (message === 'VPN preparation failed') reason = 'profile_prepare';
@@ -207,20 +209,20 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
       const state = result.state.phase + ' #' + result.state.epoch + ' ' + net.type;
       this.lease = result.state;
       this.scenes.view = result.scenarios;
-      this.network = net.type;
+      this.network = net.index > 0 ? net.type : '';
       if (cmd && !this.queued && this.lease.phase === 'connected' && cmd.epoch === this.lease.epoch) {
         await this.scenes.select(cmd, this.handle, this.context.filesDir,
           () => !this.closed && this.intent?.current() === this.session, () => this.changed());
         if (this.closed) return;
         this.changed();
       }
-      if (!this.confirmed && result.state.phase === 'connected') {
+      if (this.connectedAt < 0 && result.state.phase === 'connected') {
         this.intent?.confirm(this.session);
-        this.confirmed = true;
+        this.connectedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
       }
       if (state !== this.last) this.changed();
       if (state !== this.last || event === 'check') {
-        record(this.context.filesDir, event + ' ' + state + ' ' + bridge.traffic(this.handle));
+        record(this.context.filesDir, event, this.handle, result.state.phase, result.state.epoch, net.type);
         this.last = state;
       }
       if (result.delay >= 0) {
@@ -307,7 +309,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     try {
       if (id) {
         try {
-          record(this.context.filesDir, 'stop ' + bridge.traffic(id));
+          record(this.context.filesDir, 'stop', id);
         } finally {
           // The core must stop reading the TUN before the system destroys it.
           await bridge.release(id);

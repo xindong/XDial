@@ -1,10 +1,13 @@
+import bridge from 'libxdialbridge.so';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 // Acceptance only. No network identifiers, destinations, payloads or secrets.
-export function record(dir: string, message: string): void {
-  hilog.info(0, 'XDialVPN', '%{public}s', message);
+export function record(dir: string, event: string, handle: number = 0, phase: string = '',
+  epoch: number = 0, network: string = ''): void {
   try {
+    const state = phase ? ' ' + phase + ' #' + epoch + ' ' + network : '';
+    const message = event + state + (handle ? ' ' + bridge.traffic(handle) : '');
     const file = fileIo.openSync(dir + '/recovery07.log',
       fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.APPEND);
     try {
