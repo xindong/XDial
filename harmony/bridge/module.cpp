@@ -51,9 +51,9 @@ bool Arguments(napi_env env, napi_callback_info info, size_t count, napi_value *
     return true;
 }
 
-bool Text(napi_env env, napi_value value, std::string *out) {
+bool Text(napi_env env, napi_value value, std::string *out, size_t limit = kMaxTextBytes) {
     size_t size;
-    if (napi_get_value_string_utf8(env, value, nullptr, 0, &size) != napi_ok || size > kMaxTextBytes) return false;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &size) != napi_ok || size > limit) return false;
     out->assign(size, '\0');
     return napi_get_value_string_utf8(env, value, out->data(), size + 1, &size) == napi_ok &&
            out->find('\0') == std::string::npos;
@@ -181,7 +181,7 @@ napi_value Prepare(napi_env env, napi_callback_info info) {
     napi_value args[2];
     auto task = std::make_unique<Task>();
     if (!Arguments(env, info, 2, args, &task->id)) return Fail(env, "invalid core arguments");
-    if (!Text(env, args[1], &task->request)) return Fail(env, "invalid VPN request");
+    if (!Text(env, args[1], &task->request, 7 * kMaxTextBytes)) return Fail(env, "invalid VPN request");
     return Queue(env, std::move(task), "XDialPrepare");
 }
 
@@ -240,6 +240,49 @@ napi_value Verify(napi_env env, napi_callback_info info) {
 }
 #endif
 
+template <char *(*validate)(char *)>
+napi_value Validate(napi_env env, napi_callback_info info) {
+    napi_value arg;
+    size_t argc = 1, size;
+    if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || !argc ||
+        napi_get_value_string_utf8(env, arg, nullptr, 0, &size) != napi_ok || size > kMaxTextBytes)
+        return Fail(env, "invalid input");
+    std::string raw(size, '\0');
+    if (napi_get_value_string_utf8(env, arg, raw.data(), size + 1, &size) != napi_ok ||
+        raw.find('\0') != std::string::npos) return Fail(env, "invalid encoding");
+    char *error = validate(raw.data());
+    if (error) {
+        Fail(env, error);
+        std::free(error);
+        return nullptr;
+    }
+    return Number(env, 0);
+}
+
+napi_value Document(napi_env env, napi_callback_info info) {
+    napi_value args[5], out;
+    size_t argc = 5;
+    double selection;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 4 ||
+        napi_get_value_double(env, args[3], &selection) != napi_ok ||
+        !(selection >= 0 && selection <= INT32_MAX && selection == std::floor(selection)))
+        return Fail(env, "invalid document request");
+    std::string values[3];
+    for (size_t i = 0; i < 3; ++i) {
+        size_t size;
+        if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &size) != napi_ok || size > (i == 2 && values[1] == "offline_import" ? 1500000 : kMaxTextBytes))
+            return Fail(env, "invalid document size");
+        values[i].resize(size);
+        if (napi_get_value_string_utf8(env, args[i], values[i].data(), size + 1, &size) != napi_ok ||
+            values[i].find('\0') != std::string::npos) return Fail(env, "invalid document encoding");
+    }
+    char *result = XDialDocument(values[0].data(), values[1].data(), values[2].data(), selection);
+    if (!result) return Fail(env, "document action failed");
+    auto status = napi_create_string_utf8(env, result, NAPI_AUTO_LENGTH, &out);
+    std::free(result);
+    return status == napi_ok ? out : Fail(env, "cannot return document");
+}
+
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor methods[] = {
 #ifdef XDIAL_DEVICE_TEST
@@ -250,6 +293,8 @@ napi_value Init(napi_env env, napi_value exports) {
         {"prepare", nullptr, Prepare, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"recover", nullptr, Recover, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"document", nullptr, Document, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"validateProfile", nullptr, Validate<XDialValidateProfile>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"selectScenario", nullptr, SelectScenario, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"traffic", nullptr, Traffic, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"network", nullptr, Network, nullptr, nullptr, nullptr, napi_default, nullptr},

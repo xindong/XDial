@@ -9,3 +9,5 @@ export const start: (handle: number, fd: number) => Promise<void>;
 export const traffic: (handle: number) => string;
 export const recover: (handle: number) => Promise<string>;
 export const selectScenario: (handle: number, selection: number) => Promise<void>;
+export const validateProfile: (profile: string) => void;
+export const document: (profile: string, action: string, input: string, selection: number) => string;

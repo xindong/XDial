@@ -43,3 +43,27 @@ const snapshot = JSON.stringify({
   console.error(error);
   process.exit(1);
 });
+
+const profile = '{"lines":[{"id":"direct","type":"direct","enabled":true}],"scenarios":[{"id":"d","default_line_id":"direct"}],"active_scenario_id":"d"}';
+native.validateProfile(profile);
+for (const input of [profile + '\0', 'secret', profile + ' '.repeat(65536),
+  profile.replace('"active_scenario_id":"d"', '"active_scenario_id":"missing"')]) {
+  assert.throws(() => native.validateProfile(input), error => !error.message.includes('secret'));
+}
+const enterprise = JSON.parse(profile);
+for (const id of ['one', 'two']) {
+  enterprise.lines.push({id, type:'vpn', enabled:true, vpn_server:id+'.example.org'});
+}
+const edit = (raw, id, username, password) =>
+  native.document(raw, 'account', JSON.stringify({id, username, password}), 0);
+const accounts = raw => JSON.parse(native.document(raw, 'accounts', '', 0));
+const first = edit(JSON.stringify(enterprise), 'one', 'alice', 'fixture-a');
+const both = edit(first, 'two', 'bob', 'fixture-b');
+assert.deepEqual(accounts(both).map(a => a.user), ['alice', 'bob']);
+assert.doesNotMatch(JSON.stringify(accounts(both)), /fixture|example.org/);
+assert.equal(edit(both, 'two', '', ''), first);
+assert.throws(() => edit(first, 'one', '', 'fixture'), /document action failed/);
+assert.throws(() => edit(first, 'direct', 'alice', 'fixture'));
+assert.throws(() => native.document(first, 'account', '{}', 9));
+assert.throws(() => native.document(first, 'accounts', '\0', 0));
+console.log('Harmony enterprise account isolation and redaction passed');

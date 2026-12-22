@@ -26,9 +26,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -49,7 +49,21 @@ func (n underlay) ProtectSocket(fd int) error {
 	return nil
 }
 
+// The VPN client retains its original socket callback across scenario commits.
+// All generations of one run share this binding. Publish a new network only
+// after the previous engine has stopped, never while a candidate is preparing.
+type runProtector struct{ network atomic.Int32 }
+
+func (p *runProtector) ProtectSocket(fd int) error {
+	n := underlay(p.network.Load())
+	if n <= 0 {
+		return syscall.ENETUNREACH
+	}
+	return n.ProtectSocket(fd)
+}
+
 type preparation struct {
+	protector *runProtector
 	Selection int      `json:"selection"`
 	Profile   string   `json:"profile"`
 	DNS       []string `json:"dns"`
@@ -57,7 +71,10 @@ type preparation struct {
 	Base      string   `json:"base"`
 }
 
-type session struct{ profile, compiled string }
+type session struct {
+	profile, compiled string
+	network           underlay
+}
 
 // Guarded by registry. Only the handle that prepared a session can start it,
 // and each handle runs at most one transaction at a time. inflight holds
@@ -137,33 +154,65 @@ func tunnelConfig(data string) (tunnel, error) {
 	return device, nil
 }
 
-// Limit the acceptance build to offline manual rules. Only the shared
-// compiler decides which lines are active and how DNS and traffic are routed.
-func validateAcceptanceProfile(raw string) error {
+//export XDialValidateProfile
+func XDialValidateProfile(raw *C.char) *C.char {
+	return result(validateDocument(C.GoString(raw)))
+}
+
+// Only the shared compiler decides which lines are active and how DNS and traffic are routed.
+func validateDocument(raw string) error {
 	profile, err := config.ParseProfile([]byte(raw))
 	if err != nil || config.ValidateDocumentProfile(profile) != nil {
-		return errors.New("invalid acceptance profile")
+		return errors.New("invalid profile")
 	}
 	for _, line := range profile.Lines {
 		switch line.Type {
 		case config.LineTypeDirect:
+		case config.LineTypeVPN:
+			if line.VPNServer == "" {
+				return errors.New("missing VPN server")
+			}
 		case config.LineTypeShadowsocks:
-			if line.SSServer == "" || line.SSPort < 1 || line.SSPort > math.MaxUint16 || line.SSMethod == "" || line.SSPass == "" {
+			if line.SSServer == "" || line.SSPort < 1 || line.SSPort > 65535 || line.SSMethod == "" || line.SSPass == "" {
 				return errors.New("incomplete Shadowsocks line")
 			}
 		default:
-			return errors.New("unsupported acceptance line")
+			return errors.New("unsupported line")
 		}
 	}
 	for _, rule := range profile.RuleSets {
-		if rule.Type != config.RuleSetTypeManual {
-			return errors.New("expected manual acceptance rules")
+		if rule.Type == config.RuleSetTypeURL {
+			if err := libbox.ValidateProfileSourceURL(rule.URL); err != nil {
+				return err
+			}
+		} else if rule.Type != config.RuleSetTypeManual {
+			return errors.New("unsupported rule set")
 		}
 	}
 	if _, err = config.BuildConnectionPlan(profile); err != nil {
 		return errors.New("invalid connection plan")
 	}
 	return nil
+}
+
+// An incomplete account can be stored, but must fail before creating a TUN.
+func validateProfile(raw string) error {
+	if err := validateDocument(raw); err != nil {
+		return err
+	}
+	p, err := config.ParseRuntimeProfile([]byte(raw))
+	if err != nil {
+		return errors.New("invalid runtime profile")
+	}
+	if missingAccount(p) {
+		return errors.New("missing enterprise credentials")
+	}
+	return nil
+}
+
+func missingAccount(p *config.Profile) bool {
+	line := p.ActiveVPNLine()
+	return line != nil && (strings.TrimSpace(line.VPNUsername) == "" || line.VPNPassword == "")
 }
 
 // systemDNS keeps only the resolver addresses from the host's DNS list.
@@ -186,14 +235,14 @@ func prepare(core *libbox.Libbox, p preparation) (session, tunnel, error) {
 	if p.NetID <= 0 || p.Base == "" || len(p.DNS) == 0 {
 		return session{}, tunnel{}, errors.New("invalid VPN parameters")
 	}
-	if err := validateAcceptanceProfile(p.Profile); err != nil {
+	if err := validateProfile(p.Profile); err != nil {
 		return session{}, tunnel{}, err
 	}
-	if err := core.SetSocketProtector(p.NetID); err != nil {
+	if err := core.SetSocketProtector(p.protector); err != nil {
 		return session{}, tunnel{}, err
 	}
 	dns, _ := json.Marshal(p.DNS)
-	compiled, err := core.PrepareAndroidConfig(p.Profile, string(dns), p.Base, nil)
+	compiled, err := core.PrepareAndroidConfig(p.Profile, string(dns), p.Base, p.NetID)
 	if err != nil {
 		return session{}, tunnel{}, errors.New("VPN configuration preparation failed")
 	}
@@ -210,7 +259,7 @@ func prepare(core *libbox.Libbox, p preparation) (session, tunnel, error) {
 	if err = p.NetID.ProtectSocket(fd); err != nil {
 		return session{}, tunnel{}, err
 	}
-	return session{p.Profile, compiled}, device, nil
+	return session{p.Profile, compiled, p.NetID}, device, nil
 }
 
 // claim registers a call so it can run outside the registry lock. The caller
@@ -264,6 +313,8 @@ func prepareHandle(id uint32, raw string, run func(*libbox.Libbox, preparation) 
 	if err = json.Unmarshal([]byte(raw), &p); err != nil {
 		err = errors.New("invalid VPN request")
 	} else {
+		p.protector = &runProtector{}
+		p.protector.network.Store(int32(p.NetID))
 		if p.Selection != 0 {
 			p.Profile, err = scenarioProfile(p.Profile, p.Selection)
 		}
@@ -353,7 +404,7 @@ func startSession(core *libbox.Libbox, s session, fd int, live func() bool) erro
 	core.SetTunFD(fd)
 	core.SetTunOpener(systemTunnel(fd, live))
 	return startAndVerify(s, func() error {
-		return core.StartAndroidSession(s.profile, s.compiled, nil)
+		return core.StartAndroidSession(s.profile, s.compiled, s.network)
 	}, core.AndroidSessionReady)
 }
 

@@ -55,12 +55,12 @@ func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int)
 	if err != nil || target == p.Profile {
 		return err
 	}
-	if err = validateAcceptanceProfile(target); err != nil {
+	if err = validateProfile(target); err != nil {
 		return err
 	}
 	dns, _ := json.Marshal(link.DNS)
 	interfaces, _ := json.Marshal([]snapshot{link})
-	if err = core.PrepareAndroidSwitch(target, string(dns), p.Base, string(interfaces), link.Name, int(link.Index), nil); err != nil {
+	if err = core.PrepareAndroidSwitch(target, string(dns), p.Base, string(interfaces), link.Name, int(link.Index), link.NetID); err != nil {
 		return err
 	}
 	ready, err := core.AndroidPreparedSwitchReady(target, 10000)
