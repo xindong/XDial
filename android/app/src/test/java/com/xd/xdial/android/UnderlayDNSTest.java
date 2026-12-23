@@ -3,8 +3,11 @@ package com.xd.xdial.android;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 
+import org.junit.Test;
+
 public final class UnderlayDNSTest {
- public static void main(String[] args)throws Exception{
+ @Test
+ public void scopesLinkLocalAddressesToCurrentNetwork()throws Exception{
   byte[] linkLocal=InetAddress.getByName("fe80::5").getAddress();
   equal("fe80:0:0:0:0:0:0:5%301",UnderlayDNS.address(InetAddress.getByAddress(linkLocal),301));
   equal("fe80:0:0:0:0:0:0:5%301",UnderlayDNS.address(Inet6Address.getByAddress(null,linkLocal,7),301));

@@ -4,8 +4,11 @@ import java.io.IOException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import org.junit.Test;
+
 public final class SafeProfileExportTest {
- public static void main(String[] args)throws Exception{
+ @Test
+ public void removesSecretsAndRejectsUnsafeFields()throws Exception{
   JSONObject line=new JSONObject().put("id","direct").put("vpn_password","private");
   JSONObject runtime=new JSONObject().put("lines",new JSONArray().put(line));
   String control=SafeProfileExport.prepareProfile(runtime.toString()).toString();

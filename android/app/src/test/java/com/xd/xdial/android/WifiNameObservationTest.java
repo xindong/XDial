@@ -1,11 +1,14 @@
 package com.xd.xdial.android;
 
+import org.junit.Test;
+
 public final class WifiNameObservationTest {
  private static void expect(String expected,String actual,String event){
   if(!expected.equals(actual))throw new AssertionError(event);
  }
 
- public static void main(String[] args){
+ @Test
+ public void keepsStableWifiAcrossMissingSamples(){
   WifiNameObservation wifi=new WifiNameObservation();
   String path="wlan0:[192.0.2.1]";
   expect("",wifi.observe(1,path,"",0),"first observation must allow region lookup");

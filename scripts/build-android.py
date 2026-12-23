@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +89,25 @@ def run_build(command, env, log):
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
     if result.returncode:
         raise ValueError("Build failed; inspect " + str(log.relative_to(ROOT)))
+
+
+def verify_unit_tests(app):
+    # A standalone main() compiles in src/test but is invisible to JUnit.
+    sources = app / "src/test/java"
+    expected = {".".join(path.relative_to(sources).with_suffix("").parts)
+                for path in sources.rglob("*Test.java")}
+    if not expected:
+        raise ValueError("No Android unit test sources found")
+    results = app / "build/test-results/testDebugUnitTest"
+    passed = set()
+    for report in results.glob("TEST-*.xml"):
+        for case in ET.parse(report).iter("testcase"):
+            if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                raise ValueError(f"Android test did not pass: {case.get('classname')}.{case.get('name')}")
+            passed.add(case.get("classname"))
+    if expected - passed:
+        raise ValueError("Android tests did not run: " + ", ".join(sorted(expected - passed)))
+    return len(expected)
 
 
 def signing_inputs(env):
@@ -204,7 +224,11 @@ def main():
     run_build(["bash", "scripts/build-android-core.sh"], build_env, BUILD / "package-core.log")
     modes = ["debug", "unsigned"] if args.mode == "ci" else [args.mode]
     gradle = [str(ROOT / "android/gradlew"), "-p", "android", "--no-daemon"]
-    if "debug" in modes:
+    if args.mode == "ci":
+        run_build([*gradle, ":app:testDebugUnitTest", "assembleDebug"], build_env, BUILD / "package-debug.log")
+        count = verify_unit_tests(ROOT / "android/app")
+        print(f"Android JVM tests passed in all {count} test classes")
+    elif "debug" in modes:
         run_build([*gradle, "assembleDebug"], build_env, BUILD / "package-debug.log")
     if any(mode != "debug" for mode in modes):
         run_build([*gradle, "-PxdialSplitApks=true", "assembleRelease", "bundleRelease"],

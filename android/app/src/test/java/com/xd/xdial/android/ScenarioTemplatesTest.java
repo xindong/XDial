@@ -3,6 +3,8 @@ package com.xd.xdial.android;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import org.junit.Test;
+
 public final class ScenarioTemplatesTest {
  private static void check(boolean condition,String event){if(!condition)throw new AssertionError(event);}
  private static JSONObject url(String id,String address)throws Exception{return new JSONObject().put("id",id).put("type","url").put("enabled",true).put("url",address);}
@@ -12,7 +14,8 @@ public final class ScenarioTemplatesTest {
   for(int index=0;index<bindings.length();index++){JSONObject item=bindings.getJSONObject(index);text.append(item.getString("rule_set_id")).append('>').append(item.getString("line_id")).append(' ');}
   return text.toString().trim();
  }
- public static void main(String[] args)throws Exception{
+ @Test
+ public void routesChinaListsAndChoosesUsableDefaults()throws Exception{
   String[] china={"https://e.test/geosite-cn.srs","https://e.test/a/geoip-cn.srs?v=1","https://e.test/geo/geosite/cn.srs","https://e.test/china_ip_list.txt","https://e.test/accelerated-domains.china.conf","https://e.test/chnroutes2.txt"};
   String[] other={"https://e.test/geosite/geolocation-!cn.srs","https://e.test/geosite/geolocation-%21cn.srs","mailto:cn","https://e.test/a b/cn.srs","https://e.test/geosite-geolocation-not-cn.srs","https://e.test/restricted.srs","https://e.test/cnn.srs","https://cn.e.test/rules.srs",""};
   for(String address:china)check(ScenarioTemplates.isChinaList(url("r",address)),"China list: "+address);
