@@ -358,10 +358,11 @@ async function testBackgroundExit() {
       stopBackgroundRunning: async (_, id) => { assert.ok(running.delete(id), 'stop this monitor by its task id'); },
       on() {}, off() {}}
   }, clock);
+  let locationEnabled = true;
   const all = {...modules, ...kit};
   const {AutomaticRouting} = load('AutomaticRouting', all, clock);
   const {Index} = load('pages/Index', {...all, Pane: {Home: 0}, SettingsSheet: {Account: 3},
-    Option: {LocationScenes: 1}, enabled: () => true});
+    Option: {LocationScenes: 1}, enabled: () => locationEnabled});
   const connected = {connected: true, scenarios: {selected: 2}};
   const ctx = {applicationInfo: {name: 'app', accessTokenId: 1}};
   let dials = 0;
@@ -404,6 +405,26 @@ async function testBackgroundExit() {
     await settle();
     assert.equal(page.routing.place, 'B');
     assert.equal(running.size, 1, 'monitoring resumes after the VPN reconnects');
+
+    // Disable location just before the first periodic sample of the new session.
+    await advance(119000);
+    const samples = reads, stale = [...listeners][0];
+    page.routing.pending = 1;
+    page.sessionChanged({connected: false, reconciling: true, scenarios: {selected: 2}});
+    assert.deepEqual([running.size, listeners.size], [1, 1]);
+    locationEnabled = false;
+    page.locationChanged();
+    assert.deepEqual([running.size, listeners.size, page.routing.place], [0, 0, '']);
+    stale(here());
+    assert.equal(page.routing.place, '', 'disabled location ignores late fixes');
+    await advance(2000);
+    assert.equal(reads, samples, 'no periodic sample while reconciling');
+    assert.equal(page.routing.pending, 1, 'disabling location preserves the pending switch');
+    page.sessionChanged({...connected, scenarios: {selected: 1},
+      completed: {id: 'switch', automatic: true, outcome: 'committed'}});
+    assert.equal(page.routing.pending, 0);
+    await advance(121000);
+    assert.deepEqual([reads, running.size, listeners.size, dials], [samples, 0, 0, 0]);
   } finally { page.routing.stop(ctx); Date.now = now; }
   await flush();
   assert.equal(running.size, 0);

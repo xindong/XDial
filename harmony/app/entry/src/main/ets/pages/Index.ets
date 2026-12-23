@@ -110,6 +110,8 @@ struct Index {
   }
 
   private locationChanged(): void {
+    // A pending session check can defer surveys, but never a location opt-out.
+    if (!enabled(this.dir, Option.LocationScenes)) this.routing.stopLocation(this.context());
     this.scheduleSurvey(0);
   }
 

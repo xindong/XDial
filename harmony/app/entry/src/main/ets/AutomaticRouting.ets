@@ -99,7 +99,7 @@ export class AutomaticRouting {
     this.guard = new SwitchGuard();
   }
 
-  private stopLocation(ctx: common.UIAbilityContext): void {
+  stopLocation(ctx: common.UIAbilityContext): void {
     ++this.locationRevision;
     clearTimeout(this.expiry);
     this.location.stop(ctx);
