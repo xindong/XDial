@@ -307,6 +307,12 @@ mDNSResponder 在接管前建立的 querier、应用内置的解析器或接管�
 到达的范围。证书校验仍在应用与服务端之间完成。
 DEBUG 路由探针只返回本窗口内被纠正的 flow 数，不返回原地址或名字。
 
+TUN 始终向应用提供 IPv6，避免 IPv6 流量绕过 XDial；Underlay 没有 IPv6 路由时，应用仍会尝试自带的
+IPv6 地址。名字要在接受并嗅探后才知道，所以首次连接照常接受；完整分流后归属 Direct（含经线路组选中）、又因内核没有路由
+而失败的公网 IPv6 目标会记住 10 秒，期间的 TCP 重连在接受前直接拒绝，应用随即改用 IPv4。反复接受再断开
+会让应用不停重连，曾使 iOS 扩展因内存超限被系统终止。每次拒绝前都重新向内核查询同一绑定接口的路由
+（不发包），网络或线路组变化立即生效；归属其他 Line、DNS 反查显示地址属于另一个名字，或结果不明确时照常接受，也不据此判定整个地址族不可用。
+
 全平台数据面（macOS 透明代理与本地 SOCKS 共享、iOS / tvOS / Android / 桌面 TUN、
 Linux TProxy 以及 Windows / Linux NativeFlow）统一支持同一 UDP 套接字访问多个目标。
 SOCKS 入口与路由器层按目标地址和端口分别建立转发，由 sing-box 独立匹配规则（不会被首个
@@ -320,6 +326,7 @@ SOCKS 入口与路由器层按目标地址和端口分别建立转发，由 sing
 
 入口：[地址核对补丁](patches/sing-box/0017-correct-flow-address-from-matched-line.patch)、
 [跨平台 UDP 按目标分流与 Direct EIM 补丁](patches/sing-box/0025-route-udp-by-destination-and-direct-eim.patch)、
+[无路由 IPv6 提前拒绝补丁](patches/sing-box/0028-refuse-unroutable-public-ipv6-before-accept.patch)、
 [生成器标记](core/config/generator.go)（`markLineOwnedFlowAddressCorrection`）。
 
 ### 4.5 fake IP（D-FAKEIP）

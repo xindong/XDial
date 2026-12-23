@@ -44,6 +44,9 @@ GO_LDFLAGS := -X main.version=$(VERSION)
 DEBUG_BUILD_VERSION ?= $(shell date +%s)
 DESKTOP_GO_TAGS := with_gvisor,with_utls
 MOBILE_LIBBOX_TAGS := with_gvisor,with_utls,xdial_omit_tailssh
+# iOS and tvOS kill a PacketTunnel extension near 50 MiB, so these builds use
+# sing's smaller relay buffers, like upstream's own Apple mobile builds.
+APPLE_TUNNEL_LIBBOX_TAGS := $(MOBILE_LIBBOX_TAGS),with_low_memory
 MACOS_LIBBOX_FRAMEWORK := $(BUILD_DIR)/frameworks/macos/Libbox.xcframework
 MACOS_LIBBOX_BINARY := $(MACOS_LIBBOX_FRAMEWORK)/macos-arm64_x86_64/Libbox.framework/Libbox
 LIBBOX_GO_SOURCES := $(shell find core -type f -name '*.go' ! -name '*_test.go')
@@ -188,6 +191,7 @@ test-patched-tailscale: $(PATCHED_WORKFILE)
 
 test-patched-sing-box: $(PATCHED_WORKFILE)
 	$(PATCHED_GO_ENV) go test -tags '$(DESKTOP_GO_TAGS)' \
+		github.com/sagernet/sing-box/adapter \
 		github.com/sagernet/sing-box/protocol/tailscale \
 		github.com/sagernet/sing-box/dns \
 		github.com/sagernet/sing-box/dns/transport/hosts \
@@ -197,6 +201,8 @@ test-patched-sing-box: $(PATCHED_WORKFILE)
 		github.com/sagernet/sing-box/route \
 		-run '^TestXDial.*$$' \
 		-count=1
+	$(PATCHED_GO_ENV) go test -tags '$(APPLE_TUNNEL_LIBBOX_TAGS)' \
+		github.com/sagernet/sing-box/adapter -run '^TestXDial.*$$' -count=1
 
 test-patched-sing-tun: $(PATCHED_WORKFILE)
 	$(PATCHED_GO_ENV) go test -tags '$(DESKTOP_GO_TAGS)' \
@@ -484,7 +490,7 @@ check-mobile-libbox-deps: $(PATCHED_WORKFILE)
 libbox-xcframework: check-mobile-libbox-deps
 	@mkdir -p $(BUILD_DIR)
 	rm -rf $(BUILD_DIR)/Libbox.xcframework
-	PATH="$(PATH):$(GOBIN)" $(PATCHED_GO_ENV) gomobile bind -tags '$(MOBILE_LIBBOX_TAGS)' -target=tvos -o $(BUILD_DIR)/Libbox.xcframework ./core/libbox
+	PATH="$(PATH):$(GOBIN)" $(PATCHED_GO_ENV) gomobile bind -tags '$(APPLE_TUNNEL_LIBBOX_TAGS)' -target=tvos -o $(BUILD_DIR)/Libbox.xcframework ./core/libbox
 	@if find $(BUILD_DIR)/Libbox.xcframework -type f -name Libbox -exec strings {} \; | grep -Fq 'gVisor is not included in this build'; then \
 		echo 'error: Libbox was built without the gVisor data stack'; exit 1; \
 	fi
@@ -497,7 +503,7 @@ libbox-xcframework: check-mobile-libbox-deps
 libbox-ios-xcframework: check-mobile-libbox-deps
 	@mkdir -p $(BUILD_DIR)/frameworks/ios
 	rm -rf $(BUILD_DIR)/frameworks/ios/Libbox.xcframework
-	PATH="$(PATH):$(GOBIN)" $(PATCHED_GO_ENV) gomobile bind -tags '$(MOBILE_LIBBOX_TAGS)' -target=ios -o $(BUILD_DIR)/frameworks/ios/Libbox.xcframework ./core/libbox
+	PATH="$(PATH):$(GOBIN)" $(PATCHED_GO_ENV) gomobile bind -tags '$(APPLE_TUNNEL_LIBBOX_TAGS)' -target=ios -o $(BUILD_DIR)/frameworks/ios/Libbox.xcframework ./core/libbox
 	@if find $(BUILD_DIR)/frameworks/ios/Libbox.xcframework -type f -name Libbox -exec strings {} \; | grep -Fq 'gVisor is not included in this build'; then \
 		echo 'error: Libbox was built without the gVisor data stack'; exit 1; \
 	fi
