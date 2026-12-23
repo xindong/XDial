@@ -62,8 +62,12 @@ func TestUnroutableIPv6RetriesAreRefusedBeforeAccept(t *testing.T) {
 			device := newFakeGVisorTun(1500)
 			l := New(nil)
 			l.SetTunOpener(func(*tun.Options, option.TunPlatformOptions) (tun.Tun, error) { return device, nil })
-			l.SetNetworkInterfaces(switchNetworkInterfaces)
-			l.SetDefaultInterface("test0", 1)
+			// An index the host does not have keeps its real interfaces out of the
+			// result; only interfaces reported as up are dialed through.
+			if err := l.SetNetworkInterfaces(`[{"name":"test0","index":999999,"type":"wifi","facts":{"mtu":1500,"flags":17,"addresses":["192.0.2.10/24"]}}]`); err != nil {
+				t.Fatal(err)
+			}
+			l.SetDefaultInterface("test0", 999999)
 			if err := l.SetSocketProtector(route); err != nil {
 				t.Fatal(err)
 			}
