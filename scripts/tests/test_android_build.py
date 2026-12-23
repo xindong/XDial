@@ -11,17 +11,27 @@ build = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build)
 
 
-class AndroidScenarioTests(unittest.TestCase):
-    def test_wifi_name_observation(self):
-        src = build.ROOT / "android/app/src"
-        package = Path("java/com/xd/xdial/android")
-        with tempfile.TemporaryDirectory() as classes:
-            subprocess.run([
-                "javac", "-d", classes,
-                src / "main" / package / "WifiNameObservation.java",
-                src / "test" / package / "WifiNameObservationTest.java",
-            ], check=True)
-            subprocess.run(["java", "-cp", classes, "com.xd.xdial.android.WifiNameObservationTest"], check=True)
+class UnitTestDiscovery(unittest.TestCase):
+    def test_each_source_needs_a_matching_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            src = app / "src/test/java/example"
+            src.mkdir(parents=True)
+            results = app / "build/test-results/testDebugUnitTest"
+            results.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "No Android unit test sources"):
+                build.verify_unit_tests(app)
+            (src / "WifiTest.java").touch()
+            report = results / "TEST-example.WifiTest.xml"
+            report.write_text('<testsuite><testcase classname="example.WifiTest" name="stable"/></testsuite>')
+            self.assertEqual(build.verify_unit_tests(app), 1)
+            report.write_text('<testsuite><testcase classname="example.WifiTest" name="stable"><skipped/></testcase></testsuite>')
+            with self.assertRaisesRegex(ValueError, "example.WifiTest.stable"):
+                build.verify_unit_tests(app)
+            report.write_text('<testsuite><testcase classname="example.WifiTest" name="stable"/></testsuite>')
+            (src / "AnotherTest.java").touch()
+            with self.assertRaisesRegex(ValueError, "example.AnotherTest"):
+                build.verify_unit_tests(app)
 
 
 class VersionContract(unittest.TestCase):

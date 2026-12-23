@@ -8,6 +8,8 @@ import java.util.Arrays;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import org.junit.Test;
+
 public final class UpdateArchiveTest {
     private static final byte[] PAYLOAD = {0, 1, 2, 3};
     private static final String HASH = UpdateArchive.hex(UpdateArchive.digest().digest(PAYLOAD));
@@ -31,7 +33,8 @@ public final class UpdateArchiveTest {
         }
     }
 
-    public static void main(String[] args) throws IOException {
+    @Test
+    public void validatesDownloadOriginAndArchiveContents() throws IOException {
         URL base = new URL("https://example.invalid/s/demo/android/");
         String prefix = "https://example.invalid/s/demo/downloads/";
         String address = prefix + "app-arm64.apk.zip";

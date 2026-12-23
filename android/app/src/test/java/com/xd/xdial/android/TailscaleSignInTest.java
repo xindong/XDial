@@ -3,9 +3,12 @@ package com.xd.xdial.android;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import org.junit.Test;
+
 public final class TailscaleSignInTest {
  private static void check(boolean condition,String event){if(!condition)throw new AssertionError(event);}
- public static void main(String[] args)throws Exception{
+ @Test
+ public void offersOnlySignedInTailscaleLines()throws Exception{
   check(TailscaleSignIn.running("{\"backend_state\":\"Running\"}"),"running status");
   for(String other:new String[]{null,"","{}","{\"backend_state\":\"NeedsLogin\"}","{\"backend_state\":\"Starting\"}","not json"})
    check(!TailscaleSignIn.running(other),"not signed in: "+other);

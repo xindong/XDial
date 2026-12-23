@@ -1,7 +1,10 @@
 package com.xd.xdial.android;
 
+import org.junit.Test;
+
 public final class FailureReasonTest {
- public static void main(String[] args){
+ @Test
+ public void explainsRuleAndDownloadErrors(){
   String rule="rule set \"国内网站\" is unavailable and has no valid local copy: protected resource fetch failed: Get \"https://rules.example.com\": remote host could not be resolved";
   equal("规则下载失败",FailureReason.headline(rule));
   equal("规则「国内网站」：无法解析 rules.example.com 的地址",FailureReason.describe(rule,false));

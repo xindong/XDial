@@ -21,6 +21,12 @@ python3 scripts/build-android.py --mode ci
 `--mode debug` 或 `--mode unsigned`。Go 链接器剥离符号表与 DWARF，编译启用 trimpath，关闭路径相关的 VCS
 自动元数据；源码 revision、dirty 状态及工具版本写入旁侧 manifest。
 
+CI 在构建 Debug APK 时运行 `:app:testDebugUnitTest`，两个 ABI 共用这轮 JVM 测试。
+在 `android/app/src/test/java` 下按包名放置 `*Test.java`，用 JUnit 4 的 `@Test` 声明用例。
+构建脚本逐类核对 Gradle 的 XML 报告，漏跑测试类或跳过用例都会使 CI 失败。
+已有 `build/android/Libbox.aar` 时，可用 `android/gradlew -p android :app:testDebugUnitTest` 单独复测。
+JUnit 和 Android JSON 实现仅用于本地 JVM 测试，设备上的 VPN 行为仍需另行验证。
+
 产物位于 `build/android/artifacts/` 的不可变子目录，包含 APK、`manifest.json`、
 `SHA256SUMS`。目录名包含 APK 和 provenance 摘要；重复打包会校验既有文件，不能
 覆盖先前交付。流水线只上传此目录，不上传工作区、规则缓存、凭据、签名文件或日志。

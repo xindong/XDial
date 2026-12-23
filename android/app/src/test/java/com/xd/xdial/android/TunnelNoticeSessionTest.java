@@ -1,9 +1,12 @@
 package com.xd.xdial.android;
 
+import org.junit.Test;
+
 public final class TunnelNoticeSessionTest {
  private static void check(boolean condition,String event){if(!condition)throw new AssertionError(event);}
 
- public static void main(String[] args){
+ @Test
+ public void reportsOnlyCommittedSessionChanges(){
   TunnelNoticeSession session=new TunnelNoticeSession();
   check(!session.switched("idle"),"idle selection");
   session.begin();

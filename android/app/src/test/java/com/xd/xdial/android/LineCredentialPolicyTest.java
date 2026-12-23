@@ -1,5 +1,7 @@
 package com.xd.xdial.android;
 
+import org.junit.Test;
+
 public final class LineCredentialPolicyTest {
  private static void verify(String credential,String... identityFields){
   if(!LineCredentialPolicy.canReuse(credential,field->!field.equals("name"),false))throw new AssertionError(credential);
@@ -8,7 +10,8 @@ public final class LineCredentialPolicyTest {
    if(LineCredentialPolicy.canReuse(credential,field->!field.equals(changed),false))throw new AssertionError(changed);
   }
  }
- public static void main(String[] args){
+ @Test
+ public void reusesCredentialsOnlyForTheSameIdentity(){
   verify("vpn_password","vpn_server","vpn_username");
   verify("trojan_password","trojan_server","trojan_port","trojan_sni");
   verify("anytls_password","anytls_server","anytls_port","anytls_sni");

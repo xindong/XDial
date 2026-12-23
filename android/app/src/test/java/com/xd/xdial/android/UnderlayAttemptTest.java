@@ -1,5 +1,7 @@
 package com.xd.xdial.android;
 
+import org.junit.Test;
+
 public final class UnderlayAttemptTest {
  private static void check(boolean condition,String event){if(!condition)throw new AssertionError(event);}
 
@@ -14,7 +16,8 @@ public final class UnderlayAttemptTest {
   }
  }
 
- public static void main(String[] args){
+ @Test
+ public void retriesEligibleFailuresAcrossNetworkChanges(){
   UnderlayAttempt<String,String> attempt=new UnderlayAttempt<>();
   check(!attempt.changed(null),"no attempt");
   attempt.available("cellular");

@@ -2,8 +2,11 @@ package com.xd.xdial.android;
 
 import java.time.LocalDate;
 
+import org.junit.Test;
+
 public final class UpdateReminderTest {
-    public static void main(String[] args) {
+    @Test
+    public void respectsSnoozeAndVersionChanges() {
         LocalDate today = LocalDate.of(2026, 12, 31);
         if (UpdateReminder.snoozed("", today)) throw new AssertionError("first launch");
         if (!UpdateReminder.snoozed(today.toString(), today)) throw new AssertionError("same day");
