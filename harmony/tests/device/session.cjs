@@ -480,11 +480,25 @@ async function open() {
   assert.deepEqual(held, ['bind:' + owner, 'task:' + owner]);
   assert.equal(view.connected, false);
   await tick(5000);
+  // Neither a timeout nor a failed lookup proves that the extension exited.
+  const lookup = kit.appManager.getRunningProcessInformation;
+  kit.appManager.getRunningProcessInformation = async () => { throw new Error('unavailable'); };
+  await tick(2000);
+  assert.equal(view.reconciling, true);
+  assert.equal(view.title, '会话状态待确认');
+  kit.appManager.getRunningProcessInformation = lookup;
+  await tick(5000);
   await tick(2000);
   assert.equal(current, owner);
   assert.equal(starts, priorStarts);
   assert.equal(timers.size, 0);
+  assert.equal(view.title, '连接已中断');
+  assert.equal(kit.localize(view.title, 'en'), 'Connection lost');
+  assert.equal(view.reconciling, false, 'a confirmed exit is a loss, not a pending check');
+  assert.equal(view.connected, false);
+  assert.equal(view.canStart, false, 'keep the intent for the foreground');
   host.show();
+  assert.equal(view.reconciling, true);
   await tick(2000);
   assert.equal(starts, priorStarts + 1);
   receipt = current;

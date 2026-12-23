@@ -13,7 +13,8 @@ function load(name, imports = {}, clock = globalThis) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
   const output = {};
-  new Function('exports', 'require', 'setTimeout', 'clearTimeout', js)(output, () => imports, clock.setTimeout, clock.clearTimeout);
+  new Function('exports', 'require', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', js)(output, () => imports,
+    clock.setTimeout, clock.clearTimeout, clock.setInterval ?? setInterval, clock.clearInterval ?? clearInterval);
   return output;
 }
 let ssid = 'Office', directCalls = 0, selections = [], delayed;
@@ -320,8 +321,96 @@ async function testPageRouting() {
     page.routing.stop(ctx);
   }
 }
+// A confirmed extension exit while hidden must end every location activity.
+async function testBackgroundExit() {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const now = Date.now;
+  let time = 1000, serial = 0, reads = 0, tasks = 0;
+  const jobs = new Map(), running = new Set(), listeners = new Set(), waiting = [];
+  const clock = {
+    setTimeout(fn, ms) { jobs.set(++serial, {at: time + ms, fn}); return serial; },
+    clearTimeout(id) { jobs.delete(id); },
+    setInterval(fn, ms) { jobs.set(++serial, {at: time + ms, every: ms, fn}); return serial; },
+    clearInterval(id) { jobs.delete(id); }
+  };
+  const advance = async ms => {
+    const end = time + ms;
+    for (;;) {
+      const next = [...jobs].sort((a,b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      time = next[1].at;
+      if (next[1].every) next[1].at += next[1].every;
+      else jobs.delete(next[0]);
+      next[1].fn();
+      await flush();
+    }
+    time = end;
+  };
+  const here = () => ({...office, timeStamp: time, accuracy: 20});
+  const kit = load('LocationScenes', {
+    abilityAccessCtrl: {GrantStatus: {PERMISSION_GRANTED: 0}, createAtManager: () => ({checkAccessTokenSync: () => 0})},
+    geoLocationManager: {LocationRequestPriority: {ACCURACY: 1, FIRST_FIX: 2},
+      on: (_, options, cb) => listeners.add(cb), off: (_, cb) => listeners.delete(cb),
+      getCurrentLocation: () => { reads++; return new Promise(resolve => waiting.push(() => resolve(here()))); }},
+    wantAgent: {OperationType: {}, WantAgentFlags: {}, getWantAgent: async () => ({})},
+    backgroundTaskManager: {BackgroundTaskMode: {}, BackgroundTaskSubmode: {}, ContinuousTaskRequest: class {},
+      startBackgroundRunning: async () => { running.add(++tasks); return {continuousTaskId: tasks}; },
+      stopBackgroundRunning: async (_, id) => { assert.ok(running.delete(id), 'stop this monitor by its task id'); },
+      on() {}, off() {}}
+  }, clock);
+  const all = {...modules, ...kit};
+  const {AutomaticRouting} = load('AutomaticRouting', all, clock);
+  const {Index} = load('pages/Index', {...all, Pane: {Home: 0}, SettingsSheet: {Account: 3},
+    Option: {LocationScenes: 1}, enabled: () => true});
+  const connected = {connected: true, scenarios: {selected: 2}};
+  const ctx = {applicationInfo: {name: 'app', accessTokenId: 1}};
+  let dials = 0;
+  const page = Object.assign(Object.create(Index.prototype), {
+    routing: new AutomaticRouting(), saved, session: connected, pane: 0, automatic: true, visible: true,
+    net: {type: 'wifi', index: 2, netId: 1}, networkRevision: 1, foreground: 0, editingWifi: new auto.WifiShortcut(),
+    history: {observe() {}}, context: () => ctx, refresh() {}, tryLaunch() {}, choose() {},
+    host: {clearSuggestion() {}, show() {}, hide() {}, start() { dials++; }}
+  });
+  const settle = async () => { waiting.splice(0).forEach(done => done()); await flush(); };
+  try {
+    Date.now = () => time;
+    page.survey();
+    await flush();
+    await settle();
+    assert.equal(page.routing.place, 'B');
+    assert.equal(running.size, 1);
+    page.onPageHide();
+    await advance(1000);
+    page.sessionChanged({connected: false, reconciling: true, scenarios: {selected: 2}});
+    assert.equal(running.size, 1, 'an unresolved check keeps monitoring');
+    await advance(120000);
+    assert.equal(waiting.length, 1, 'a sample is in flight when the extension exits');
+    const before = reads, late = [...listeners][0];
+    page.sessionChanged({connected: false, reconciling: false, canStart: false, canStop: true, scenarios: {selected: 2}});
+    await flush();
+    assert.deepEqual([running.size, listeners.size, page.routing.place], [0, 0, '']);
+    await settle();
+    late(here());
+    assert.equal(page.routing.place, '', 'late fixes are ignored');
+    page.scheduleSurvey();
+    await advance(600000);
+    assert.deepEqual([reads, running.size, listeners.size, dials], [before, 0, 0, 0]);
+    page.onPageShow();
+    page.sessionChanged({connected: false, reconciling: true, scenarios: {selected: 2}});
+    await advance(5000);
+    assert.equal(reads, before, 'returning alone does not resume monitoring');
+    page.sessionChanged({...connected});
+    await advance(800);
+    await settle();
+    assert.equal(page.routing.place, 'B');
+    assert.equal(running.size, 1, 'monitoring resumes after the VPN reconnects');
+  } finally { page.routing.stop(ctx); Date.now = now; }
+  await flush();
+  assert.equal(running.size, 0);
+}
 async function run() {
   await testPageRouting();
+  await testBackgroundExit();
   await testCountrySurvey();
   let permission = false, listener, changes = 0;
   const reads = [];

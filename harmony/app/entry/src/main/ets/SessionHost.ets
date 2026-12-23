@@ -204,7 +204,7 @@ export class SessionHost {
     }
   }
 
-  private render(title: string, state?: Snapshot, phase: string = 'idle'): void {
+  private render(title: string, state?: Snapshot, phase: string = 'idle', exited: boolean = false): void {
     if (this.disposed) return;
     if (this.ticket && (state?.phase !== 'connected' || state.ticket !== this.ticket ||
       state.epoch !== this.view.diagnostics?.epoch)) this.resetProbe();
@@ -257,7 +257,7 @@ export class SessionHost {
       view.dialPhase = 'connected';
     }
     view.connected = state?.phase === 'connected';
-    view.reconciling = !state && !!this.generation && !this.stopping;
+    view.reconciling = !state && !exited && !!this.generation && !this.stopping;
     view.canStart = this.ready && !this.busy && !this.generation;
     view.canStop = !this.busy && !!this.generation;
     this.view = view;
@@ -460,6 +460,8 @@ export class SessionHost {
         // intent for show() to reconcile when the user returns.
         if (recover && !this.visible) {
           this.invalidate();
+          // The exit is confirmed. Publish the loss so location monitoring ends now.
+          this.render('连接已中断', undefined, 'attention', true);
           return;
         }
         this.intent.clear(this.generation);
