@@ -143,6 +143,17 @@ async function open() {
   let result;
   host.onProbe = value => { result = value; };
   const poll = query;
+  assert.equal(await host.probeCountry(), '');
+  host.automatic = true;
+  const countryAnswer = host.probeCountry();
+  assert.equal(query.country, true);
+  reply(JSON.stringify({...query, ticket: 'stale', egress: 'US'}));
+  reply(JSON.stringify({...query, egress: 'JP'}));
+  assert.equal(await countryAnswer, 'JP');
+  const invalid = host.probeCountry();
+  reply(JSON.stringify({...query, egress: 'not a country'}));
+  assert.equal(await invalid, '');
+  host.automatic = false;
   host.probeEgress();
   const probe = query;
   assert.equal(probe.probe, true);
@@ -203,7 +214,7 @@ async function open() {
   assert.equal(view.scenarios.selected, 1);
   host.select(2);
   assert.equal(query, pickRequest);
-  sample(3667500, 100, 200, { ticket: 'two', notice: '切换失败，已保留原场景' });
+  sample(3667500, 100, 200, { receipt: {id: pickRequest.request, target: 2, outcome: 'failed'}, ticket: 'two', notice: '切换失败，已保留原场景' });
   assert.equal(view.scenarios.selected, 1);
   assert.equal(view.switching, 0);
   assert.match(view.notice, /切换失败/);
@@ -211,8 +222,13 @@ async function open() {
   assert.doesNotMatch(api.diagnosticReport(view), /切换失败|保留原场景/);
   assert.match(api.diagnosticReport(view), /场景序号：1/);
   host.select(2);
+  const secondID = query.request;
+  reply(JSON.stringify({ generation: current, request: '' }));
+  assert.equal(view.reconciling, true, 'unsolicited change requests a snapshot, not a disconnect');
+  assert.equal(view.connected, false);
   const switched = { ticket: 'three', scenarios: { labels: ['A', 'B'], selected: 2 } };
-  sample(3668500, 150, 300, switched);
+  sample(3668500, 150, 300, {...switched, receipt: {id: secondID, target: 2, outcome: 'committed'}});
+  assert.equal(view.reconciling, false);
   assert.equal(view.scenarios.selected, 2);
   assert.equal(view.up, '—');
   tick(1000);
@@ -250,6 +266,41 @@ async function open() {
   await flushAlerts();
   assert.deepEqual(alerts.splice(0), [[1702, '场景已切换'], [1701, '意外断线，正在重连'], [1701, '已重连']]);
   console.log('Harmony home traffic and selection passed');
+
+  // Automatic selection can commit while hidden. Reconciliation must not replay the alert.
+  host.automatic = true;
+  host.hide();
+  host.select(1, true);
+  assert.equal(query.selection, 1);
+  const slow = {id: query.request, target: 1, automatic: true, outcome: 'pending'};
+  processes.push('app:vpn');
+  await tick(2000);
+  assert.equal(view.reconciling, true, 'a slow automatic switch has no final result yet');
+  assert.equal(view.canStart, false);
+  await tick(5000);
+  processes.pop();
+  assert.equal(query.checkingSwitch, slow.id);
+  sample(3679200, 360, 920, {...switched, receipt: slow});
+  assert.equal(view.switching, 1);
+  assert.equal(view.scenarios.selected, 2);
+  assert.equal(view.completed, undefined);
+  host.show();
+  sample(3679300, 380, 930, {...switched, receipt: {...slow, id: 'old', outcome: 'failed'}});
+  assert.equal(view.switching, 1, 'a different request cannot finish the switch');
+  tick(1000);
+  sample(3679500, 400, 950, {ticket: 'four', receipt: {...slow, outcome: 'committed'}});
+  assert.equal(view.completed.id, slow.id);
+  assert.equal(view.switching, 0);
+  assert.equal(view.reconciling, false);
+  await flushAlerts();
+  assert.equal(view.scenarios.selected, 1);
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
+  host.show();
+  sample(3680500, 450, 1000, {ticket: 'four'});
+  await flushAlerts();
+  assert.deepEqual(alerts, [], 'no duplicate automatic selection alert on foreground');
+  host.automatic = false;
+  console.log('Harmony background automatic switch and notification deduplication passed');
   processes.push('app:vpn');
   await tick();
   answer(query, 2);
@@ -364,6 +415,31 @@ async function open() {
   console.log('Harmony late authorization and disabled reconnect passed');
 
   let resumed = 0;
+  host = await open();
+  host.automatic = true;
+  await host.start();
+  sample(1001, 0, 0);
+  host.select(2, true);
+  const proposal = {id: query.request, target: 2, automatic: true, outcome: 'reconnect'};
+  const suggestion = {reconnect: 2, ticket: 'exclusive', receipt: proposal};
+  sample(1002, 0, 0, suggestion);
+  assert.equal(view.reconnect, 0, 'no prompt before matching current network');
+  host.offerSuggestion(proposal.id);
+  assert.equal(view.reconnect, 2);
+  const oldToken = view.reconnectTicket;
+  host.clearSuggestion();
+  tick(1000);
+  sample(1003, 0, 0, suggestion);
+  assert.equal(view.reconnect, 0, 'poll cannot resurrect the retired prompt');
+  await host.reconnect(2, oldToken, () => resumed++);
+  assert.equal(view.connected, true);
+  host.offerSuggestion(proposal.id);
+  assert.notEqual(view.reconnectTicket, oldToken);
+  await host.reconnect(2, oldToken, () => resumed++);
+  assert.equal(view.connected, true);
+  await host.stop();
+  await Promise.resolve();
+  host.close();
   for (const action of ['hide', 'stop', 'confirm']) {
     host = await open();
     await host.start();
@@ -404,11 +480,25 @@ async function open() {
   assert.deepEqual(held, ['bind:' + owner, 'task:' + owner]);
   assert.equal(view.connected, false);
   await tick(5000);
+  // Neither a timeout nor a failed lookup proves that the extension exited.
+  const lookup = kit.appManager.getRunningProcessInformation;
+  kit.appManager.getRunningProcessInformation = async () => { throw new Error('unavailable'); };
+  await tick(2000);
+  assert.equal(view.reconciling, true);
+  assert.equal(view.title, '会话状态待确认');
+  kit.appManager.getRunningProcessInformation = lookup;
+  await tick(5000);
   await tick(2000);
   assert.equal(current, owner);
   assert.equal(starts, priorStarts);
   assert.equal(timers.size, 0);
+  assert.equal(view.title, '连接已中断');
+  assert.equal(kit.localize(view.title, 'en'), 'Connection lost');
+  assert.equal(view.reconciling, false, 'a confirmed exit is a loss, not a pending check');
+  assert.equal(view.connected, false);
+  assert.equal(view.canStart, false, 'keep the intent for the foreground');
   host.show();
+  assert.equal(view.reconciling, true);
   await tick(2000);
   assert.equal(starts, priorStarts + 1);
   receipt = current;
@@ -566,6 +656,7 @@ async function open() {
     if (fail) throw Error('candidate');
     commits++;
   } };
+  kit.loadSessionProfile = async () => ({version: new Uint8Array(0)});
   kit.saveSelection = async () => {
     if (++attempts !== 3) throw Error('disk');
   };
@@ -607,6 +698,32 @@ async function open() {
   session.close();
   assert.equal(timers.size, 0);
   console.log('Harmony scenario persistence passed');
+
+  const initialKit = {...kit.default};
+  const originalLoad = kit.loadSessionProfile, originalSave = kit.saveSelection;
+  const live = new api.ScenarioSession();
+  live.version = new Uint8Array([1]);
+  live.view = {selected:1, labels:['Work']};
+  kit.loadSessionProfile = async () => ({version:new Uint8Array([2]),profile:'local'});
+  kit.default.document = (raw, op) => op === 'runtime_profile' ? 'stripped' :
+    JSON.stringify({scenarios:[{id:'work',name:'Work'},{id:'home',name:'Home'}]});
+  let persisted;
+  kit.saveSelection = async (_,version,index) => { persisted = [version[0],index]; };
+  kit.default.selectScenario = async () => {throw Error('candidate');};
+  const chooseLive = () => live.select({ticket:live.ticket,selection:2}, 1, '', () => true, () => {});
+  await chooseLive();
+  assert.deepEqual(live.view,{selected:1,labels:['Work']});
+  assert.equal(live.version[0],1);
+  assert.equal(persisted,undefined);
+  kit.default.selectScenario = async (_,index,raw) => {assert.equal(index,2);assert.equal(raw,'stripped');};
+  await chooseLive();
+  assert.deepEqual(live.view,{selected:2,labels:['Work','Home']});
+  assert.deepEqual(persisted,[2,2]);
+  live.close();
+  kit.loadSessionProfile = originalLoad;
+  kit.saveSelection = originalSave;
+  kit.default = initialKit;
+  console.log('Harmony connected Wi-Fi revision, rollback and persistence passed');
 
   // Run the extension's actual asynchronous queue. Hold one recovery while
   // the network changes twice and a command for the old epoch arrives.
@@ -673,12 +790,32 @@ async function open() {
   await Promise.all([active, selection]);
   assert.equal(calls, 2);
   assert.equal(commits, before);
+  vpn.bus = {send: (_, data) => reports.push(JSON.parse(data)), close() {}};
+  let finishSwitch;
+  kit.default.selectScenario = () => new Promise(resolve => { finishSwitch = resolve; });
+  const cmd = {generation: 'active', request: 'pick', selection: 2, automatic: true, epoch, ticket: vpn.scenes.ticket};
+  const picking = vpn.answer(JSON.stringify(cmd));
+  await flushAlerts();
+  const pollSwitch = () => vpn.answer(JSON.stringify({generation: 'active', request: 'poll',
+    checkingSwitch: 'pick', ticket: cmd.ticket}));
+  await pollSwitch();
+  assert.equal(reports.at(-1).scenarios.selected, 1);
+  assert.equal(reports.at(-1).receipt.outcome, 'pending');
+  finishSwitch();
+  await picking;
+  await pollSwitch();
+  assert.equal(reports.at(-1).scenarios.selected, 2);
+  assert.deepEqual(reports.at(-1).receipt, {id: 'pick', target: 2, automatic: true, outcome: 'committed'});
+  const staleTicket = vpn.scenes.ticket;
+  await vpn.answer(JSON.stringify({generation: 'active', request: 'poll', checkingSwitch: 'lost', ticket: staleTicket}));
+  assert.equal(reports.at(-1).receipt.outcome, 'cancelled');
+  assert.notEqual(vpn.scenes.ticket, staleTicket);
   const closing = vpn.close();
   assert.deepEqual(order, []);
   release();
   await closing;
   await vpn.reconcile('retry');
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.deepEqual(order, ['destroy']);
   console.log('Harmony extension queue and release passed');
 
@@ -764,6 +901,14 @@ function testSettings() {
     }
     const prefs = loadModule('ConnectionSettings', { fileIo, ...settings });
     assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+    assert.equal(prefs.enabled(dir, prefs.Option.Automatic), true);
+    assert.equal(prefs.enabled(dir, prefs.Option.LocationScenes), false);
+    prefs.setOption(dir, prefs.Option.LocationScenes, true);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.LocationScenes), true);
+    prefs.setOption(dir, prefs.Option.LocationScenes, false);
+    assert.equal(prefs.enabled(dir, prefs.Option.Automatic), true);
+    prefs.setOption(dir, prefs.Option.Automatic, false);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.Automatic), false);
     for (const key of [prefs.Option.NotifyDrop, prefs.Option.NotifyScene]) {
       assert.equal(prefs.enabled(dir, key), false, 'new installations start with alerts off');
       prefs.setOption(dir, key, true);

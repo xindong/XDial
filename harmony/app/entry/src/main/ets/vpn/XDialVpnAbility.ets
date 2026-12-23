@@ -3,7 +3,7 @@ import { rpc } from '@kit.IPCKit';
 import { BIND_ONLY_PARAM } from '../ExtensionBinding';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { ScenarioSession } from './ScenarioSession';
-import { Scenarios, Intent, QUERY, REPLY, Request, Snapshot } from '../Session';
+import { Scenarios, Intent, QUERY, REPLY, Request, Snapshot, SwitchReceipt } from '../Session';
 import { SessionChannel } from '../SessionChannel';
 import { VpnExtensionAbility, vpnExtension, connection } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
@@ -85,6 +85,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
   private bus?: SessionChannel;
   private lease: Lease = { phase: 'connecting', epoch: 0 };
   private network: string = '';
+  private receipt?: SwitchReceipt;
   private scenes: ScenarioSession = new ScenarioSession();
   private connectedAt: number = -1;
   private outages: number = 0;
@@ -140,7 +141,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     if (!this.probing && !this.working) {
       this.probing = true;
       try {
-        egress = await bridge.probeEgress(this.handle);
+        egress = cmd.country ? await bridge.probeCountry(this.handle) : await bridge.probeEgress(this.handle);
       } catch {
         // A retired session or unavailable outbound must never leak a native error.
       } finally {
@@ -149,7 +150,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     }
     if (!current()) return;
     const response: Request = { generation: this.session, request: cmd.request, epoch: cmd.epoch,
-      ticket: cmd.ticket, probe: true, egress: egress };
+      ticket: cmd.ticket, probe: true, country: cmd.country, egress: egress };
     this.bus?.send(REPLY, JSON.stringify(response));
   }
 
@@ -162,14 +163,31 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
         await this.probe(cmd);
         return;
       }
-      if (cmd.selection !== undefined && this.lease.phase === 'connected' && cmd.epoch === this.lease.epoch) {
-        await this.reconcile('selection', cmd);
-        if (this.closed || this.lease.phase !== 'connected' || cmd.epoch !== this.lease.epoch) return;
+      if (cmd.selection !== undefined && this.receipt?.outcome !== 'pending' && cmd.ticket === this.scenes.ticket &&
+        this.lease.phase === 'connected' && cmd.epoch === this.lease.epoch) {
+        // Publish ownership before waiting behind a network recovery. Polls still show the old route.
+        const receipt: SwitchReceipt = { id: cmd.request, target: cmd.selection, automatic: !!cmd.automatic, outcome: 'pending' };
+        this.receipt = receipt;
+        try {
+          await this.reconcile('selection', cmd);
+        } finally {
+          if (receipt.outcome === 'pending') {
+            this.scenes.retireTicket();
+            receipt.outcome = 'cancelled';
+          }
+          if (!this.closed) this.changed();
+        }
+        if (this.closed) return;
+      } else if (cmd.checkingSwitch && cmd.checkingSwitch !== this.receipt?.id && cmd.ticket === this.scenes.ticket &&
+        this.receipt?.outcome !== 'pending') {
+        // The original event was lost or has not arrived. Fence any late delivery before cancelling it.
+        this.scenes.retireTicket();
+        this.receipt = { id: cmd.checkingSwitch, target: 0, automatic: false, outcome: 'cancelled' };
       }
       const traffic: Traffic = this.handle ? JSON.parse(bridge.traffic(this.handle)) as Traffic :
         { upload_bytes: 0, download_bytes: 0 };
       const reply: Snapshot = { generation: this.session, request: cmd.request,
-        scenarios: this.scenes.view, ticket: this.scenes.ticket, reconnect: this.scenes.reconnect, notice: this.scenes.status(),
+        receipt: this.receipt, scenarios: this.scenes.view, ticket: this.scenes.ticket, reconnect: this.scenes.reconnect, notice: this.scenes.status(),
         phase: this.lease.phase, epoch: this.lease.epoch, network: this.network, outages: this.outages,
         sampledAt: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP), connectedAt: this.connectedAt,
         upload: traffic.upload_bytes, download: traffic.download_bytes };
@@ -267,10 +285,9 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
       this.scenes.view = result.scenarios;
       this.network = net.index > 0 ? net.type : '';
       if (cmd && !this.queued && this.lease.phase === 'connected' && cmd.epoch === this.lease.epoch) {
-        await this.scenes.select(cmd, this.handle, this.context.filesDir,
+        const outcome = await this.scenes.select(cmd, this.handle, this.context.filesDir,
           () => !this.closed && this.intent?.current() === this.session, () => this.changed());
-        if (this.closed) return;
-        this.changed();
+        if (this.receipt && this.receipt.id === cmd.request) this.receipt.outcome = outcome;
       }
       if (this.connectedAt < 0 && result.state.phase === 'connected') {
         this.intent?.confirm(this.session);
@@ -303,7 +320,8 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     request.base = this.context.filesDir;
     this.startupStage = 'profile_read';
     const stored = await loadSessionProfile(request.base);
-    request.profile = stored.profile;
+    // The VPN runtime needs routes, not the user's local place coordinates.
+    request.profile = bridge.document(stored.profile, 'runtime_profile', '', 0);
     request.selection = stored.selection;
     this.scenes.version = stored.version;
     if (this.closed || this.intent?.current() !== this.session) throw new Error('session cancelled');

@@ -10,7 +10,11 @@ export interface Request {
   request: string;
   ticket?: string;
   selection?: number;
+  automatic?: boolean;
+  // A status query may overtake the original selection on the event bus.
+  checkingSwitch?: string;
   probe?: boolean;
+  country?: boolean;
   egress?: string;
   epoch?: number;
 }
@@ -20,7 +24,15 @@ export class Scenarios {
   selected: number = 0;
 }
 
+export interface SwitchReceipt {
+  id: string;
+  target: number;
+  automatic: boolean;
+  outcome: string;
+}
+
 export interface Snapshot extends Request {
+  receipt?: SwitchReceipt;
   scenarios: Scenarios;
   notice: string;
   reconnect?: number;

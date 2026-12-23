@@ -7,16 +7,35 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/libbox"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
 )
+
+func TestSwitchFailureBudget(t *testing.T) {
+	for _, err := range []error{syscall.ECONNRESET, errExitNotReady} {
+		if switchFailure(err).Error() != "scenario temporarily unavailable" {
+			t.Fatal(err)
+		}
+	}
+	if switchFailure(errors.New("private account error")).Error() != "scenario switch failed" || switchFailure(errReconnect) != errReconnect || switchFailure(nil) != nil {
+		t.Fatal("unexpected switch classification")
+	}
+	for i, want := range []string{"2000", "5000", "10000", "0", "0"} {
+		got, err := documentAction("", "switch_retry", strconv.Itoa(i), 0)
+		if err != nil || got != want {
+			t.Fatal(i, got, err)
+		}
+	}
+}
 
 func TestSystemDNS(t *testing.T) {
 	got := systemDNS([]string{"*", " 10.0.0.53 ", "", "fe80::1%wlan0", "dns.example", "2001:db8::53"})
@@ -508,7 +527,7 @@ func TestExclusiveScenarioKeepsOldRunUntilConfirmed(t *testing.T) {
 	r := newRun(preparation{Profile: dualProfile, NetID: link.NetID}, session{}, link)
 	for _, reason := range []string{"classify", "exclusive"} {
 		engine := &scenarioEngine{fail: reason}
-		err := r.selectScenario(engine, link, 2)
+		err := r.selectScenario(engine, link, 2, "")
 		if err == nil || errors.Is(err, errReconnect) != (reason == "exclusive") ||
 			!slices.Equal(engine.calls, []string{"classify"}) || r.request.Profile != dualProfile {
 			t.Fatal(reason, engine.calls, err)
@@ -536,10 +555,10 @@ func TestScenarioTransactionAndNetworkRecovery(t *testing.T) {
 			r := newRun(preparation{Profile: dualProfile, NetID: link.NetID}, session{}, link)
 			original := r.protector
 			engine := &scenarioEngine{fail: fail}
-			if r.selectScenario(engine, testLink(2), 2) == nil || r.selectScenario(engine, link, 3) == nil || len(engine.calls) != 0 {
+			if r.selectScenario(engine, testLink(2), 2, "") == nil || r.selectScenario(engine, link, 3, "") == nil || len(engine.calls) != 0 {
 				t.Fatal("invalid command reached engine")
 			}
-			err := r.selectScenario(engine, link, 2)
+			err := r.selectScenario(engine, link, 2, "")
 			committed := fail == "" || fail == "retire"
 			if committed != (err == nil) || slices.Contains(engine.calls, "abort") != (fail == "ready" || fail == "commit") {
 				t.Fatal(engine.calls, err)
@@ -549,7 +568,7 @@ func TestScenarioTransactionAndNetworkRecovery(t *testing.T) {
 				want = 2
 			}
 			before := len(engine.calls)
-			if err = r.selectScenario(engine, link, want); err != nil || len(engine.calls) != before {
+			if err = r.selectScenario(engine, link, want, ""); err != nil || len(engine.calls) != before {
 				t.Fatal("duplicate commit")
 			}
 			var restored int
@@ -832,5 +851,147 @@ func TestPortableProfileRedaction(t *testing.T) {
 	}
 	if !strings.Contains(out, "192.0.2.7") {
 		t.Fatal("missing server address")
+	}
+}
+
+func TestHarmonyAutomaticConditions(t *testing.T) {
+	call := func(raw, op, input string) string {
+		t.Helper()
+		got, err := documentAction(raw, op, input, 0)
+		if err != nil {
+			t.Fatal(op, err)
+		}
+		return got
+	}
+	raw := call(dualProfile, "set_conditions", `{"id":"plain","ssids":"Office","countries":"jp *","place":{"latitude":31.12,"longitude":121.22}}`)
+	raw = call(raw, "set_conditions", `{"id":"split","countries":"CN"}`)
+	for query, want := range map[string]string{
+		`{}`: "needs_country", `{"ssid":"Office","country":"CN"}`: "plain", `{"country":"CN"}`: "split", `{"country":"AU"}`: "plain", `{"country":"?"}`: "{}",
+	} {
+		if got := call(raw, "auto_pick", query); !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+	if got := call(dualProfile, "auto_pick", "{}"); got != "{}" {
+		t.Fatal(got)
+	}
+	if _, err := documentAction(raw, "set_conditions", `{"id":"split","ssids":"Office"}`, 0); err == nil {
+		t.Fatal("stole condition")
+	}
+	if !strings.Contains(call(raw, "places", ""), "31.12") {
+		t.Fatal("missing place")
+	}
+	if strings.Contains(call(raw, "runtime_profile", ""), "31.12") {
+		t.Fatal("runtime received a location")
+	}
+	if strings.Contains(call(raw, "import", ""), "31.12") {
+		t.Fatal("imported a location")
+	}
+	out := call(raw, "export", "")
+	if strings.Contains(out, "31.12") || strings.Contains(out, "Office") {
+		t.Fatal("private conditions exported")
+	}
+}
+
+func TestLiveWifiScenario(t *testing.T) {
+	const base = `{"lines":[{"id":"direct","type":"direct","enabled":true}],"scenarios":[{"id":"office","name":"Office","default_line_id":"direct","match_ssids":["Old"],"harmony_place":{"latitude":10,"longitude":20}}],"region_scenarios":{"CN":"office"},"active_scenario_id":"office"}`
+	linked, err := documentAction(base, "link_wifi", `{"id":"office","ssid":"Work","line":"bogus","name":"hijack"}`, 1)
+	if err != nil || !strings.Contains(linked, `"match_ssids":["Old","Work"]`) || !strings.Contains(linked, "harmony_place") || !strings.Contains(linked, `"CN":"office"`) || strings.Contains(linked, "hijack") {
+		t.Fatal("changed existing scenario", err)
+	}
+	for _, input := range []string{`{"ssid":"Work","name":"Home","line":"direct"}`, `{"ssid":"Home","name":" Office ","line":"direct"}`, `{"ssid":"Home","name":"X","line":"vpn"}`, `{"ssid":"A\nB","id":"office"}`} {
+		if _, err := linkWifi(linked, input); err == nil {
+			t.Fatal("accepted invalid link", input)
+		}
+	}
+	added, err := linkWifi(linked, `{"ssid":"New","name":"Home","line":"direct"}`)
+	if err != nil || scenarioSummary(added).Selected != 1 {
+		t.Fatal("unexpected activation", err)
+	}
+	active, err := documentAction(base, "runtime_profile", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []string{"prepare", "ready", "commit", ""} {
+		link := testLink(1)
+		r := newRun(preparation{Profile: active, NetID: link.NetID}, session{}, link)
+		engine := &scenarioEngine{fail: failure}
+		err = r.selectScenario(engine, link, 2, added)
+		if failure != "" {
+			if err == nil || r.request.Profile != active {
+				t.Fatal("failed candidate changed session", failure)
+			}
+		} else if err != nil || scenarioSummary(r.request.Profile).Selected != 2 || strings.Contains(r.request.Profile, "harmony_place") || strings.Contains(r.request.Profile, "New") {
+			t.Fatal("failed live addition", err)
+		}
+	}
+	for _, bad := range []string{strings.Replace(added, `"id":"office"`, `"id":"moved"`, 1), strings.Replace(added, `"bindings":[]`, `"bindings":[{"line_id":"direct"}]`, 1), strings.Replace(added, `"bindings":[],"default_line_id":"direct"`, `"bindings":[],"default_line_id":"vpn"`, 1)} {
+		if _, err := withWifiScenes(active, bad); err == nil {
+			t.Fatal("unsafe addition")
+		}
+	}
+}
+
+func TestScenarioTemplates(t *testing.T) {
+	raw := strings.Replace(dualProfile, `"lines":[`, `"extra":"preserve","lines":[{"id":"vpn","type":"vpn","enabled":true,"vpn_server":"vpn.example.org","vpn_username":"fixture","vpn_password":"fixture"},`, 1)
+	raw = strings.Replace(raw, `"rule_sets":[`, `"rule_sets":[{"id":"foreign","type":"url","enabled":true,"url":"https://example.org/geolocation-%21cn.srs"},{"id":"cn","type":"url","enabled":true,"url":"https://example.org/geoip-CN.srs?v=1"},`, 1)
+	for _, tc := range []struct{ kind, exit, bindings string }{
+		{"overseas", "direct", "vpn host:vpn ip:vpn"},
+		{"domestic", "vpn", "vpn host:vpn ip:vpn foreign:vpn cn:direct"},
+		{"domesticSS", "ss", "ss host:vpn ip:vpn foreign:ss cn:direct"},
+		{"blank", "direct", ""},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			next, err := documentAction(raw, "scenario_template", `{"kind":"`+tc.kind+`","name":"Test"}`, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := config.ParseProfile([]byte(next))
+			if err != nil || len(p.Scenarios) != 3 || p.ActiveScenarioID != "plain" || !strings.Contains(next, `"extra":"preserve"`) || len(p.RuleSets) != 6 {
+				t.Fatal("lost selection or metadata", err)
+			}
+			s := p.Scenarios[2]
+			var got []string
+			for _, b := range s.Bindings {
+				got = append(got, b.RuleSetID+":"+b.LineID)
+			}
+			want := directTestID + ":direct"
+			if tc.bindings != "" {
+				want += " " + outboundTestID + ":" + tc.bindings
+			}
+			if s.DefaultLineID != tc.exit || strings.Join(got, " ") != want {
+				t.Fatal(s.DefaultLineID, got)
+			}
+			if err := validateDocument(next); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, item := range []string{"geolocation-%21cn.srs", "non-china.txt", "not-cn.srs", "incn.srs", "world.srs?cn"} {
+		if chinaList(config.RuleSet{Type: config.RuleSetTypeURL, URL: "https://cn.example/" + item}) {
+			t.Fatal(item)
+		}
+	}
+	p, err := config.ParseProfile([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.RuleSets[1].Invert = true
+	exit, bindings := availableLines(p).routes("domesticSS", p.RuleSets)
+	if exit != "direct" || len(bindings) != 5 || bindings[4].RuleSetID != "foreign" || bindings[4].LineID != "ss" {
+		t.Fatal("fallback", exit, bindings)
+	}
+	p.FindLine("ss").Enabled = false
+	if options := availableLines(p).options(); options["domesticSS"] || !options["domestic"] {
+		t.Fatal(options)
+	}
+	p.FindLine("vpn").VPNPassword = ""
+	if options := availableLines(p).options(); options["domestic"] || options["overseas"] || !options["blank"] {
+		t.Fatal(options)
+	}
+	for _, kind := range []string{"overseas", "domestic", "domesticSS", "unknown"} {
+		if _, err := scenarioTemplate(dualProfile, `{"kind":"`+kind+`","name":"Test"}`); err == nil {
+			t.Fatal("unavailable template", kind)
+		}
 	}
 }

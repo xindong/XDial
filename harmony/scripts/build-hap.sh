@@ -112,7 +112,7 @@ libs="$tmp/libs/arm64-v8a"
 "$OHOS_SDK/native/llvm/bin/llvm-readelf" -d "$libs/libxdialbridge.so" > "$tmp/deps"
 grep -Fq '[libxdialcore.so]' "$tmp/deps"
 symbols=$("$OHOS_SDK/native/llvm/bin/llvm-nm" -D --defined-only "$libs/libxdialcore.so")
-for api in XDialCreate XDialRelease XDialNetwork XDialValidateProfile XDialDocument XDialPrepare XDialStart XDialTraffic XDialProbeEgress XDialRecover XDialSelectScenario; do
+for api in XDialCreate XDialRelease XDialNetwork XDialValidateProfile XDialDocument XDialPrepare XDialStart XDialTraffic XDialProbeEgress XDialProbeCountry XDialRecover XDialSelectScenario; do
     grep -q " T $api$" <<< "$symbols"
 done
 if [[ "$mode" == device ]]; then

@@ -139,7 +139,7 @@ export class SessionKeepAlive {
 
   private static stopTask(ctx: common.UIAbilityContext, task: backgroundTaskManager.ContinuousTaskNotification): void {
     if (task.continuousTaskId === undefined) return;
-    // Only this task: location scenes may hold their own.
+    // Stop only the task owned by this session.
     try {
       backgroundTaskManager.stopBackgroundRunning(ctx, task.continuousTaskId).catch((): void => {});
     } catch { /* The task may already be gone. */ }

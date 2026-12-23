@@ -1,4 +1,6 @@
-import { takeColdLaunch } from '../ConnectionSettings';
+import { WifiShortcut } from '../AutoScene';
+import { AutomaticRouting } from '../AutomaticRouting';
+import { enabled, Option, setOption, takeColdLaunch } from '../ConnectionSettings';
 import { Intent } from '../Session';
 import { common } from '@kit.AbilityKit';
 import { initializeSeed } from '../Seed';
@@ -19,21 +21,32 @@ import { Settings, Pane, SettingsSheet } from './Settings';
 @Entry
 @Component
 struct Index {
+  @Provide @Watch('locationChanged') locationRevision: number = 0;
+  private surveyDeferred: boolean = false;
   @Provide lang: string = 'zh';
   @State saved: Catalog = new Catalog();
   @State busy: boolean = false;
   @State notice: string = '';
   @State mode: SpeedMode = SpeedMode.Bytes;
-  @State sheetVisible: boolean = false;
+  @State @Watch('sheetChanged') sheetVisible: boolean = false;
   @State sheet: SettingsSheet = SettingsSheet.Resources;
   @State egress: EgressResult = new EgressResult();
   private history: SessionHistory = new SessionHistory();
-  @State editing: boolean = false;
+  @State @Watch('editingChanged') editing: boolean = false;
   @State pane: Pane = Pane.Home;
   @State widthVp: number = 390;
   @State heightVp: number = 800;
   @State account: Account = new Account();
   private autoStart: boolean = false;
+  @State automatic: boolean = false;
+  @State autoHint: string = '';
+  @State wifi: WifiShortcut = new WifiShortcut();
+  @State editingWifi: WifiShortcut = new WifiShortcut();
+  private routing: AutomaticRouting = new AutomaticRouting();
+  @State launchSurvey: boolean = false;
+  private lastSurvey: number = 0;
+  private networkRevision: number = 0;
+
   private accountVersion: Uint8Array = new Uint8Array(0);
   @State net: Network = new Network();
   @State error: string = '';
@@ -44,6 +57,124 @@ struct Index {
   private visible: boolean = false;
   private revision: number = 0;
   private foreground: number = 0;
+
+  private toggleAuto(on: boolean): boolean {
+    if (on === this.automatic) return true;
+    try {
+      setOption(this.dir, Option.Automatic, on);
+    } catch {
+      this.notice = this.lang === 'en' ? 'Could not save preference' : '无法保存自动选择偏好';
+      return false;
+    }
+    this.autoStart = false;
+    this.automatic = on;
+    this.autoHint = '';
+    this.wifi = new WifiShortcut();
+    if (this.host) this.host.automatic = on;
+    if (!on) {
+      ++this.networkRevision;
+      this.host?.clearSuggestion();
+    }
+    if (on) this.scheduleSurvey(0);
+    else this.routing.stop(this.context());
+    return true;
+  }
+
+  private scheduleSurvey(delay: number = 800): void {
+    if (!this.automatic) return;
+    ++this.networkRevision;
+    this.host?.clearSuggestion();
+    if (this.session.autoSuggestion) {
+      this.session.reconnect = 0;
+      this.session.reconnectTicket = '';
+      this.session.autoSuggestion = false;
+    }
+    // The VPN snapshot can disappear before the saved selection is reloaded.
+    // Retire the old reason immediately.
+    this.autoHint = '';
+    this.wifi = new WifiShortcut();
+    this.lastSurvey = 0;
+    this.routing.schedule(() => {
+      if (!this.launchSurvey) this.survey();
+    }, delay);
+  }
+
+  private sheetChanged(): void {
+    if (!this.sheetVisible) this.editingWifi = new WifiShortcut();
+    // A network update while a sheet was open retired the old reason.
+    if (!this.sheetVisible && (this.session.connected || this.pane === Pane.Home)) this.scheduleSurvey(0);
+  }
+
+  private editingChanged(): void {
+    if (!this.editing && this.session.connected && this.sheetVisible && !this.editingWifi.ssid) this.scheduleSurvey(0);
+  }
+
+  private locationChanged(): void {
+    // A pending session check can defer surveys, but never a location opt-out.
+    if (!enabled(this.dir, Option.LocationScenes)) this.routing.stopLocation(this.context());
+    this.scheduleSurvey(0);
+  }
+
+  private context(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private async survey(): Promise<void> {
+    if (!this.automatic || !this.host || this.busy || this.session.reconciling) return;
+    if (!this.saved.scenarios.length) {
+      this.autoHint = '';
+      this.routing.stop(this.context());
+      return;
+    }
+    const connected = this.session.connected;
+    this.surveyDeferred = this.session.switching > 0;
+    const revision = this.networkRevision;
+    const current = (): boolean => this.networkRevision === revision && this.automatic && !this.busy && this.net.index > 0 && !this.error &&
+      !this.session.switching && (!this.session.reconnect || this.session.autoSuggestion) &&
+      (connected ? this.session.connected && !this.editing &&
+        !(this.sheetVisible && (this.editingWifi.ssid !== '' || this.sheet === SettingsSheet.Account)) :
+        this.visible && this.pane === Pane.Home && !this.sheetVisible && this.session.canStart);
+    const hint = (zh: string, en: string): void => {
+      if (current()) this.autoHint = this.lang === 'en' ? en : zh;
+    };
+    this.routing.observe(this.context(), this.saved, connected, this.visible, enabled(this.dir, Option.LocationScenes),
+      () => this.scheduleSurvey(), () => {
+        this.notice = this.lang === 'en' ? 'Location monitoring unavailable' : '地点监测不可用';
+      });
+    if (!current()) {
+      if (this.net.index <= 0) this.autoHint = '';
+      return;
+    }
+    hint('正在判断所在网络…', 'Checking network…');
+    const active = this.session.scenarios.selected || this.saved.scenarios.findIndex(s => s.id === this.saved.selected) + 1;
+    try {
+      await this.routing.evaluate(this.dir, this.saved, active, connected,
+        () => this.host?.probeCountry() ?? Promise.resolve(''), current, hint,
+        async (index: number): Promise<boolean> => {
+          await this.choose(index, true, revision);
+          return connected ? this.session.switching === index || this.session.scenarios.selected === index :
+            this.saved.scenarios[index - 1]?.id === this.saved.selected;
+        }, this.net, wifi => { if (current()) this.wifi = wifi; },
+        id => { if (current()) this.host?.offerSuggestion(id); });
+      if (current()) this.lastSurvey = Date.now();
+    } catch {
+      hint('自动选择失败，保留当前场景', 'Could not select a scenario automatically.');
+    }
+  }
+
+  private openWifi(): void {
+    if (!this.automatic || this.busy || this.sheetVisible || this.session.switching || this.launchSurvey) return;
+    if (this.net.type !== 'wifi' || !this.wifi.current()) {
+      this.scheduleSurvey(0);
+      return;
+    }
+    if (!this.session.canStart && (!this.session.connected || this.session.reconnect)) return;
+    this.autoStart = false;
+    this.notice = '';
+    this.editingWifi = this.wifi;
+    this.sheet = SettingsSheet.Resources;
+    this.sheetVisible = true;
+  }
 
   private openAccount(item: Account): void {
     this.autoStart = false;
@@ -56,11 +187,15 @@ struct Index {
   private back(): void {
     this.notice = '';
     if (this.sheetVisible) {
-      if (this.editing) this.editing = false;
+      if (this.editingWifi.owner) {
+        this.editing = false;
+        this.sheetVisible = false;
+      } else if (this.editing) this.editing = false;
       else this.sheetVisible = false;
       return;
     }
     this.pane = this.pane === Pane.General ? Pane.Home : Pane.General;
+    if (this.pane === Pane.Home) this.scheduleSurvey();
   }
 
   private required(): Account {
@@ -72,6 +207,7 @@ struct Index {
   onPageShow(): void {
     this.visible = true;
     this.host?.show();
+    this.scheduleSurvey();
   }
 
   onPageHide(): void {
@@ -79,6 +215,7 @@ struct Index {
     this.visible = false;
     ++this.foreground;
     this.host?.hide();
+    this.scheduleSurvey(0);
   }
 
   onBackPress(): boolean {
@@ -87,7 +224,7 @@ struct Index {
     return true;
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(resurvey: boolean = true): Promise<void> {
     const revision = ++this.revision;
     this.busy = true;
     try {
@@ -100,9 +237,28 @@ struct Index {
     } finally {
       if (revision === this.revision) {
         this.busy = false;
+        if (resurvey) this.scheduleSurvey();
         this.tryLaunch();
       }
     }
+  }
+
+  private sessionChanged(state: ViewState): void {
+    this.history.observe(state.title, Date.now());
+    const connectedChanged = this.session.connected !== state.connected;
+    const ready = !this.session.canStart && state.canStart;
+    // A late switch reply can follow one or more snapshot-free status updates.
+    const lost = (this.session.connected || this.session.reconciling) && !state.connected && !state.reconciling;
+    if (ready || lost) this.routing.disconnected(this.context());
+    this.session = state;
+    const result = state.completed;
+    if (result && result.automatic) this.routing.confirm(state.scenarios.selected, result.outcome, result.id);
+    if (connectedChanged || ready || result?.outcome === 'reconnect' || (this.surveyDeferred && !state.switching)) {
+      this.surveyDeferred = false;
+      this.scheduleSurvey();
+    }
+    if (ready && !this.busy) this.refresh();
+    this.tryLaunch();
   }
 
   aboutToAppear(): void {
@@ -114,19 +270,15 @@ struct Index {
     } catch {
       this.autoStart = false;
     }
+    this.automatic = enabled(this.dir, Option.Automatic);
     this.lang = readLanguage(this.dir);
     try {
       this.mode = readMode(this.dir);
     } catch {
       this.notice = this.lang === 'en' ? 'Using the default speed unit' : '无法读取偏好，已使用默认速率单位';
     }
-    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => {
-      const stopped = state.canStart && !this.session.canStart;
-      this.history.observe(state.title, Date.now());
-      this.session = state;
-      if (stopped && !this.busy) this.refresh();
-      this.tryLaunch();
-    });
+    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => this.sessionChanged(state));
+    this.host.automatic = this.automatic;
     this.host.onProbe = (result: EgressResult) => { this.egress = result; };
     this.busy = true;
     const revision = ++this.revision;
@@ -137,22 +289,65 @@ struct Index {
     });
     this.host.open();
     this.monitor.start((_event, net) => {
+      if (this.error || net.netId !== this.net.netId || net.type !== this.net.type || net.index !== this.net.index ||
+        net.name !== this.net.name || net.gateways !== this.net.gateways) {
+        this.routing.resetNetwork();
+        this.scheduleSurvey();
+      }
       this.net = net;
       this.error = '';
       this.tryLaunch();
-    }, () => { this.error = '无法读取网络状态'; });
+    }, () => {
+      this.routing.resetNetwork();
+      this.error = '无法读取网络状态';
+      this.scheduleSurvey();
+    });
   }
 
   aboutToDisappear(): void {
     ++this.revision;
     this.autoStart = false;
     this.visible = false;
+    this.routing.stop(this.context());
     this.host?.close();
     this.monitor.stop();
   }
 
   private tryLaunch(): void {
     if (!this.autoStart || !this.visible || !this.session.canStart || this.busy || this.net.index <= 0) return;
+    if (this.launchSurvey) return;
+    if (this.automatic) {
+      this.launchSurvey = true;
+      const revision = this.networkRevision;
+      this.routing.invalidate();
+      this.survey().finally(() => {
+        this.launchSurvey = false;
+        if (revision !== this.networkRevision) {
+          this.tryLaunch();
+          return;
+        }
+        if (this.autoStart && this.visible && this.session.canStart) this.finishLaunch();
+      });
+    } else this.finishLaunch();
+  }
+
+  private manualDial(): void {
+    if (this.launchSurvey) {
+      this.autoStart = false;
+      this.routing.invalidate();
+      this.autoHint = '';
+      return;
+    }
+    if (this.session.canStart && this.automatic && Date.now() - this.lastSurvey > 20000) {
+      this.notice = '';
+      this.autoStart = true;
+      this.tryLaunch();
+      return;
+    }
+    this.dial();
+  }
+
+  private finishLaunch(): void {
     this.autoStart = false;
     if (this.pane === Pane.Home && !this.notice && this.canDial()) this.dial();
   }
@@ -166,6 +361,8 @@ struct Index {
   private dial(redialTarget: number = 0): void {
     this.autoStart = false;
     if (!this.canDial()) return;
+    if (this.session.canStop) this.routing.disconnected(this.context());
+    this.routing.invalidate();
     this.notice = '';
     if (this.session.canStop) this.host?.stop();
     else this.host?.start(false, redialTarget);
@@ -199,8 +396,11 @@ struct Index {
     }
   }
 
-  private async choose(index: number): Promise<void> {
-    this.autoStart = false;
+  private async choose(index: number, automatic: boolean = false, survey: number = 0): Promise<void> {
+    if (!automatic) {
+      this.autoStart = false;
+      if (!this.toggleAuto(false)) return;
+    }
     if (this.busy || this.session.switching || index < 1 || index > this.saved.scenarios.length) return;
     this.notice = '';
     if (this.session.connected) {
@@ -209,15 +409,17 @@ struct Index {
         this.notice = this.lang === 'en' ? 'Disconnect and set up the VPN account first.' : '请先断开连接并设置该场景的 VPN 账号';
         return;
       }
-      this.host?.select(index);
+      this.host?.select(index, automatic, this.saved.scenarios.length);
       return;
     }
     if (!this.session.canStart || this.saved.scenarios[index - 1].id === this.saved.selected) return;
     this.busy = true;
     try {
       const revision = this.revision;
-      await saveSelection(this.dir, this.saved.version, index, () => this.session.canStart && revision === this.revision);
-      await this.refresh();
+      await saveSelection(this.dir, this.saved.version, index, () =>
+        this.session.canStart && revision === this.revision && (!automatic ||
+          (this.automatic && this.visible && survey === this.networkRevision)));
+      await this.refresh(!automatic);
     } catch {
       this.notice = '场景保存失败，请重试';
     } finally {
@@ -226,6 +428,7 @@ struct Index {
   }
 
   private hint(): string {
+    if (this.launchSurvey) return this.lang === 'en' ? 'Checking network… Tap to cancel' : '正在判断网络，轻点取消';
     if (this.error) return this.error;
     if (this.net.index <= 0) return '暂无默认网络';
     if (this.session.canStart && !this.saved.scenarios.length && !this.busy) return this.lang === 'en' ? 'Import a configuration first' : '请先导入配置';
@@ -246,16 +449,21 @@ struct Index {
       DiagnosticSheet({ session: this.session, saved: this.saved, history: this.history,
         egress: this.egress, probe: () => this.host?.probeEgress(), back: () => this.back() })
     } else if (this.sheet === SettingsSheet.Resources) {
-      Scenes({ editing: $editing, back: () => this.back(), choose: (index: number) => this.choose(index),
+      Scenes({ wifi: this.editingWifi, connected: this.session.connected && !this.session.switching && !this.session.reconnect,
+        wifiCurrent: () => this.visible && this.automatic && this.sheetVisible && this.net.type === 'wifi' &&
+        !this.error && this.editingWifi.current(), editing: $editing, back: () => this.back(), choose: (index: number) => this.choose(index),
         idle: this.session.canStart, selected: this.session.scenarios.selected, saved: this.saved,
-        busy: $busy, notice: $notice, reload: () => this.refresh() })
+        busy: $busy, notice: $notice, reload: async () => {
+          await this.refresh();
+          if (this.editingWifi.ssid) this.sheetVisible = false;
+        } })
     }
   }
 
   private dismissSheet(action: DismissSheetAction): void {
     if (this.busy) return;
     this.notice = '';
-    if (action.reason === DismissReason.PRESS_BACK && this.editing) {
+    if (action.reason === DismissReason.PRESS_BACK && this.editing && !this.editingWifi.owner) {
       this.editing = false;
       return;
     }
@@ -267,10 +475,11 @@ struct Index {
   build() {
     Column() {
       if (this.pane === Pane.Home) {
-        Home({ session: this.session, saved: this.saved, wide: splitHome(this.widthVp, this.heightVp),
+        Home({ wifi: this.wifi, openWifi: () => this.openWifi(), automatic: this.automatic, autoHint: this.autoHint, toggleAuto: (on: boolean) => { this.toggleAuto(on); },
+          session: this.session, saved: this.saved, wide: splitHome(this.widthVp, this.heightVp),
           widthVp: this.widthVp, heightVp: this.heightVp,
           account: (item: Account) => this.openAccount(item), required: this.required(), mode: this.mode, hint: this.hint(),
-          enabledDial: this.canDial(), busy: this.busy, message: this.notice, dial: () => this.dial(),
+          enabledDial: this.canDial(), busy: this.busy, message: this.notice, dial: () => this.manualDial(),
           reconnect: (index: number, ticket: string) => this.reconnect(index, ticket),
           select: (index: number) => this.choose(index), settings: () => {
             this.autoStart = false;

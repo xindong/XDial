@@ -10,6 +10,7 @@ import (
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/libbox"
+	"github.com/kafeifei/xdial/core/recovery"
 )
 
 // The controller creates an immutable proposal. Only vpnRun owns the committed
@@ -49,11 +50,18 @@ type switchEngine interface {
 	RetireCommittedSwitch() error
 }
 
-func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int) error {
+func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int, saved string) error {
 	if r.identity == "" || link.identity() != r.identity {
 		return errors.New("network changed")
 	}
 	p := r.request
+	if saved != "" {
+		updated, err := withWifiScenes(p.Profile, saved)
+		if err != nil {
+			return err
+		}
+		p.Profile = updated
+	}
 	target, err := scenarioProfile(p.Profile, selection)
 	if err != nil || target == p.Profile {
 		return err
@@ -76,7 +84,7 @@ func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int)
 	}
 	ready, err := core.AndroidPreparedSwitchReady(target, 10000)
 	if err == nil && !ready {
-		err = errors.New("candidate unavailable")
+		err = errExitNotReady
 	}
 	if err == nil {
 		err = core.CommitPreparedSwitch()
@@ -92,17 +100,25 @@ func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int)
 }
 
 //export XDialSelectScenario
-func XDialSelectScenario(handle C.uint, selection C.int) *C.char {
+func XDialSelectScenario(handle C.uint, selection C.int, saved *C.char) *C.char {
 	err := activeCall(uint32(handle), func(r *vpnRun, core *libbox.Libbox, link snapshot, _ func() bool) error {
-		return r.selectScenario(core, link, int(selection))
+		return r.selectScenario(core, link, int(selection), C.GoString(saved))
 	})
-	if errors.Is(err, errReconnect) {
-		return result(errReconnect)
+	return result(switchFailure(err))
+}
+
+// Only a bounded classification crosses the bridge, never a server or account error.
+func switchFailure(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errReconnect):
+		return errReconnect
+	case errors.Is(err, errExitNotReady) || recovery.IsTransient(err):
+		return errors.New("scenario temporarily unavailable")
+	default:
+		return errors.New("scenario switch failed")
 	}
-	if err != nil {
-		return result(errors.New("scenario switch failed"))
-	}
-	return nil
 }
 
 type scenarioView struct {

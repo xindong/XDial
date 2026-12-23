@@ -1,3 +1,4 @@
+import { ScenePlace } from './LocationScenes';
 import bridge from 'libxdialbridge.so';
 import { loadSessionProfile, storeProfile } from './Profile';
 
@@ -21,6 +22,7 @@ export class Account {
 }
 
 export class Catalog {
+  places: ScenePlace[] = [];
   lineCount: number = 0;
   ruleCount: number = 0;
   cards: Card[] = [];
@@ -33,6 +35,15 @@ export class Catalog {
 export async function catalog(dir: string): Promise<Catalog> {
   const stored = await loadSessionProfile(dir);
   const result = JSON.parse(bridge.document(stored.profile, 'view', '', stored.selection)) as Catalog;
+  const local = JSON.parse(bridge.document(stored.profile, 'places', '', 0)) as Record<string, ScenePlace>;
+  result.places = [];
+  for (const scene of result.scenarios) {
+    const place = local[scene.id];
+    if (place && Number.isFinite(place.latitude) && Number.isFinite(place.longitude)) {
+      place.scenarioID = scene.id;
+      result.places.push(place);
+    }
+  }
   result.version = stored.version;
   return result;
 }

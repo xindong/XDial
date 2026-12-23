@@ -1,3 +1,6 @@
+import { common } from '@kit.AbilityKit';
+import { appendSsid, readSsid, suggestedName, WifiShortcut } from '../AutoScene';
+import { ScenePlace, locate, requestLocation } from '../LocationScenes';
 import { url, util } from '@kit.ArkTS';
 import { ResourceEditor } from './ResourceEditor';
 import { ResourceDraft, StoredProfile } from './ResourceDraft';
@@ -19,13 +22,21 @@ interface Line extends Choice { enabled: boolean; type?: string }
 interface Binding { rule_id: string; line_id: string; partial: number }
 interface Scene extends Choice { line_id: string; bindings: Binding[]; source_order: boolean }
 interface Editor { lines: Line[]; rules: Line[]; scenario?: Scene }
+interface Conditions { ssids: string[]; countries: string[] }
+interface Templates { overseas: boolean; domestic: boolean; domesticSS: boolean; blank: boolean }
+interface TemplateRequest { kind: string; name: string }
+interface WifiLink { id: string; name: string; ssid: string; line: string }
+interface ConditionUpdate { id: string; ssids: string; countries: string; place?: ScenePlace }
 interface Command { action: string; id: string; name?: string; line_id?: string; rule_id?: string }
 
 @Component
 export struct Scenes {
   @Consume lang: string;
   @Prop saved: Catalog;
+  @Prop wifi: WifiShortcut = new WifiShortcut();
+  wifiCurrent: () => boolean = () => false;
   @Prop idle: boolean;
+  @Prop connected: boolean = false;
   @Link busy: boolean;
   @Link notice: string;
   reload: () => Promise<void> = async () => {};
@@ -37,12 +48,16 @@ export struct Scenes {
   private scroller: Scroller = new Scroller();
   back: () => void = () => {};
   choose: (index: number) => Promise<void> = async () => {};
+  @State templates: Templates = { overseas: false, domestic: false, domesticSS: false, blank: false };
   @State name: string = '';
   @State line: string = '';
   @State lines: Line[] = [];
   @State rules: Line[] = [];
   @State bindings: Binding[] = [];
   @State sceneID: string = '';
+  @State ssids: string = '';
+  @State countries: string = '';
+  @State place: ScenePlace | undefined = undefined;
   private original?: Scene;
   private dir: string = '';
 
@@ -50,7 +65,8 @@ export struct Scenes {
 
   aboutToAppear(): void {
     this.dir = this.getUIContext().getHostContext()!.filesDir;
-    this.open('', true);
+    if (this.wifi.ssid) this.tab = 'scenarios';
+    this.open(this.wifi.owner, !this.wifi.owner);
   }
 
   private resetScroll(): void {
@@ -66,23 +82,39 @@ export struct Scenes {
     return id === 'xdial-connectivity-direct' || id === 'xdial-connectivity-anyconnect';
   }
 
+  private linking(): boolean {
+    return !!this.wifi.ssid && !this.wifi.owner;
+  }
+
+  private canLink(): boolean {
+    return this.linking() && (this.idle || (this.connected && this.selected > 0));
+  }
+
+  private readEditor(raw: string, id: string, selection: number): Editor {
+    const view = JSON.parse(bridge.document(raw, 'editor', id, selection)) as Editor;
+    const profile = JSON.parse(raw) as StoredProfile;
+    for (const line of view.lines) line.type = profile.lines.find(item => item.id === line.id)?.type ?? 'direct';
+    this.lines = view.lines;
+    this.resources = view.rules.map((rule: Line): RuleSummary => {
+      const source = profile.rule_sets?.find(item => item.id === rule.id);
+      return { id: rule.id, name: rule.name || rule.id, enabled: rule.enabled, type: source?.type,
+        domains: source?.domains?.length ?? 0, cidrs: source?.cidrs?.length ?? 0, host: this.resourceHost(source?.url) };
+    });
+    return view;
+  }
+
   private async open(id: string, list: boolean = false): Promise<void> {
-    if (this.busy || (!list && !id && !this.idle)) return;
+    if (this.busy || (!list && !id && !this.idle && !this.canLink())) return;
     this.busy = true;
     this.notice = '';
     try {
       const stored = await loadSessionProfile(this.dir);
       if (!stored.version.every((v, i) => v === this.saved.version[i])) throw new Error('Stale');
-      const view = JSON.parse(bridge.document(stored.profile, 'editor', id, stored.selection)) as Editor;
-      const profile = JSON.parse(stored.profile) as StoredProfile;
-      for (const line of view.lines) line.type = profile.lines.find(item => item.id === line.id)?.type ?? 'direct';
-      this.lines = view.lines;
-      this.resources = view.rules.map((rule: Line): RuleSummary => {
-        const source = profile.rule_sets?.find(item => item.id === rule.id);
-        return { id: rule.id, name: rule.name || rule.id, enabled: rule.enabled, type: source?.type,
-          domains: source?.domains?.length ?? 0, cidrs: source?.cidrs?.length ?? 0, host: this.resourceHost(source?.url) };
-      });
-      if (list) return;
+      const view = this.readEditor(stored.profile, id, stored.selection);
+      if (list) {
+        if (!this.wifi.ssid) this.loadTemplates(stored.profile);
+        return;
+      }
       const bound = view.scenario?.bindings ?? [];
       const rows: Line[] = [];
       for (const binding of bound) {
@@ -95,11 +127,35 @@ export struct Scenes {
         }
       }
       this.rules = rows;
+      this.ssids = '';
+      this.countries = '';
+      this.place = undefined;
+      if (id) {
+        const cond = JSON.parse(bridge.document(stored.profile, 'conditions', id, 0)) as Conditions;
+        this.ssids = cond.ssids.join('\n');
+        this.countries = cond.countries.join(', ');
+        this.place = this.saved.places.find(p => p.scenarioID === id);
+      }
       this.original = view.scenario;
       this.sceneID = id;
       this.name = view.scenario?.name ?? '';
       this.line = view.scenario?.line_id ?? this.lines.find(l => l.enabled && l.id === 'direct')?.id ??
         this.lines.find(l => l.enabled)?.id ?? '';
+      if (this.linking()) {
+        if (!this.wifiCurrent()) {
+          this.notice = this.wifiChanged();
+          return;
+        }
+        if (!id) {
+          const direct = this.lines.find(line => line.enabled && line.type === 'direct');
+          if (!direct) {
+            this.notice = this.tr('请先添加可用的直连线路。', 'Add a usable Direct line first.');
+            return;
+          }
+          this.line = direct.id;
+          this.name = suggestedName(this.tr('在家', 'At Home'), this.saved.scenarios.map(scene => scene.name));
+        }
+      }
       this.bindings = view.scenario?.bindings.slice() ?? [];
       this.editing = true;
     } catch {
@@ -109,8 +165,45 @@ export struct Scenes {
     }
   }
 
+  private loadTemplates(profile: string): void {
+    this.templates = JSON.parse(bridge.document(profile, 'scenario_template', '', 0)) as Templates;
+  }
+
+  private templateItem(kind: string, label: string, enabled: boolean): MenuElement {
+    return { value: label, enabled: enabled, action: () => this.createTemplate(kind, label) };
+  }
+
+  private templateMenu(): MenuElement[] {
+    return [
+      this.templateItem('overseas', this.tr('海外', 'Overseas'), this.templates.overseas),
+      this.templateItem('domestic', this.tr('国内', 'Domestic'), this.templates.domestic),
+      this.templateItem('domesticSS', this.tr('国内 + SS', 'Domestic + SS'), this.templates.domesticSS),
+      this.templateItem('blank', this.tr('空白场景', 'Blank Scenario'), this.templates.blank)
+    ];
+  }
+
+  private async createTemplate(kind: string, label: string): Promise<void> {
+    if (!this.idle || this.busy || this.editing || this.wifi.ssid || this.tab !== 'scenarios') return;
+    this.busy = true;
+    this.notice = '';
+    try {
+      const stored = await loadSessionProfile(this.dir);
+      const current = (): boolean => this.idle && stored.version.every((v, i) => v === this.saved.version[i]);
+      if (!current()) throw new Error('Stale');
+      const request: TemplateRequest = { kind: kind, name: suggestedName(label, this.saved.scenarios.map(scene => scene.name)) };
+      const next = bridge.document(stored.profile, 'scenario_template', JSON.stringify(request), stored.selection);
+      await storeProfile(this.dir, next, current);
+      await this.reload();
+      this.readEditor(next, '', 0);
+      if (!this.notice) this.notice = this.tr('已创建', 'Created') + ' · ' + request.name;
+    } catch {
+      this.notice = this.tr('无法创建场景，请检查线路和规则。', 'Could not create the scenario. Check lines and rules.');
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private async editResource(id: string): Promise<void> {
-    if (this.tab === 'scenarios') { await this.open(id); return; }
     if (!this.idle || this.busy || (this.tab === 'rules' && this.protectedRule(id))) return;
     const lines = this.tab === 'lines';
     const draft = new ResourceDraft();
@@ -152,7 +245,8 @@ export struct Scenes {
       await storeProfile(this.dir, next, current);
       this.editing = false;
       await this.reload();
-      await this.open('', true);
+      this.readEditor(next, '', 0);
+      this.loadTemplates(next);
       if (!this.notice) this.notice = remove ? this.tr('已删除', 'Deleted') : this.tr('已保存', 'Saved');
     } catch {
       this.notice = remove ? this.tr('无法删除，请先解除引用。', 'Remove references before deleting.') :
@@ -174,12 +268,8 @@ export struct Scenes {
   private commands(remove: boolean): Command[] {
     if (remove) return [{ action: 'delete', id: this.sceneID }];
     const edits: Command[] = [];
-    if (!this.sceneID) {
-      edits.push({ action: 'create', id: '', name: this.name.trim(), line_id: this.line });
-    } else {
-      if (this.name.trim() !== this.original?.name) edits.push({ action: 'rename', id: this.sceneID, name: this.name.trim() });
-      if (this.line !== this.original?.line_id) edits.push({ action: 'default', id: this.sceneID, line_id: this.line });
-    }
+    if (this.name.trim() !== this.original?.name) edits.push({ action: 'rename', id: this.sceneID, name: this.name.trim() });
+    if (this.line !== this.original?.line_id) edits.push({ action: 'default', id: this.sceneID, line_id: this.line });
     for (const row of this.bindings) {
       const old = this.original?.bindings.find(item => item.rule_id === row.rule_id);
       if (row.line_id !== (old?.line_id ?? '')) {
@@ -189,10 +279,44 @@ export struct Scenes {
     return edits;
   }
 
+  private wifiChanged(): string {
+    return this.tr('当前 Wi-Fi 已变化或不可读，请返回首页重试。', 'Wi-Fi changed or is unavailable. Return home and try again.');
+  }
+
+  // This is the only edit available during a live session. No mutable route,
+  // account, place or rule fields are read from the general editor.
+  private async saveWifi(): Promise<void> {
+    if (this.busy || !this.editing || !this.canLink()) return;
+    const name = this.name.trim();
+    if (!this.sceneID && (!name || this.saved.scenarios.some(scene => scene.name.trim() === name))) {
+      this.notice = this.tr('请输入未使用的场景名称。', 'Enter an unused scenario name.');
+      return;
+    }
+    const connected = this.connected;
+    const selected = this.selected;
+    this.busy = true;
+    this.notice = '';
+    try {
+      const stored = await loadSessionProfile(this.dir);
+      const current = (): boolean => this.canLink() && this.connected === connected && this.selected === selected &&
+        this.wifiCurrent() && stored.version.every((v, i) => v === this.saved.version[i]);
+      if (!current()) throw new Error('Stale');
+      const link: WifiLink = { id: this.sceneID, name: name, ssid: this.wifi.ssid, line: this.line };
+      const raw = bridge.document(stored.profile, 'link_wifi', JSON.stringify(link), connected ? selected : stored.selection);
+      await storeProfile(this.dir, raw, current);
+      this.editing = false;
+      await this.reload();
+    } catch {
+      this.notice = !this.wifiCurrent() ? this.wifiChanged() :
+        this.tr('未能关联，请检查连接状态和场景配置后重试。', 'Could not link this Wi-Fi. Check the connection and scenario.');
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private async commit(remove: boolean): Promise<void> {
-    if (this.busy || !this.idle || !this.editing || (remove && this.sceneID === this.current())) return;
+    if (this.busy || !this.idle || !this.editing || !this.sceneID || this.linking() || (remove && this.sceneID === this.current())) return;
     const commands = this.commands(remove);
-    if (!commands.length) { this.editing = false; return; }
     this.busy = true;
     this.notice = '';
     try {
@@ -202,23 +326,21 @@ export struct Scenes {
       let raw = stored.profile;
       // Apply the saved index exactly once. Deleting an earlier row shifts the indices.
       let selected = stored.selection;
-      let target = this.sceneID;
       for (const cmd of commands) {
-        cmd.id = target;
         raw = bridge.document(raw, 'edit', JSON.stringify(cmd), selected);
         selected = 0;
-        if (cmd.action === 'create') {
-          const choices = (JSON.parse(bridge.document(raw, 'editor', '', 0)) as Catalog).scenarios;
-          target = choices[choices.length - 1].id;
-        }
+      }
+      if (!remove) {
+        const update: ConditionUpdate = { id: this.sceneID, ssids: this.ssids, countries: this.countries, place: this.place };
+        raw = bridge.document(raw, 'set_conditions', JSON.stringify(update), selected);
       }
       await storeProfile(this.dir, raw, current);
       this.editing = false;
       await this.reload();
-      if (!this.notice) this.notice = remove ? this.tr('已删除', 'Deleted') : this.tr('已保存', 'Saved');
+      if (!this.wifi.ssid && !this.notice) this.notice = remove ? this.tr('已删除', 'Deleted') : this.tr('已保存', 'Saved');
     } catch {
       this.notice = remove ? this.tr('无法删除，请检查自动选择条件。', 'Check automatic conditions before deleting.') :
-        this.tr('保存失败，请检查名称和出口。', 'Could not save. Check the name and routes.');
+        this.tr('请检查名称、出口及自动条件是否有效或重复。', 'Check the name, routes and conflicting automatic conditions.');
     } finally {
       this.busy = false;
     }
@@ -301,23 +423,38 @@ export struct Scenes {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(16).fontColor([$r('app.color.accent')])
-          Text(this.editing ? this.tabTitle() : this.tr('设置', 'Settings')).fontSize(15).fontColor($r('app.color.accent'))
+          Text(this.wifi.ssid ? (this.editing && !this.wifi.owner ? this.tr('返回', 'Back') : this.tr('取消', 'Cancel')) :
+            this.editing ? this.tabTitle() : this.tr('设置', 'Settings')).fontSize(15).fontColor($r('app.color.accent'))
         }
       }.width(84).height(44).padding(0).backgroundColor(Color.Transparent).enabled(!this.busy).onClick(this.back)
-      Text(this.editing ? this.editorTitle(this.tab === 'scenarios' ? !this.sceneID : this.draft.creating) :
-        this.tr('线路与规则', 'Lines & Rules')).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Text(this.editing ? (this.linking() && this.sceneID ? this.tr('关联已有场景', 'Link existing scenario') :
+        this.editorTitle(this.tab === 'scenarios' ? !this.sceneID : this.draft.creating)) :
+        this.wifi.ssid ? this.tr('选择场景', 'Choose Scenario') : this.tr('线路与规则', 'Lines & Rules')).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         .textAlign(TextAlign.Center).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row() {
         if (this.editing) {
-          Button(this.tr('保存', 'Save')).type(ButtonType.Capsule).height(36)
+          Button(this.linking() ? (this.sceneID ? this.tr('关联', 'Link') : this.tr('创建', 'Create')) :
+            this.tr('保存', 'Save')).type(ButtonType.Capsule).height(36)
             .backgroundColor($r('app.color.surface')).fontColor($r('app.color.accent'))
-            .enabled(this.idle && !this.busy && (this.tab === 'scenarios' ? !!this.name.trim() && !!this.line : !!this.draft.name.trim()))
-            .onClick(() => { if (this.tab === 'scenarios') this.commit(false); else this.saveResource(false); })
-        } else {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.accent')]).accessibilityLevel('no')
-          }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(this.editorTitle(true))
-            .enabled(this.idle && !this.busy).onClick(() => this.editResource(''))
+            .enabled(!this.busy && (this.linking() ? this.canLink() && (!!this.sceneID || !!this.name.trim()) :
+              this.idle && (this.tab === 'scenarios' ? !!this.name.trim() && !!this.line : !!this.draft.name.trim())))
+            .onClick(() => {
+              if (this.linking()) this.saveWifi();
+              else if (this.tab === 'scenarios') this.commit(false);
+              else this.saveResource(false);
+            })
+        } else if (!this.wifi.ssid) {
+          if (this.tab === 'scenarios') {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.accent')]).accessibilityLevel('no')
+            }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(this.editorTitle(true))
+              .enabled(this.idle && !this.busy).bindMenu(this.templateMenu(), { placement: Placement.BottomRight })
+          } else {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.accent')]).accessibilityLevel('no')
+            }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(this.editorTitle(true))
+              .enabled(this.idle && !this.busy).onClick(() => this.editResource(''))
+          }
         }
       }.width(84).justifyContent(FlexAlign.End)
     }.width('100%')
@@ -370,6 +507,58 @@ export struct Scenes {
       .onClick(() => { if (destructive) this.remove(); else this.useScene(); })
   }
 
+  private addWifi(): void {
+    const ssid = readSsid().ssid;
+    if (!ssid || /[\r\n]/.test(ssid)) {
+      this.notice = this.tr('无法读取当前 Wi-Fi，请手动填写', 'Enter your Wi-Fi name manually.');
+      return;
+    }
+    this.notice = '';
+    this.ssids = appendSsid(this.ssids, ssid);
+  }
+
+  private async savePlace(): Promise<void> {
+    if (this.busy || !this.idle) return;
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.busy = true;
+    const scene = this.sceneID;
+    this.notice = '';
+    try {
+      if (!await requestLocation(ctx)) throw new Error('Permission');
+      this.notice = this.tr('正在获取当前位置…', 'Getting current location…');
+      const fix = await locate();
+      if (!this.idle || !this.editing || scene !== this.sceneID) return;
+      const place = new ScenePlace();
+      place.latitude = fix.latitude;
+      place.longitude = fix.longitude;
+      this.place = place;
+      this.notice = '';
+    } catch {
+      this.notice = this.tr('请检查定位权限和系统定位服务', 'Check location permissions and Location Services.');
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  @Builder
+  automaticFields() {
+    this.heading(this.tr('自动选择条件', 'Automatic selection'))
+    Column({ space: 10 }) {
+      TextArea({ text: this.ssids, placeholder: this.tr('Wi-Fi 名称，每行一个', 'Wi-Fi names, one per line') })
+        .fontColor($r('app.color.ink')).backgroundColor($r('app.color.canvas')).onChange(v => this.ssids = v)
+      Button(this.tr('加入当前 Wi-Fi', 'Add Current Wi-Fi')).type(ButtonType.Normal)
+        .backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).height(44).onClick(() => this.addWifi())
+      TextInput({ text: this.countries, placeholder: this.tr('地区代码，如 CN, JP, *', 'Regions, e.g. CN, JP, *') })
+        .fontColor($r('app.color.ink')).backgroundColor($r('app.color.canvas')).onChange(v => this.countries = v)
+      Text(this.tr('连接后如已开启地点场景，优先匹配附近地点（约 300 米），再依次匹配 Wi-Fi、出口地区和其他已知地区（*）。无匹配时沿用当前场景。',
+        'When connected, enabled places within 300 m take priority, followed by Wi-Fi, exit region and other known regions (*). No match keeps the current scenario.'))
+        .width('100%').fontSize(13).fontColor($r('app.color.ink_secondary'))
+      Button(this.place ? this.tr('移除地点', 'Remove Place') : this.tr('使用当前位置', 'Use Current Location'))
+        .backgroundColor(Color.Transparent).fontColor(this.place ? $r('app.color.danger') : $r('app.color.accent'))
+        .height(44).onClick(() => { if (this.place) this.place = undefined; else this.savePlace(); })
+    }.width('100%').padding(16).backgroundColor($r('app.color.surface')).borderRadius(22).enabled(this.idle && !this.busy)
+  }
+
   @Builder
   editor() {
     this.heading(this.tr('基本信息', 'Basics'))
@@ -384,6 +573,7 @@ export struct Scenes {
       Divider().margin({ left: 16, right: 16 })
       this.outlet(this.tr('默认出口', 'Default Exit'), '', true)
     }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(22)
+    this.automaticFields()
     this.heading(this.tr('分流绑定', 'Rule Bindings'))
     Column() {
       if (!this.rules.length) {
@@ -398,7 +588,7 @@ export struct Scenes {
     if (this.original?.source_order) { this.heading(this.tr('匹配顺序沿用导入配置', 'Match order follows the imported configuration')) }
     if (!this.idle) {
       this.heading(this.tr('断开连接后才能修改场景。', 'Disconnect to edit this scenario.'))
-    } else if (this.sceneID) {
+    } else if (this.sceneID && !this.wifi.ssid) {
       this.action(false)
       this.action(true)
     }
@@ -527,10 +717,63 @@ export struct Scenes {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  @Builder
+  wifiField(label: string, value: string) {
+    Row({ space: 12 }) {
+      Text(label).fontSize(16).fontColor($r('app.color.ink'))
+      Text(value).layoutWeight(1).textAlign(TextAlign.End).fontSize(16).fontColor($r('app.color.ink_secondary'))
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+  }
+
+  @Builder
+  wifiConfirmation() {
+    Column() {
+      if (this.sceneID) {
+        this.wifiField(this.tr('场景', 'Scenario'), this.name || this.sceneID)
+      } else {
+        Row({ space: 12 }) {
+          Text(this.tr('场景名称', 'Scenario name')).fontSize(16).fontColor($r('app.color.ink'))
+          TextInput({ text: this.name }).layoutWeight(1).height(48).fontSize(16).textAlign(TextAlign.End)
+            .padding(0).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
+            .accessibilityText(this.tr('场景名称', 'Scenario name')).onChange(value => { this.name = value; })
+        }.width('100%').padding({ left: 16, right: 16 })
+      }
+      Divider().margin({ left: 16, right: 16 })
+      this.wifiField(this.tr('当前 Wi-Fi', 'Current Wi-Fi'), this.wifi.ssid)
+      Divider().margin({ left: 16, right: 16 })
+      this.wifiField(this.tr('上网方式', 'Routing'), this.sceneID ?
+        this.summary(this.saved.scenarios.findIndex(scene => scene.id === this.sceneID)) :
+        this.tr('全部直连', 'All traffic direct'))
+    }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(22).enabled(!this.busy)
+    this.heading(this.sceneID ? this.tr('只添加当前 Wi-Fi，保留场景原有的条件和线路。', 'Only this Wi-Fi is added. Other conditions and routes stay unchanged.') :
+      this.tr('新场景的流量全部直连，不会自动关闭 VPN。', 'All traffic in this scenario goes directly. The VPN stays on if connected.'))
+    this.heading(this.tr('保存后会重新自动选择场景。其他地方的同名 Wi-Fi 也会匹配。', 'Auto will reevaluate after saving. Networks with the same name also match elsewhere.'))
+  }
+
+  @Builder
+  wifiChoices() {
+    this.heading(this.tr('当前 Wi-Fi', 'Current Wi-Fi'))
+    Row({ space: 10 }) {
+      SymbolGlyph($r('sys.symbol.wifi')).fontSize(18).fontColor([$r('app.color.accent')])
+      Text(this.wifi.ssid).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+    }.width('100%').padding(16).backgroundColor($r('app.color.surface')).borderRadius(22)
+    if (this.saved.scenarios.length) {
+      this.heading(this.tr('关联已有场景', 'Link an existing scenario'))
+      this.list()
+    }
+    Button({ type: ButtonType.Normal }) {
+      this.resourceRow({ title: this.tr('新建场景', 'New Scenario'),
+        subtitle: this.tr('自动填入当前 Wi-Fi，全部流量直连', 'Use this Wi-Fi and route all traffic directly.'),
+        icon: $r('sys.symbol.plus'), tint: $r('app.color.accent'), enabled: this.canLink(), disclosure: true })
+    }.width('100%').padding(0).backgroundColor($r('app.color.surface')).borderRadius(22)
+      .enabled(this.canLink() && !this.busy).onClick(() => this.open(''))
+    this.heading(this.tr('保存后，其他地方的同名 Wi-Fi 也会匹配。', 'Networks with this name will also match elsewhere.'))
+  }
+
   build() {
     Column({ space: 8 }) {
       this.header()
-      if (!this.editing) {
+      if (!this.editing && !this.wifi.ssid) {
         Row({ space: 3 }) {
           this.resourceTab('lines', this.tr('线路', 'Lines'))
           this.resourceTab('rules', this.tr('规则', 'Rules'))
@@ -543,8 +786,14 @@ export struct Scenes {
           if (this.editing && this.tab !== 'scenarios') {
             ResourceEditor({ resourceGroup: this.tab, resourceDraft: $draft, idle: this.idle, busy: this.busy,
               remove: () => this.confirmDeleteResource() })
+          } else if (this.editing && this.linking()) {
+            this.wifiConfirmation()
           } else if (this.editing) {
             this.editor()
+          } else if (this.linking()) {
+            this.wifiChoices()
+          } else if (this.wifi.owner) {
+            if (this.busy) { LoadingProgress().width(24).height(24) }
           } else if (this.tab === 'scenarios') {
             if (this.saved.scenarios.length) {
               this.list()

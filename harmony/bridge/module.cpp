@@ -87,7 +87,7 @@ napi_value Traffic(napi_env env, napi_callback_info info) {
 // Core transactions can block for seconds while the engine compiles,
 // starts or stops. Run them on a Node-API worker so the extension's ArkTS
 // thread keeps handling lifecycle callbacks such as onDestroy.
-enum class Kind { Prepare, Start, Release, Recover, Select, ProbeEgress };
+enum class Kind { Prepare, Start, Release, Recover, Select, ProbeEgress, ProbeCountry };
 
 struct Task {
     napi_async_work work = nullptr;
@@ -113,10 +113,15 @@ void Execute(napi_env, void *data) {
         return;
     }
     if (task->kind == Kind::Select) {
-        task->failed = Take(XDialSelectScenario(task->id, task->selection), &task->error);
+        task->failed = Take(XDialSelectScenario(task->id, task->selection, task->request.data()), &task->error);
         return;
     }
     char *spec = nullptr;
+    if (task->kind == Kind::ProbeCountry) {
+        task->failed = Take(XDialProbeCountry(task->id, &spec), &task->error);
+        Take(spec, &task->result);
+        return;
+    }
     if (task->kind == Kind::ProbeEgress) {
         task->failed = Take(XDialProbeEgress(task->id, &spec), &task->error);
         Take(spec, &task->result);
@@ -154,7 +159,7 @@ void Complete(napi_env env, napi_status status, void *data) {
         Settle(env, task->deferred, false, "core call cancelled");
     } else if (task->failed) {
         Settle(env, task->deferred, false, task->error);
-    } else if (task->kind != Kind::Prepare && task->kind != Kind::Recover && task->kind != Kind::ProbeEgress) {
+    } else if (task->kind != Kind::Prepare && task->kind != Kind::Recover && task->kind != Kind::ProbeEgress && task->kind != Kind::ProbeCountry) {
         napi_value done;
         napi_get_undefined(env, &done);
         napi_resolve_deferred(env, task->deferred, done);
@@ -211,6 +216,14 @@ napi_value ProbeEgress(napi_env env, napi_callback_info info) {
     return Queue(env, std::move(task), "XDialProbeEgress");
 }
 
+napi_value ProbeCountry(napi_env env, napi_callback_info info) {
+    napi_value args[1];
+    auto task = std::make_unique<Task>();
+    if (!Arguments(env, info, 1, args, &task->id)) return Fail(env, "invalid core arguments");
+    task->kind = Kind::ProbeCountry;
+    return Queue(env, std::move(task), "XDialProbeCountry");
+}
+
 napi_value Recover(napi_env env, napi_callback_info info) {
     napi_value args[2];
     auto task = std::make_unique<Task>();
@@ -222,10 +235,12 @@ napi_value Recover(napi_env env, napi_callback_info info) {
 }
 
 napi_value SelectScenario(napi_env env, napi_callback_info info) {
-    napi_value args[2];
+    napi_value args[3];
     double index;
     auto task = std::make_unique<Task>();
-    if (!Arguments(env, info, 2, args, &task->id)) return Fail(env, "invalid core arguments");
+    if (!Arguments(env, info, 2, args, &task->id) &&
+        (!Arguments(env, info, 3, args, &task->id) || !Text(env, args[2], &task->request)))
+        return Fail(env, "invalid core arguments");
     if (napi_get_value_double(env, args[1], &index) != napi_ok ||
         !(index >= 1 && index <= INT32_MAX && index == std::floor(index)))
         return Fail(env, "invalid scenario");
@@ -312,6 +327,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"document", nullptr, Document, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"validateProfile", nullptr, Validate<XDialValidateProfile>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"selectScenario", nullptr, SelectScenario, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"probeCountry", nullptr, ProbeCountry, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"probeEgress", nullptr, ProbeEgress, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"traffic", nullptr, Traffic, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"network", nullptr, Network, nullptr, nullptr, nullptr, napi_default, nullptr},

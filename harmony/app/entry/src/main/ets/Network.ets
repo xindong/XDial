@@ -17,6 +17,7 @@ export class Network {
   dns: string[] = [];
   index: number = 0;
   netId: number = 0;
+  gateways: string = '';
   validated: boolean = false;
 }
 
@@ -44,6 +45,9 @@ export function refresh(handle: number): Network {
   s.facts.addresses = p.linkAddresses.map(a => a.address.address.split('%')[0] + '/' + a.prefixLength);
   s.dns = p.dnses.map(d => d.address);
   s.index = bridge.network(handle, JSON.stringify(s));
+  // Only for local scenario identity. Keep it outside the core snapshot.
+  s.gateways = p.routes.filter(route => route.isDefaultRoute && route.hasGateway)
+    .map(route => route.gateway.address).sort().join(',');
   return s;
 }
 

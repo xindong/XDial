@@ -13,7 +13,7 @@ bash scripts/prepare-patched-go-mod.sh --harmony "$out"
 export GOWORK="$out/go.work"
 tags=harmony,with_gvisor,with_utls,mobile_no_tailscale,http2legacy,netgo,osusergo
 go test -count=1 -tags "$tags" ./harmony/tests/device
-go test -count=1 -tags "$tags" -run '^Test(AndroidServer|EnterpriseDNS|MobileDNS.*Enterprise|HarmonySwitch|AndroidSwitch|AndroidReadiness|AndroidRecovery|PacketIngress|PacketSwitch)' ./core/libbox
+go test -count=1 -tags "$tags" -run '^Test(HarmonyDirectCountry|ProbeOutboundCountry|AndroidServer|EnterpriseDNS|MobileDNS.*Enterprise|HarmonySwitch|AndroidSwitch|AndroidReadiness|AndroidRecovery|PacketIngress|PacketSwitch)' ./core/libbox
 CGO_CFLAGS=-DSOCK_CLOEXEC=0 go test -count=1 -tags "$tags" harmony/native/*_android.go harmony/native/vpn_test.go
 clang -std=c11 -Wall -Werror -Iharmony/native/include harmony/native/log.c harmony/tests/native-log.c -o "$out/log-test"
 "$out/log-test" > "$out/native.log" 2>&1
@@ -28,3 +28,4 @@ clang++ -std=c++17 -DSOCK_CLOEXEC=0 -bundle -undefined dynamic_lookup -I"$out" -
 DYLD_LIBRARY_PATH="$out" "$node/bin/node" harmony/tests/device/bridge.cjs "$out/bridge.node"
 "$node/bin/node" harmony/tests/device/session.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
 "$node/bin/node" harmony/tests/device/background.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
+"$node/bin/node" harmony/tests/device/automatic.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"

@@ -6,14 +6,18 @@ import { SessionKeepAlive, SessionStatus } from './SessionKeepAlive';
 import { appManager } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { Diagnostics, trafficTotal, EgressResult, parseEgress } from './Diagnostics';
-import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, vpnWant } from './Session';
+import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, Request, SwitchReceipt, vpnWant } from './Session';
 import { SessionChannel } from './SessionChannel';
 
 export class ViewState {
   title: string = '正在核对会话';
   connected: boolean = false;
+  // A status poll without a snapshot cannot establish that the VPN stopped.
+  reconciling: boolean = false;
   dialPhase: string = 'idle';
   switching: number = 0;
+  completed?: SwitchReceipt;
+  autoSuggestion: boolean = false;
   reconnect: number = 0;
   reconnectTicket: string = '';
   duration: string = '';
@@ -70,7 +74,36 @@ export class SessionHost {
   private probeTimer: number = -1;
   onProbe: (result: EgressResult) => void = () => {};
 
+  private countryRequest: string = '';
+  private countryTimer: number = -1;
+  private resolveCountry?: (code: string) => void;
+
+  private endCountry(code: string = ''): void {
+    clearTimeout(this.countryTimer);
+    this.countryRequest = '';
+    this.resolveCountry?.(code);
+    this.resolveCountry = undefined;
+  }
+
+  probeCountry(): Promise<string> {
+    this.endCountry();
+    if (!this.automatic || !this.ticket || !this.view.connected || this.stopping || this.disposed ||
+      this.busy || !this.generation) return Promise.resolve('');
+    const cmd = command(this.generation);
+    cmd.probe = true;
+    cmd.country = true;
+    cmd.ticket = this.ticket;
+    cmd.epoch = this.epoch;
+    return new Promise<string>((resolve) => {
+      this.countryRequest = cmd.request;
+      this.resolveCountry = resolve;
+      this.countryTimer = setTimeout(() => this.endCountry(), 7500);
+      this.bus.send(QUERY, JSON.stringify(cmd));
+    });
+  }
+
   private resetProbe(): void {
+    this.endCountry();
     clearTimeout(this.probeTimer);
     this.probeRequest = '';
     this.onProbe(new EgressResult());
@@ -127,8 +160,14 @@ export class SessionHost {
   private update: (s: ViewState) => void;
   private generation: string = '';
   private pending: string = '';
+  private selection?: Request;
+  private suggestion?: SwitchReceipt;
+  private approval: string = '';
   private sentAt: number = 0;
   private visible: boolean = false;
+  // Background auto-routing still requires a fresh extension ticket. It cannot
+  // confirm a reconnect, start a VPN or dismiss a pending user decision.
+  automatic: boolean = false;
   private disposed: boolean = false;
   private ready: boolean = false;
   private busy: boolean = false;
@@ -165,21 +204,36 @@ export class SessionHost {
     }
   }
 
-  private render(title: string, state?: Snapshot, phase: string = 'idle'): void {
+  private render(title: string, state?: Snapshot, phase: string = 'idle', exited: boolean = false): void {
     if (this.disposed) return;
     if (this.ticket && (state?.phase !== 'connected' || state.ticket !== this.ticket ||
       state.epoch !== this.view.diagnostics?.epoch)) this.resetProbe();
     const view = new ViewState();
     this.ticket = '';
     if (!this.generation) this.confirmedScenarios = new Scenarios();
+    if (!this.generation || this.stopping || (state && state.phase !== 'connected')) {
+      this.selection = undefined;
+      this.suggestion = undefined;
+      this.approval = '';
+    }
     view.scenarios = this.confirmedScenarios;
     if (state?.phase === 'connected' && state.scenarios && state.ticket) {
       view.notice = state.notice;
+      const receipt = state.receipt;
+      if (this.selection && receipt?.id === this.selection.request && receipt.outcome !== 'pending') {
+        view.completed = { id: receipt.id, target: this.selection.selection ?? 0,
+          automatic: !!this.selection.automatic, outcome: receipt.outcome };
+        this.selection = undefined;
+      }
+      view.switching = this.selection?.selection ?? (receipt?.outcome === 'pending' ? receipt.target : 0);
       const target = state.reconnect ?? 0;
+      if (receipt?.id !== this.suggestion?.id) this.approval = '';
+      this.suggestion = receipt?.automatic && receipt.outcome === 'reconnect' && receipt.target === target ? receipt : undefined;
       if (Number.isSafeInteger(target) && target > 0 && target <= state.scenarios.labels.length &&
-          target !== state.scenarios.selected) {
+          target !== state.scenarios.selected && !view.switching && (!this.suggestion || !!this.approval)) {
         view.reconnect = target;
-        view.reconnectTicket = state.ticket;
+        view.autoSuggestion = !!this.suggestion;
+        view.reconnectTicket = this.suggestion ? this.approval : state.ticket;
       }
       this.ticket = state.ticket;
     }
@@ -203,6 +257,7 @@ export class SessionHost {
       view.dialPhase = 'connected';
     }
     view.connected = state?.phase === 'connected';
+    view.reconciling = !state && !exited && !!this.generation && !this.stopping;
     view.canStart = this.ready && !this.busy && !this.generation;
     view.canStop = !this.busy && !!this.generation;
     this.view = view;
@@ -225,6 +280,8 @@ export class SessionHost {
   hide(): void {
     this.visible = false;
     this.afterStop = undefined;
+    // Keep the live ticket for automatic network changes while hidden.
+    if (this.automatic && this.view.connected && !this.stopping) return;
     this.invalidate();
     this.render('正在核对会话');
     if (this.stopping) this.verifyStop();
@@ -252,6 +309,7 @@ export class SessionHost {
   }
 
   close(): void {
+    this.endCountry();
     clearTimeout(this.probeTimer);
     this.disposed = true;
     clearTimeout(this.launchTimer);
@@ -266,14 +324,15 @@ export class SessionHost {
     clearTimeout(this.check);
   }
 
-  select(index: number): void {
+  select(index: number, automatic: boolean = false, savedCount: number = 0): void {
     const active = this.view;
-    if (!this.ticket || !this.visible || this.busy || this.disposed ||
-        !Number.isSafeInteger(index) || index < 1 || index > active.scenarios.labels.length ||
+    if (this.selection || this.view.switching || !this.ticket || this.busy || this.disposed ||
+        (!this.visible && !(automatic && this.automatic)) ||
+        !Number.isSafeInteger(index) || index < 1 || index > Math.max(active.scenarios.labels.length, savedCount) ||
         index === active.scenarios.selected) return;
     this.invalidate();
     this.resetProbe();
-    this.query(index);
+    this.query(index, automatic);
     this.ticket = '';
     const pending = new ViewState();
     pending.title = '正在切换场景';
@@ -283,10 +342,11 @@ export class SessionHost {
     pending.scenarios = active.scenarios;
     pending.switching = index;
     pending.canStop = true;
+    this.view = pending;
     this.update(pending);
   }
 
-  private query(index?: number): void {
+  private query(index?: number, automatic: boolean = false): void {
     if (this.disposed || this.stopping || !this.ready || this.busy || !this.generation || this.pending) return;
     clearTimeout(this.check);
     const cmd = command(this.generation);
@@ -294,6 +354,13 @@ export class SessionHost {
       cmd.ticket = this.ticket;
       cmd.selection = index;
       cmd.epoch = this.epoch;
+      cmd.automatic = automatic;
+      this.selection = cmd;
+      this.approval = '';
+      this.suggestion = undefined;
+    } else if (this.selection) {
+      cmd.checkingSwitch = this.selection.request;
+      cmd.ticket = this.selection.ticket;
     }
     this.pending = cmd.request;
     this.sentAt = Date.now();
@@ -307,6 +374,14 @@ export class SessionHost {
     try { state = JSON.parse(raw) as Snapshot; } catch { return; }
     if (!state || state.generation !== this.generation) return;
     // Probe replies have their own request and timeout, independent of the status poll.
+    if (state.probe && state.country) {
+      if (this.countryRequest && state.request === this.countryRequest && state.epoch === this.epoch &&
+        state.ticket === this.ticket && this.view.connected) {
+        const code = state.egress ?? '';
+        this.endCountry(/^[A-Z]{2}$/.test(code) && code !== 'XX' ? code : '');
+      }
+      return;
+    }
     if (state.probe) {
       if (!this.probeRequest || state.request !== this.probeRequest || state.epoch !== this.epoch ||
         state.ticket !== this.ticket || !this.view.connected) return;
@@ -362,7 +437,7 @@ export class SessionHost {
     } catch {
       // A platform service failure must not interrupt session reconciliation.
     }
-    if (this.visible) this.render(title, state);
+    if (this.visible || this.automatic) this.render(title, state);
     const fast = state.phase === 'connected' || state.phase === 'closing' || state.phase === 'failed';
     this.check = setTimeout(() => this.query(), fast ? (this.visible ? 1000 : 5000) : 10000);
   }
@@ -385,6 +460,8 @@ export class SessionHost {
         // intent for show() to reconcile when the user returns.
         if (recover && !this.visible) {
           this.invalidate();
+          // The exit is confirmed. Publish the loss so location monitoring ends now.
+          this.render('连接已中断', undefined, 'attention', true);
           return;
         }
         this.intent.clear(this.generation);
@@ -478,8 +555,31 @@ export class SessionHost {
     this.query();
   }
 
+  // Automatic proposals are hidden until the current observation matches again.
+  // A new confirmation token prevents a stale tap from authorizing even the same target.
+  clearSuggestion(): void {
+    this.approval = '';
+    if (this.view.autoSuggestion) {
+      this.view.reconnect = 0;
+      this.view.reconnectTicket = '';
+      this.view.autoSuggestion = false;
+    }
+  }
+
+  offerSuggestion(id: string): void {
+    if (!this.automatic || !this.ticket || !this.view.connected || this.view.switching ||
+      !this.suggestion || this.suggestion.id !== id) return;
+    this.approval = command(this.generation).request;
+    this.view.reconnect = this.suggestion.target;
+    this.view.reconnectTicket = this.approval;
+    this.view.autoSuggestion = true;
+    this.view.completed = undefined;
+    this.update(this.view);
+  }
+
   async reconnect(index: number, ticket: string, confirmed: () => void): Promise<void> {
-    if (!this.visible || !ticket || this.ticket !== ticket || this.view.reconnect !== index ||
+    if (!this.visible || !ticket || !this.ticket || this.view.reconnectTicket !== ticket ||
+        (this.view.autoSuggestion && (!this.automatic || this.approval !== ticket)) || this.view.reconnect !== index ||
         !this.view.connected || !this.view.canStop || this.stopping) return;
     await this.stop(confirmed);
   }

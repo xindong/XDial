@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "location_scene_reason",
+      "value": "用于将当前位置保存为场景地点，并在附近自动切换场景。"
+    },
+    {
+      "name": "location_scene_background_reason",
+      "value": "VPN 连接期间在后台按地点切换场景。"
+    }
+  ]
+}
