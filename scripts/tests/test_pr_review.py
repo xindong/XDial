@@ -707,6 +707,10 @@ class DelegatedDecisionTests(TestCase):
              dict(admins=("review-bot", "alice")), "CHANGES_REQUESTED"),
             (dict(base_ref="xdial-beta"), dict(), "requires main"),
             (dict(), dict(entries=[{"filename": "docs/agent/pr-review.md"}]), "sensitive"),
+            (dict(), dict(entries=[{"filename": "macos/Host.entitlements"}]), "sensitive"),
+            (dict(), dict(entries=[{"filename": "ios/ExportOptions.plist"}]), "sensitive"),
+            (dict(), dict(entries=[{"filename": "ios/Profile.mobileprovision"}]), "sensitive"),
+            (dict(), dict(entries=[{"filename": "scripts/publish-release.py"}]), "sensitive"),
         )
         for pr_args, run_args, message in cases:
             with self.subTest(pr=pr_args, run=run_args):
@@ -714,19 +718,17 @@ class DelegatedDecisionTests(TestCase):
                 with self.assertRaisesRegex(scan.CommandError, message):
                     self._approve(_make_pr(**{"pushed_at": self.OLD, **pr_args}), posted=posted, **run_args)
                 self.assertEqual(posted, [])
+        # Platform project/build configs and source files are reviewed on their diff under delegation.
         for path in ("ios/project.yml", "macos/store.yml", "ios/XDialIOS/Info.plist", "android/app/build.gradle",
                      "android/app/src/main/AndroidManifest.xml", "harmony/app/AppScope/app.json5",
                      "harmony/app/entry/src/main/module.json5", "harmony/app/build-profile.json5",
-                     "cmd/xdial-wintun/installer/setup.nsi", "macos/Config/Release.xcconfig"):
+                     "cmd/xdial-wintun/installer/setup.nsi", "macos/Config/Release.xcconfig",
+                     "docs/agent/android-release.md", "core/route/router.go"):
             with self.subTest(path=path):
                 posted = []
-                with self.assertRaisesRegex(scan.CommandError, "project and build configuration"):
-                    self._approve(_make_pr(pushed_at=self.OLD), entries=[{"filename": path, "status": "modified"}],
-                                  posted=posted)
-                self.assertEqual(posted, [])
-        # Source code and ordinary scripts stay open to delegation.
-        self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
-                                       entries=[{"filename": "core/route/router.go", "status": "modified"}]), 0)
+                self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=posted,
+                                               entries=[{"filename": path, "status": "modified"}]), 0)
+                self.assertEqual(len(posted), 1)
         for kind, extra in (("bug", []), ("aligned", []), ("product", ["--maintainer-confirmed"])):
             with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "only applies"):
                 self._approve(_make_pr(pushed_at=self.OLD), *extra, kind=kind)
@@ -761,28 +763,28 @@ class DelegatedDecisionTests(TestCase):
                 self._run(merge, pr, entries=entries, posted=posted)
             self.assertEqual(posted, [])
 
-    def test_reserved_paths_and_signing_lines(self):
+    def test_reserved_paths_for_delegation(self):
         for path in (".github/workflows/release.yml", ".cindy/schedule.json", "docs/agent/pr-review.md", "AGENTS.md",
                      "scripts/pr-review/scan.py", "scripts/tests/test_pr_review.py", "docs/product-principles.md",
                      "scripts/publish-release.py", "scripts/check-public-content.sh", "macos/Host.entitlements",
-                     "ios/ExportOptions.plist", "./.GitHub/CODEOWNERS", ""):
+                     "ios/ExportOptions.plist", "ios/Profile.mobileprovision", "./.GitHub/CODEOWNERS", ""):
             self.assertTrue(scan.reserved_for_admin(path), path)
             self.assertTrue(scan.requires_manual_review(path), path)
-        for path in ("ARCHITECTURE.md", "docs/agent/updates.md", "android/AndroidManifest.xml", "ios/project.yml",
-                     "packaging/linux/install.sh", ".github/workflows/ci.yml"):
+        for path in ("ARCHITECTURE.md", "docs/agent/updates.md", "docs/agent/android-release.md",
+                     "android/app/build.gradle", "android/app/src/main/AndroidManifest.xml",
+                     "ios/project.yml", "macos/store.yml", "ios/XDialIOS/Info.plist",
+                     "harmony/app/entry/src/main/module.json5", "cmd/xdial-wintun/installer/setup.nsi",
+                     "macos/Config/Release.xcconfig", "packaging/linux/install.sh", ".github/workflows/ci.yml"):
             self.assertFalse(scan.reserved_for_admin(path), path)
-        for path in ("ios/project.yml", "IOS/XDialIOS/Info.plist", "android/app/build.gradle", "harmony/app/AppScope/app.json5",
-                     "android/app/src/sideload/AndroidManifest.xml", "x/Debug.xcconfig", "installer/setup.nsi"):
-            self.assertTrue(scan.project_config_file(path), path)
-        for path in ("core/sign.go", "macos/Sources/XDial/App.swift", "scripts/build.sh", "docs/agent/updates.md",
-                     "android/app/src/main/java/App.kt"):
-            self.assertFalse(scan.project_config_file(path), path)
 
     def test_delegated_fork_ci_is_limited_to_colleagues_and_unreserved_paths(self):
         command = ["approve-fork-ci", "72", SHA_A, "--delegated-decision"]
-        posted = []
-        self.assertEqual(self._run(command, _make_pr(), posted=posted), 0)
-        self.assertEqual(len(posted), 1)
+        for entries in ([{"filename": "tool.py"}], [{"filename": "android/app/build.gradle"}],
+                        [{"filename": "ios/project.yml", "status": "modified"}]):
+            with self.subTest(allowed=entries):
+                posted = []
+                self.assertEqual(self._run(command, _make_pr(), entries=entries, posted=posted), 0)
+                self.assertEqual(len(posted), 1)
         for pr_args, run_args in (
             ({}, {"config": {}}),
             ({}, {"admins": ("alice",)}),
@@ -791,7 +793,9 @@ class DelegatedDecisionTests(TestCase):
             ({}, {"entries": [{"filename": "scripts/pr-review/scan.py"}]}),
             ({"reviews": [_review(author="alice", state="CHANGES_REQUESTED")]}, {"admins": ("review-bot", "alice")}),
             ({"base_ref": "xdial-beta"}, {}),
-            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}]}),
+            ({}, {"entries": [{"filename": "scripts/publish-release.py", "status": "modified"}]}),
+            ({}, {"entries": [{"filename": "tool.py"}, {"filename": "macos/Host.entitlements", "status": "modified"}]}),
+            ({}, {"entries": [{"filename": "tool.py"}, {"filename": "ios/ExportOptions.plist", "status": "modified"}]}),
         ):
             posted = []
             with self.subTest(pr=pr_args, run=run_args), self.assertRaisesRegex(scan.CommandError, "delegated scope"):

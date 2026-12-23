@@ -2492,22 +2492,6 @@ def requires_manual_review(path: str) -> bool:
     )
 
 
-# Project and build files carry the signing identity, package identity and permissions of every
-# platform, often on lines that name none of them. Rather than guess from the content, delegation
-# leaves the whole class to the administrator; the plain manual-review rules already list the
-# common names.
-PROJECT_CONFIG_NAMES = {
-    "project.yml", "store.yml", "info.plist", "build.gradle", "build.gradle.kts", "settings.gradle",
-    "gradle.properties", "androidmanifest.xml",
-}
-PROJECT_CONFIG_SUFFIXES = (".plist", ".xcconfig", ".pbxproj", ".gradle", ".gradle.kts", ".json5", ".nsi", ".nsh")
-
-
-def project_config_file(path: str) -> bool:
-    normalized = normalize_path(path)
-    return normalized.rsplit("/", 1)[-1] in PROJECT_CONFIG_NAMES or normalized.endswith(PROJECT_CONFIG_SUFFIXES)
-
-
 def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = False) -> None:
     count = pr.get("changedFiles")
     if pr.get("baseRefName") != "main" or not isinstance(count, int) or count < 1:
@@ -2519,8 +2503,6 @@ def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = 
     vetoed = reserved_for_admin if delegated else requires_manual_review
     if truncated or not paths or any(vetoed(path) for path in paths):
         raise CommandError("sensitive or incomplete changes require maintainer review")
-    if delegated and any(project_config_file(path) for path in paths):
-        raise CommandError("project and build configuration changes require maintainer review")
     if REVIEWABLE_WORKFLOW in paths:
         check_workflow_change(repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], paths=paths)
 
@@ -2895,7 +2877,7 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
                        or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files))
             if not outside:
                 try:
-                    # Same target branch, reserved path and project configuration checks as the approval itself.
+                    # Same target branch, reserved path and workflow checks as the approval itself.
                     check_auto_review_scope(args.repo, snapshot, delegated=True)
                 except CommandError:
                     outside = True
