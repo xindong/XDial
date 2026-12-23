@@ -15,6 +15,15 @@ export function dataUseSections(en: boolean): NoticeSection[] {
   const t = (zh: string, english: string): string => en ? english : zh;
   return [
     {
+      title: t('自动场景', 'Automatic scenarios'),
+      points: [
+        t('开启自动后，Wi-Fi 名称只在本机匹配。地点和 Wi-Fi 均未匹配时，如有地区条件，才会向 Cloudflare 查询出口地区，必要时请求 Apple。服务会看到你的 IP 地址。',
+          'Wi-Fi names are matched locally. With region rules and no matching place or Wi-Fi, XDial checks your region with Cloudflare and, if needed, Apple. These services see your IP address.'),
+        t('地点随配置加密保存在本机，不随配置导出。地点场景默认关闭。开启后，VPN 连接且自动选择开启时会按附近地点优先切换。后台定位需单独授权。',
+          'Places are encrypted locally and excluded from exports. Location scenarios are off by default. When enabled, nearby places take priority while connected with Auto on. Background location requires separate permission.')
+      ]
+    },
+    {
       title: t('XDial 客户端不收集你的数据', 'The XDial client does not collect your data'),
       points: [
         t('鸿蒙版 XDial 里没有广告、分析、崩溃收集或追踪 SDK，也不会把你的使用情况、浏览内容或访问记录发给 XDial 的开发者。',

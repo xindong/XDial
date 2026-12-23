@@ -1,3 +1,4 @@
+import { WifiShortcut } from '../AutoScene';
 import { localize } from '../Language';
 import { SpeedMode } from '../DisplaySettings';
 import { ViewState } from '../SessionHost';
@@ -15,6 +16,13 @@ export struct Home {
   @Prop saved: Catalog;
   @Prop wide: boolean;
   @Prop mode: SpeedMode;
+  @State expanded: boolean = false;
+  @Prop @Watch('autoChanged') automatic: boolean = false;
+  private autoChanged(): void { this.expanded = false; }
+  @Prop autoHint: string = '';
+  @Prop wifi: WifiShortcut = new WifiShortcut();
+  openWifi: () => void = () => {};
+  toggleAuto: (on: boolean) => void = () => {};
   @Prop hint: string;
   @Prop enabledDial: boolean;
   @Prop busy: boolean;
@@ -144,14 +152,90 @@ export struct Home {
     .onClick(() => this.chooseScene(index, label))
   }
 
+  private currentScenarioName(): string {
+    const scene = this.saved.scenarios[this.active() - 1];
+    return scene?.name || scene?.id || this.tr('未选择场景', 'No scenario selected');
+  }
+
+  private selectionNote(): string {
+    if (this.session.switching) return this.tr('正在切换上网方式…', 'Switching routing…');
+    return this.autoHint || this.tr('沿用当前场景', 'Keeping the current scenario');
+  }
+
+  @Builder
+  scenarioDisclosure() {
+    Column({ space: 8 }) {
+      Text(this.tr('当前选择', 'Current selection'))
+        .fontSize(13).fontColor($r('app.color.ink_secondary'))
+      Text(this.currentScenarioName())
+        .fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.selectionNote()).fontSize(14).fontColor($r('app.color.ink_secondary'))
+      Row({ space: 8 }) {
+        Text(this.expanded ? this.tr('收起场景', 'Hide scenarios') :
+          this.tr('展开场景 · 手动调整', 'Show scenarios · Adjust manually'))
+          .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.accent')).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(16).fontColor([$r('app.color.accent')])
+          .rotate({ angle: this.expanded ? 180 : 0 }).accessibilityLevel('no')
+      }.width('100%')
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
+      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityDescription(this.expanded ? this.tr('已展开', 'Expanded') : this.tr('已收起', 'Collapsed'))
+      .onClick(() => {
+        this.getUIContext().animateTo({ duration: 250, curve: Curve.EaseInOut }, () => {
+          this.expanded = !this.expanded;
+        });
+      })
+  }
+
+  @Builder
+  wifiRow() {
+    Divider().margin({ left: 16, right: 16 })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.wifi')).fontSize(18).fontColor([$r('app.color.accent')]).accessibilityLevel('no')
+        Text(this.wifi.ssid).fontSize(15).fontColor($r('app.color.accent')).layoutWeight(1)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.wifi.owner ? (this.session.canStart ? this.tr('编辑场景', 'Edit scenario') :
+          this.tr('查看场景', 'View scenario')) : this.tr('新建场景', 'New Scenario'))
+          .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.accent'))
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.accent')]).accessibilityLevel('no')
+      }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    }.width('100%').padding(0).backgroundColor(Color.Transparent).enabled(!this.busy && !this.session.switching)
+      .onClick(this.openWifi)
+  }
+
   @Builder
   routing() {
     Column({ space: this.wide && this.heightVp < 400 ? 12 : 22 }) {
       Column({ space: 10 }) {
-        Text(this.tr('上网方式', 'Routing')).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink_secondary'))
-        ForEach(this.saved.scenarios, (s: Choice, i: number) => {
-          this.scenario(s.name || s.id, i + 1, i + 1 === this.active())
-        }, (s: Choice, i: number) => JSON.stringify([s.id, s.name, i, this.active(), this.session.switching, this.saved.cards[i]]))
+        Row({ space: 8 }) {
+          Text(this.tr('上网方式', 'Routing')).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink_secondary'))
+          Blank()
+          if (this.saved.scenarios.length) {
+            Text(this.tr('自动', 'Auto')).fontSize(15).fontColor($r('app.color.ink'))
+            Toggle({ type: ToggleType.Switch, isOn: this.automatic }).selectedColor($r('app.color.accent'))
+              .accessibilityText(this.tr('自动选择场景', 'Automatic scenario selection'))
+              .enabled(!this.busy && !this.session.switching).onChange(on => this.toggleAuto(on))
+          }
+        }.width('100%').height(44)
+        if (this.automatic && this.saved.scenarios.length > 0) {
+          if (this.busy && this.session.canStart) {
+            Text(this.tr('正在核对场景…', 'Checking scenario…'))
+              .fontSize(17).fontColor($r('app.color.ink_secondary')).width('100%').padding(16)
+              .backgroundColor($r('app.color.surface')).borderRadius(22)
+          } else {
+            Column() {
+              this.scenarioDisclosure()
+              if (this.wifi.ssid) { this.wifiRow() }
+            }.width('100%').backgroundColor($r('app.color.surface')).borderRadius(22).clip(true)
+          }
+        }
+        if (!this.automatic || (this.expanded && !(this.busy && this.session.canStart))) {
+          ForEach(this.saved.scenarios, (s: Choice, i: number) => {
+            this.scenario(s.name || s.id, i + 1, i + 1 === this.active())
+          }, (s: Choice, i: number) => JSON.stringify([s.id, s.name, i, this.active(), this.session.switching, this.saved.cards[i]]))
+        }
         if (!this.saved.scenarios.length && !this.busy) {
           Column({ space: 10 }) {
             Text(this.tr('还没有场景', 'No scenarios yet')).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))

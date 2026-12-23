@@ -143,6 +143,17 @@ async function open() {
   let result;
   host.onProbe = value => { result = value; };
   const poll = query;
+  assert.equal(await host.probeCountry(), '');
+  host.automatic = true;
+  const countryAnswer = host.probeCountry();
+  assert.equal(query.country, true);
+  reply(JSON.stringify({...query, ticket: 'stale', egress: 'US'}));
+  reply(JSON.stringify({...query, egress: 'JP'}));
+  assert.equal(await countryAnswer, 'JP');
+  const invalid = host.probeCountry();
+  reply(JSON.stringify({...query, egress: 'not a country'}));
+  assert.equal(await invalid, '');
+  host.automatic = false;
   host.probeEgress();
   const probe = query;
   assert.equal(probe.probe, true);
@@ -250,6 +261,22 @@ async function open() {
   await flushAlerts();
   assert.deepEqual(alerts.splice(0), [[1702, '场景已切换'], [1701, '意外断线，正在重连'], [1701, '已重连']]);
   console.log('Harmony home traffic and selection passed');
+
+  // Automatic selection can commit while hidden. Reconciliation must not replay the alert.
+  host.automatic = true;
+  host.hide();
+  host.select(1, true);
+  assert.equal(query.selection, 1);
+  sample(3679500, 400, 950, {ticket: 'four'});
+  await flushAlerts();
+  assert.equal(view.scenarios.selected, 1);
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
+  host.show();
+  sample(3680500, 450, 1000, {ticket: 'four'});
+  await flushAlerts();
+  assert.deepEqual(alerts, [], 'no duplicate automatic selection alert on foreground');
+  host.automatic = false;
+  console.log('Harmony background automatic switch and notification deduplication passed');
   processes.push('app:vpn');
   await tick();
   answer(query, 2);
@@ -566,6 +593,7 @@ async function open() {
     if (fail) throw Error('candidate');
     commits++;
   } };
+  kit.loadSessionProfile = async () => ({version: new Uint8Array(0)});
   kit.saveSelection = async () => {
     if (++attempts !== 3) throw Error('disk');
   };
@@ -607,6 +635,32 @@ async function open() {
   session.close();
   assert.equal(timers.size, 0);
   console.log('Harmony scenario persistence passed');
+
+  const initialKit = {...kit.default};
+  const originalLoad = kit.loadSessionProfile, originalSave = kit.saveSelection;
+  const live = new api.ScenarioSession();
+  live.version = new Uint8Array([1]);
+  live.view = {selected:1, labels:['Work']};
+  kit.loadSessionProfile = async () => ({version:new Uint8Array([2]),profile:'local'});
+  kit.default.document = (raw, op) => op === 'runtime_profile' ? 'stripped' :
+    JSON.stringify({scenarios:[{id:'work',name:'Work'},{id:'home',name:'Home'}]});
+  let persisted;
+  kit.saveSelection = async (_,version,index) => { persisted = [version[0],index]; };
+  kit.default.selectScenario = async () => {throw Error('candidate');};
+  const chooseLive = () => live.select({ticket:live.ticket,selection:2}, 1, '', () => true, () => {});
+  await chooseLive();
+  assert.deepEqual(live.view,{selected:1,labels:['Work']});
+  assert.equal(live.version[0],1);
+  assert.equal(persisted,undefined);
+  kit.default.selectScenario = async (_,index,raw) => {assert.equal(index,2);assert.equal(raw,'stripped');};
+  await chooseLive();
+  assert.deepEqual(live.view,{selected:2,labels:['Work','Home']});
+  assert.deepEqual(persisted,[2,2]);
+  live.close();
+  kit.loadSessionProfile = originalLoad;
+  kit.saveSelection = originalSave;
+  kit.default = initialKit;
+  console.log('Harmony connected Wi-Fi revision, rollback and persistence passed');
 
   // Run the extension's actual asynchronous queue. Hold one recovery while
   // the network changes twice and a command for the old epoch arrives.
@@ -764,6 +818,14 @@ function testSettings() {
     }
     const prefs = loadModule('ConnectionSettings', { fileIo, ...settings });
     assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+    assert.equal(prefs.enabled(dir, prefs.Option.Automatic), true);
+    assert.equal(prefs.enabled(dir, prefs.Option.LocationScenes), false);
+    prefs.setOption(dir, prefs.Option.LocationScenes, true);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.LocationScenes), true);
+    prefs.setOption(dir, prefs.Option.LocationScenes, false);
+    assert.equal(prefs.enabled(dir, prefs.Option.Automatic), true);
+    prefs.setOption(dir, prefs.Option.Automatic, false);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.Automatic), false);
     for (const key of [prefs.Option.NotifyDrop, prefs.Option.NotifyScene]) {
       assert.equal(prefs.enabled(dir, key), false, 'new installations start with alerts off');
       prefs.setOption(dir, key, true);

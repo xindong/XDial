@@ -140,7 +140,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     if (!this.probing && !this.working) {
       this.probing = true;
       try {
-        egress = await bridge.probeEgress(this.handle);
+        egress = cmd.country ? await bridge.probeCountry(this.handle) : await bridge.probeEgress(this.handle);
       } catch {
         // A retired session or unavailable outbound must never leak a native error.
       } finally {
@@ -149,7 +149,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     }
     if (!current()) return;
     const response: Request = { generation: this.session, request: cmd.request, epoch: cmd.epoch,
-      ticket: cmd.ticket, probe: true, egress: egress };
+      ticket: cmd.ticket, probe: true, country: cmd.country, egress: egress };
     this.bus?.send(REPLY, JSON.stringify(response));
   }
 
@@ -303,7 +303,8 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     request.base = this.context.filesDir;
     this.startupStage = 'profile_read';
     const stored = await loadSessionProfile(request.base);
-    request.profile = stored.profile;
+    // The VPN runtime needs routes, not the user's local place coordinates.
+    request.profile = bridge.document(stored.profile, 'runtime_profile', '', 0);
     request.selection = stored.selection;
     this.scenes.version = stored.version;
     if (this.closed || this.intent?.current() !== this.session) throw new Error('session cancelled');

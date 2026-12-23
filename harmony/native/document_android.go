@@ -37,6 +37,16 @@ func documentAction(raw, action, input string, selection int) (string, error) {
 		raw = string(data)
 	}
 	switch action {
+	case "scenario_template":
+		return scenarioTemplate(raw, input)
+	case "link_wifi":
+		return linkWifi(raw, input)
+	case "conditions":
+		return libbox.ScenarioConditions(raw, input)
+	case "set_conditions", "places", "runtime_profile":
+		return localConditions(raw, action, input)
+	case "auto_pick":
+		return pickAutomatic(raw, input)
 	case "line_edit", "line_delete":
 		return editProfileResource(raw, input, "lines", action == "line_delete")
 	case "rule_edit", "rule_delete":
@@ -53,12 +63,12 @@ func documentAction(raw, action, input string, selection int) (string, error) {
 			return "", errors.New("invalid document")
 		}
 		if env.Format == "" && env.Profile == nil {
-			return raw, nil
+			return localConditions(raw, "import", "")
 		}
 		if env.Format != mobileFormat || env.Version != 1 || env.Credentials || env.SubscriptionURLs {
 			return "", errors.New("unsupported envelope")
 		}
-		return string(env.Profile), nil
+		return localConditions(string(env.Profile), "import", "")
 	case "offline_rules":
 		return libbox.ListOfflineRuleSets(raw, input)
 	case "offline_import":

@@ -11,6 +11,7 @@ export interface Request {
   ticket?: string;
   selection?: number;
   probe?: boolean;
+  country?: boolean;
   egress?: string;
   epoch?: number;
 }

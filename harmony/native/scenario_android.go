@@ -49,11 +49,18 @@ type switchEngine interface {
 	RetireCommittedSwitch() error
 }
 
-func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int) error {
+func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int, saved string) error {
 	if r.identity == "" || link.identity() != r.identity {
 		return errors.New("network changed")
 	}
 	p := r.request
+	if saved != "" {
+		updated, err := withWifiScenes(p.Profile, saved)
+		if err != nil {
+			return err
+		}
+		p.Profile = updated
+	}
 	target, err := scenarioProfile(p.Profile, selection)
 	if err != nil || target == p.Profile {
 		return err
@@ -92,9 +99,9 @@ func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int)
 }
 
 //export XDialSelectScenario
-func XDialSelectScenario(handle C.uint, selection C.int) *C.char {
+func XDialSelectScenario(handle C.uint, selection C.int, saved *C.char) *C.char {
 	err := activeCall(uint32(handle), func(r *vpnRun, core *libbox.Libbox, link snapshot, _ func() bool) error {
-		return r.selectScenario(core, link, int(selection))
+		return r.selectScenario(core, link, int(selection), C.GoString(saved))
 	})
 	if errors.Is(err, errReconnect) {
 		return result(errReconnect)

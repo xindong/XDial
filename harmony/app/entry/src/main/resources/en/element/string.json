@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "location_scene_reason",
+      "value": "Save the current place and match nearby scenarios."
+    },
+    {
+      "name": "location_scene_background_reason",
+      "value": "Match places in the background while the VPN is connected."
+    }
+  ]
+}

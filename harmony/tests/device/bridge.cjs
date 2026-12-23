@@ -19,6 +19,7 @@ const snapshot = JSON.stringify({
   const id = native.create();
   assert.throws(() => native.recover(id, 'false'));
   await assert.rejects(native.recover(id, true), /invalid active/);
+  await assert.rejects(native.probeCountry(id), /country unavailable/);
   await assert.rejects(native.probeEgress(id), /egress probe unavailable/);
   await assert.rejects(native.selectScenario(id, 1), /scenario switch failed/);
   for (const bad of [0, -1, 1.5, Infinity, NaN, '2', 2147483648]) {
@@ -96,6 +97,20 @@ const editor = native.document(created, 'editor', 'office', 0);
 assert.doesNotMatch(editor, /alice|fixture|example\.org/);
 assert.equal(JSON.parse(editor).selected, 'office');
 const added = JSON.parse(created).scenarios.at(-1).id;
+const withWifi = (raw, id, ssids, countries, place) => native.document(raw, 'set_conditions',
+  JSON.stringify({id, ssids, countries, place}), 0);
+const place = {latitude: 10, longitude: 20};
+const registered = withWifi(scenes, 'office', 'Office', 'CN', place);
+const linked = withWifi(registered, 'office', 'Office\nGuest', 'CN', place);
+assert.deepEqual(JSON.parse(native.document(linked, 'conditions', 'office', 0)),
+  {ssids:['Office','Guest'],countries:['CN']});
+assert.equal(JSON.parse(native.document(linked, 'places', '', 0)).office.latitude, 10);
+assert.equal(JSON.parse(native.document(linked, 'auto_pick', '{"ssid":"Guest"}', 0)).scenario_id, 'office');
+assert.throws(() => withWifi(linked, 'd', 'Guest', ''));
+const directWifi = withWifi(created, added, 'Guest', '');
+assert.equal(JSON.parse(directWifi).scenarios.at(-1).default_line_id, 'direct');
+assert.equal(JSON.parse(native.document(directWifi, 'auto_pick', '{"ssid":"Guest"}', 0)).scenario_id, added);
+console.log('Harmony Wi-Fi links, Direct defaults and condition preservation passed');
 const renamed = action(created, { action:'rename', id:added, name:'New' });
 const changed = action(renamed, { action:'default', id:added, line_id:'one' });
 assert.equal(JSON.parse(changed).scenarios.at(-1).default_line_id, 'one');

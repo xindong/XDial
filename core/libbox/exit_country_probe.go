@@ -29,18 +29,19 @@ type outboundCountryEvidence struct {
 	DurationMS int64    `json:"duration_ms"`
 }
 
-// Apple's region service answers with the bare code and is reachable from
-// mainland China; the numeric Cloudflare trace needs no DNS at all.
-var outboundCountryProbeEndpoints = []outboundCountryProbeEndpoint{
-	{
-		outboundAddressProbeEndpoint: outboundAddressProbeEndpoint{
-			url:          "https://gspe1-ssl.ls.apple.com/pep/gcc",
-			destination:  M.ParseSocksaddrHostPortStr("gspe1-ssl.ls.apple.com", "443"),
-			lineResolved: true,
-		},
-		label: "apple-gcc",
-		parse: parseAppleCountryCode,
+var appleCountryEndpoint = outboundCountryProbeEndpoint{
+	outboundAddressProbeEndpoint: outboundAddressProbeEndpoint{
+		url:          "https://gspe1-ssl.ls.apple.com/pep/gcc",
+		destination:  M.ParseSocksaddrHostPortStr("gspe1-ssl.ls.apple.com", "443"),
+		lineResolved: true,
 	},
+	label: "apple-gcc",
+	parse: parseAppleCountryCode,
+}
+
+// Keep the Apple platforms' original order and DNS-independent fallback.
+var outboundCountryProbeEndpoints = []outboundCountryProbeEndpoint{
+	appleCountryEndpoint,
 	{
 		outboundAddressProbeEndpoint: outboundAddressProbeEndpoint{
 			url:         "https://1.1.1.1/cdn-cgi/trace",
@@ -59,7 +60,7 @@ var outboundCountryProbeEndpoints = []outboundCountryProbeEndpoint{
 // the tunnel, so only the engine can ask where the local network exits.
 // Endpoints are fixed; callers cannot supply a URL.
 func (l *Libbox) ProbeOutboundCountry(outboundTag string, timeoutMS int) (string, error) {
-	evidence, err := l.probeOutboundCountry(outboundTag, timeoutMS)
+	evidence, err := l.probeOutboundCountry(outboundTag, timeoutMS, outboundCountryProbeEndpoints)
 	return evidence.Code, err
 }
 
@@ -67,7 +68,7 @@ func (l *Libbox) ProbeOutboundCountry(outboundTag string, timeoutMS int) (string
 // JSON: the code (when found), the service that answered, each failed attempt
 // as "service:code", and the duration. Failures still return the evidence.
 func (l *Libbox) ProbeOutboundCountryEvidence(outboundTag string, timeoutMS int) (string, error) {
-	evidence, err := l.probeOutboundCountry(outboundTag, timeoutMS)
+	evidence, err := l.probeOutboundCountry(outboundTag, timeoutMS, outboundCountryProbeEndpoints)
 	data, encodeErr := json.Marshal(evidence)
 	if encodeErr != nil {
 		return "", encodeErr
@@ -75,7 +76,7 @@ func (l *Libbox) ProbeOutboundCountryEvidence(outboundTag string, timeoutMS int)
 	return string(data), err
 }
 
-func (l *Libbox) probeOutboundCountry(outboundTag string, timeoutMS int) (outboundCountryEvidence, error) {
+func (l *Libbox) probeOutboundCountry(outboundTag string, timeoutMS int, endpoints []outboundCountryProbeEndpoint) (outboundCountryEvidence, error) {
 	started := time.Now()
 	var evidence outboundCountryEvidence
 	finish := func() { evidence.DurationMS = time.Since(started).Milliseconds() }
@@ -93,7 +94,6 @@ func (l *Libbox) probeOutboundCountry(outboundTag string, timeoutMS int) (outbou
 		fetch = fetchOutboundProbe
 	}
 
-	endpoints := outboundCountryProbeEndpoints
 	staggerDelay := outboundCountryProbeStagger
 	if budget := time.Until(deadlineFromContext(ctx)); budget > 0 && staggerDelay > budget/3 {
 		staggerDelay = budget / 3

@@ -58,7 +58,7 @@ func egressProbeTargets(profile *config.Profile) ([]egressProbeTarget, error) {
 
 // Snapshot only the committed profile. Never reserve the connection transaction
 // for the duration of HTTPS requests: Libbox leases and cancels its own probes.
-func probeHandle(id uint32) ([]byte, error) {
+func probeHandle(id uint32, country bool) ([]byte, error) {
 	registry.Lock()
 	run, core := runs[id], registry.cores[id]
 	if run == nil || core == nil || inflight[id] != nil || run.fd <= 0 || run.identity == "" || links[id].identity() != run.identity {
@@ -67,6 +67,10 @@ func probeHandle(id uint32) ([]byte, error) {
 	}
 	raw := run.request.Profile
 	registry.Unlock()
+	if country {
+		code, err := core.ProbeHarmonyDirectCountry(6000)
+		return []byte(code), err
+	}
 	return probeEgress(raw, core.ProbeOutboundIP)
 }
 
@@ -101,9 +105,19 @@ func probeEgress(raw string, probe func(string, int) (string, error)) ([]byte, e
 
 //export XDialProbeEgress
 func XDialProbeEgress(handle C.uint, output **C.char) *C.char {
-	data, err := probeHandle(uint32(handle))
+	data, err := probeHandle(uint32(handle), false)
 	if err != nil || output == nil {
 		return C.CString("egress probe unavailable")
+	}
+	*output = C.CString(string(data))
+	return nil
+}
+
+//export XDialProbeCountry
+func XDialProbeCountry(handle C.uint, output **C.char) *C.char {
+	data, err := probeHandle(uint32(handle), true)
+	if err != nil || output == nil {
+		return C.CString("country unavailable")
 	}
 	*output = C.CString(string(data))
 	return nil

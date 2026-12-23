@@ -1,3 +1,4 @@
+import { canUseLocation, requestLocation } from '../LocationScenes';
 import { common } from '@kit.AbilityKit';
 import { authorize } from '../Notices';
 import { Option, enabled, setOption } from '../ConnectionSettings';
@@ -13,6 +14,11 @@ export struct Preferences {
   @Prop wide: boolean;
   @Link mode: SpeedMode;
   @Link notice: string;
+  @Consume locationRevision: number;
+  @State backgroundAllowed: boolean = false;
+  @State backgroundDenied: boolean = false;
+  @State locationScenes: boolean = false;
+  @State locationDenied: boolean = false;
   @State onOpen: boolean = false;
   @State reconnectDrop: boolean = true;
   @State onNetwork: boolean = true;
@@ -32,6 +38,8 @@ export struct Preferences {
   private read(): void {
     this.notifyDrop = enabled(this.dir, Option.NotifyDrop);
     this.notifyScene = enabled(this.dir, Option.NotifyScene);
+    this.backgroundAllowed = canUseLocation(this.getUIContext().getHostContext() as common.UIAbilityContext, true);
+    this.locationScenes = enabled(this.dir, Option.LocationScenes);
     this.onOpen = enabled(this.dir, Option.OnOpen);
     this.reconnectDrop = enabled(this.dir, Option.OnDrop);
     this.onNetwork = enabled(this.dir, Option.OnNetwork);
@@ -48,6 +56,25 @@ export struct Preferences {
   }
 
   private async change(option: Option, value: boolean): Promise<void> {
+    if (option === Option.LocationScenes) {
+      if (this.requesting) return;
+      this.locationDenied = false;
+      if (value) {
+        this.requesting = true;
+        this.locationScenes = true;
+        try {
+          this.locationDenied = !await requestLocation(this.getUIContext().getHostContext() as common.UIAbilityContext);
+        } catch {
+          this.locationDenied = true;
+        } finally {
+          this.requesting = false;
+        }
+        if (this.locationDenied) {
+          this.read();
+          return;
+        }
+      }
+    }
     if (option === Option.NotifyDrop || option === Option.NotifyScene) {
       if (this.requesting) return;
       this.denied = false;
@@ -66,15 +93,31 @@ export struct Preferences {
       }
     }
     this.save(() => setOption(this.dir, option, value));
+    if (option === Option.LocationScenes) this.locationRevision++;
+  }
+
+  private async allowBackground(): Promise<void> {
+    this.requesting = true;
+    try {
+      this.backgroundAllowed = await requestLocation(this.getUIContext().getHostContext() as common.UIAbilityContext, true);
+    } catch {
+      this.backgroundAllowed = false;
+    } finally {
+      this.backgroundDenied = !this.backgroundAllowed;
+      this.requesting = false;
+      this.locationRevision++;
+    }
   }
 
   private isOn(option: Option): boolean {
     switch (option) {
+      case Option.LocationScenes: return this.locationScenes;
       case Option.OnOpen: return this.onOpen;
       case Option.OnDrop: return this.reconnectDrop;
       case Option.OnNetwork: return this.onNetwork;
       case Option.NotifyDrop: return this.notifyDrop;
       case Option.NotifyScene: return this.notifyScene;
+      case Option.Automatic: return enabled(this.dir, option);
     }
   }
 
@@ -84,7 +127,7 @@ export struct Preferences {
     Row({ space: 8 }) {
       Text(this.tr(zh, en)).fontColor($r('app.color.ink')).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.isOn(option) }).selectedColor($r('app.color.accent')).accessibilityText(this.tr(zh, en))
-        .enabled(!this.requesting || (option !== Option.NotifyDrop && option !== Option.NotifyScene))
+        .enabled(!this.requesting || (option !== Option.NotifyDrop && option !== Option.NotifyScene && option !== Option.LocationScenes))
         .onChange(value => { this.change(option, value); })
     }.width('100%').constraintSize({ minHeight: 48 })
   }
@@ -102,6 +145,17 @@ export struct Preferences {
       this.toggle('掉线后自动重连', 'Reconnect after a drop', Option.OnDrop)
       Divider()
       this.toggle('换网络后自动连回', 'Reconnect when the network changes', Option.OnNetwork)
+      Divider()
+      this.toggle('地点场景', 'Location scenarios', Option.LocationScenes)
+      Text(this.locationDenied ? this.tr('请在系统设置中允许精确定位。', 'Allow precise location in system settings.') :
+        this.tr('VPN 连接且自动选择开启时，附近地点优先于 Wi-Fi 和出口地区。后台切换需另行授权。', 'When connected with Auto on, nearby places take priority over Wi-Fi and exit region. Background use requires separate permission.'))
+        .fontSize(13).fontColor($r('app.color.ink_secondary')).width('100%').padding({ bottom: 12 })
+      if (this.locationScenes && !this.backgroundAllowed) {
+        Button(this.backgroundDenied ? this.tr('请在系统设置中允许后台定位', 'Allow background location in Settings') :
+          this.tr('允许后台定位', 'Allow background location')).type(ButtonType.Normal)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).enabled(!this.requesting)
+          .onClick(() => { this.allowBackground(); })
+      }
       Divider()
       Row() {
         Text(this.tr('实时速率', 'Live speed')).layoutWeight(1).fontColor($r('app.color.ink'))

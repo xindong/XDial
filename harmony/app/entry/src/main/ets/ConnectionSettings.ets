@@ -7,6 +7,8 @@ export enum Option {
   OnOpen = 'on-open',
   OnDrop = 'on-drop',
   OnNetwork = 'on-network',
+  Automatic = 'auto-scene',
+  LocationScenes = 'location-scenes',
 }
 
 // Read through the file on each transition. UI and VPN run in separate processes.
@@ -18,7 +20,7 @@ export function enabled(dir: string, key: Option): boolean {
     // Unreadable preferences must never initiate a connection.
     return false;
   }
-  return key === Option.OnDrop || key === Option.OnNetwork;
+  return key === Option.Automatic || key === Option.OnDrop || key === Option.OnNetwork;
 }
 
 export function setOption(dir: string, key: Option, on: boolean): void {

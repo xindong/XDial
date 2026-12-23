@@ -70,7 +70,36 @@ export class SessionHost {
   private probeTimer: number = -1;
   onProbe: (result: EgressResult) => void = () => {};
 
+  private countryRequest: string = '';
+  private countryTimer: number = -1;
+  private resolveCountry?: (code: string) => void;
+
+  private endCountry(code: string = ''): void {
+    clearTimeout(this.countryTimer);
+    this.countryRequest = '';
+    this.resolveCountry?.(code);
+    this.resolveCountry = undefined;
+  }
+
+  probeCountry(): Promise<string> {
+    this.endCountry();
+    if (!this.automatic || !this.ticket || !this.view.connected || this.stopping || this.disposed ||
+      this.busy || !this.generation) return Promise.resolve('');
+    const cmd = command(this.generation);
+    cmd.probe = true;
+    cmd.country = true;
+    cmd.ticket = this.ticket;
+    cmd.epoch = this.epoch;
+    return new Promise<string>((resolve) => {
+      this.countryRequest = cmd.request;
+      this.resolveCountry = resolve;
+      this.countryTimer = setTimeout(() => this.endCountry(), 7500);
+      this.bus.send(QUERY, JSON.stringify(cmd));
+    });
+  }
+
   private resetProbe(): void {
+    this.endCountry();
     clearTimeout(this.probeTimer);
     this.probeRequest = '';
     this.onProbe(new EgressResult());
@@ -129,6 +158,9 @@ export class SessionHost {
   private pending: string = '';
   private sentAt: number = 0;
   private visible: boolean = false;
+  // Background auto-routing still requires a fresh extension ticket. It cannot
+  // confirm a reconnect, start a VPN or dismiss a pending user decision.
+  automatic: boolean = false;
   private disposed: boolean = false;
   private ready: boolean = false;
   private busy: boolean = false;
@@ -225,6 +257,8 @@ export class SessionHost {
   hide(): void {
     this.visible = false;
     this.afterStop = undefined;
+    // Keep the live ticket for automatic network changes while hidden.
+    if (this.automatic && this.view.connected && !this.stopping) return;
     this.invalidate();
     this.render('正在核对会话');
     if (this.stopping) this.verifyStop();
@@ -252,6 +286,7 @@ export class SessionHost {
   }
 
   close(): void {
+    this.endCountry();
     clearTimeout(this.probeTimer);
     this.disposed = true;
     clearTimeout(this.launchTimer);
@@ -266,10 +301,10 @@ export class SessionHost {
     clearTimeout(this.check);
   }
 
-  select(index: number): void {
+  select(index: number, automatic: boolean = false, savedCount: number = 0): void {
     const active = this.view;
-    if (!this.ticket || !this.visible || this.busy || this.disposed ||
-        !Number.isSafeInteger(index) || index < 1 || index > active.scenarios.labels.length ||
+    if (!this.ticket || (!this.visible && !(automatic && this.automatic)) || this.busy || this.disposed ||
+        !Number.isSafeInteger(index) || index < 1 || index > Math.max(active.scenarios.labels.length, savedCount) ||
         index === active.scenarios.selected) return;
     this.invalidate();
     this.resetProbe();
@@ -307,6 +342,14 @@ export class SessionHost {
     try { state = JSON.parse(raw) as Snapshot; } catch { return; }
     if (!state || state.generation !== this.generation) return;
     // Probe replies have their own request and timeout, independent of the status poll.
+    if (state.probe && state.country) {
+      if (this.countryRequest && state.request === this.countryRequest && state.epoch === this.epoch &&
+        state.ticket === this.ticket && this.view.connected) {
+        const code = state.egress ?? '';
+        this.endCountry(/^[A-Z]{2}$/.test(code) && code !== 'XX' ? code : '');
+      }
+      return;
+    }
     if (state.probe) {
       if (!this.probeRequest || state.request !== this.probeRequest || state.epoch !== this.epoch ||
         state.ticket !== this.ticket || !this.view.connected) return;
@@ -362,7 +405,7 @@ export class SessionHost {
     } catch {
       // A platform service failure must not interrupt session reconciliation.
     }
-    if (this.visible) this.render(title, state);
+    if (this.visible || this.automatic) this.render(title, state);
     const fast = state.phase === 'connected' || state.phase === 'closing' || state.phase === 'failed';
     this.check = setTimeout(() => this.query(), fast ? (this.visible ? 1000 : 5000) : 10000);
   }
