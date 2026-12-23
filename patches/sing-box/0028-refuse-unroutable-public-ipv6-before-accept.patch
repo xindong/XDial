@@ -14,16 +14,15 @@ index 1ade19f..2a95adb 100644
  
 diff --git a/protocol/direct/xdial_ipv6_route.go b/protocol/direct/xdial_ipv6_route.go
 new file mode 100644
-index 0000000..872da4c
+index 0000000..ef4eaf9
 --- /dev/null
 +++ b/protocol/direct/xdial_ipv6_route.go
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,34 @@
 +package direct
 +
 +import (
 +	"errors"
 +	"net/netip"
-+	"syscall"
 +
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
@@ -46,11 +45,46 @@ index 0000000..872da4c
 +		conn.Close()
 +		return false
 +	}
-+	return errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
++	for _, noRoute := range xdialNoRouteErrors {
++		if errors.Is(err, noRoute) {
++			return true
++		}
++	}
++	return false
 +}
+diff --git a/protocol/direct/xdial_ipv6_route_errors_other.go b/protocol/direct/xdial_ipv6_route_errors_other.go
+new file mode 100644
+index 0000000..5274764
+--- /dev/null
++++ b/protocol/direct/xdial_ipv6_route_errors_other.go
+@@ -0,0 +1,7 @@
++//go:build !windows
++
++package direct
++
++import "syscall"
++
++var xdialNoRouteErrors = []syscall.Errno{syscall.EHOSTUNREACH, syscall.ENETUNREACH}
+diff --git a/protocol/direct/xdial_ipv6_route_errors_windows.go b/protocol/direct/xdial_ipv6_route_errors_windows.go
+new file mode 100644
+index 0000000..aaa1763
+--- /dev/null
++++ b/protocol/direct/xdial_ipv6_route_errors_windows.go
+@@ -0,0 +1,11 @@
++package direct
++
++import (
++	"syscall"
++
++	"golang.org/x/sys/windows"
++)
++
++// Go's syscall.EHOSTUNREACH and ENETUNREACH are invented values on Windows;
++// Winsock reports its own.
++var xdialNoRouteErrors = []syscall.Errno{windows.WSAEHOSTUNREACH, windows.WSAENETUNREACH}
 diff --git a/protocol/direct/xdial_ipv6_route_test.go b/protocol/direct/xdial_ipv6_route_test.go
 new file mode 100644
-index 0000000..b564ca1
+index 0000000..8fa567f
 --- /dev/null
 +++ b/protocol/direct/xdial_ipv6_route_test.go
 @@ -0,0 +1,63 @@
@@ -99,13 +133,13 @@ index 0000000..b564ca1
 +		want        adapter.PreMatchAction
 +		dials       int
 +	}{
-+		{"no route", public, syscall.EHOSTUNREACH, adapter.PreMatchReject, 1},
-+		{"network unreachable", public, syscall.ENETUNREACH, adapter.PreMatchReject, 1},
++		{"no route", public, xdialNoRouteErrors[0], adapter.PreMatchReject, 1},
++		{"network unreachable", public, xdialNoRouteErrors[1], adapter.PreMatchReject, 1},
 +		{"routable", public, nil, adapter.PreMatchContinue, 1},
 +		{"inconclusive", public, syscall.EPERM, adapter.PreMatchContinue, 1},
-+		{"unique local", netip.MustParseAddr("fd00::2"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
-+		{"link local", netip.MustParseAddr("fe80::1"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
-+		{"ipv4", netip.MustParseAddr("192.0.2.1"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
++		{"unique local", netip.MustParseAddr("fd00::2"), xdialNoRouteErrors[0], adapter.PreMatchContinue, 0},
++		{"link local", netip.MustParseAddr("fe80::1"), xdialNoRouteErrors[0], adapter.PreMatchContinue, 0},
++		{"ipv4", netip.MustParseAddr("192.0.2.1"), xdialNoRouteErrors[0], adapter.PreMatchContinue, 0},
 +	} {
 +		t.Run(test.name, func(t *testing.T) {
 +			for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
@@ -118,76 +152,166 @@ index 0000000..b564ca1
 +	}
 +}
 diff --git a/route/route.go b/route/route.go
-index dbecb40..16c4307 100644
+index dbecb40..d5eb5a9 100644
 --- a/route/route.go
 +++ b/route/route.go
+@@ -169,7 +169,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 	if outboundHandler, isHandler := selectedOutbound.(adapter.ConnectionHandler); isHandler {
+ 		outboundHandler.NewConnection(ctx, conn, metadata, onClose)
+ 	} else {
+-		r.connection.NewConnection(ctx, selectedOutbound, conn, metadata, onClose)
++		r.connection.NewConnection(ctx, selectedOutbound, conn, metadata, r.xdialRememberUnroutable(metadata, selectedOutbound, onClose))
+ 	}
+ 	return nil
+ }
 @@ -335,6 +335,9 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  				continue
  			}
  			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
-+				if r.xdialRejectBeforeAccept(ctx, metadata, packetDestination, currentRuleIndex+1) {
++				if metadata.Network == N.NetworkTCP && r.xdialRefuseBeforeAccept(packetDestination) {
 +					return adapter.PreMatchResult{Action: adapter.PreMatchReject}
 +				}
  				return continueResult
  			}
  			if sniff.Skip(&metadata) || metadata.Protocol != "" {
+diff --git a/route/router.go b/route/router.go
+index 682111d..bb62071 100644
+--- a/route/router.go
++++ b/route/router.go
+@@ -48,6 +48,7 @@ type Router struct {
+ 	trackers          []adapter.ConnectionTracker
+ 	platformInterface adapter.PlatformInterface
+ 	started           bool
++	xdialUnroutable   xdialUnroutableTargets
+ }
+ 
+ func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
 diff --git a/route/xdial_prematch.go b/route/xdial_prematch.go
 new file mode 100644
-index 0000000..3f0a6cb
+index 0000000..961929d
 --- /dev/null
 +++ b/route/xdial_prematch.go
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,106 @@
 +package route
 +
 +import (
-+	"context"
++	"net/netip"
++	"sync"
++	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
-+	R "github.com/sagernet/sing-box/route/rule"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
 +)
 +
-+// xdialRejectBeforeAccept decides, before a TCP flow is accepted, whether the
-+// outbound that its address alone selects already knows it cannot be reached.
-+// Sniffing needs an accepted connection, so the usual pre-match stops there.
-+// Only a refusal by that outbound counts: every other outcome, including rules
-+// that need the sniffed domain or protocol, is left to normal routing.
-+func (r *Router) xdialRejectBeforeAccept(ctx context.Context, metadata adapter.InboundContext, packetDestination M.Socksaddr, nextRule int) bool {
-+	if metadata.Network != N.NetworkTCP || !packetDestination.IsIPv6() || metadata.Destination != packetDestination {
-+		return false
-+	}
-+	for _, rule := range r.rules[nextRule:] {
-+		metadata.ResetRuleCache()
-+		if !rule.Match(&metadata) {
-+			continue
++const (
++	xdialUnroutableLifetime = 10 * time.Second
++	xdialUnroutableLimit    = 1024
++)
++
++// xdialUnroutableTargets remembers public IPv6 targets that complete routing,
++// including sniffing, sent to an outbound with no route to them. Which Line owns
++// a flow is only known after it is accepted and sniffed, so the first attempt
++// always is; its immediate retries are refused instead of being accepted again.
++type xdialUnroutableTargets struct {
++	access  sync.Mutex
++	targets map[netip.AddrPort]xdialUnroutableTarget
++}
++
++type xdialUnroutableTarget struct {
++	outbound adapter.Outbound
++	expires  time.Time
++}
++
++func (t *xdialUnroutableTargets) add(target netip.AddrPort, outbound adapter.Outbound, now time.Time) {
++	t.access.Lock()
++	defer t.access.Unlock()
++	if len(t.targets) >= xdialUnroutableLimit {
++		for key, value := range t.targets {
++			if !now.Before(value.expires) {
++				delete(t.targets, key)
++			}
 +		}
-+		switch action := rule.Action().(type) {
-+		case *R.RuleActionSniff, *R.RuleActionResolve:
-+			// The destination is already an address.
-+		case *R.RuleActionRouteOptions:
-+			applyRouteOptionsOverride(&metadata, action)
-+		case *R.RuleActionRoute:
-+			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
-+			return r.preMatchFlow(ctx, &metadata, packetDestination, rule, action.Outbound).Action == adapter.PreMatchReject
-+		default:
++		if len(t.targets) >= xdialUnroutableLimit {
++			return
++		}
++	}
++	if t.targets == nil {
++		t.targets = make(map[netip.AddrPort]xdialUnroutableTarget)
++	}
++	t.targets[target] = xdialUnroutableTarget{outbound: outbound, expires: now.Add(xdialUnroutableLifetime)}
++}
++
++func (t *xdialUnroutableTargets) load(target netip.AddrPort, now time.Time) (adapter.Outbound, bool) {
++	t.access.Lock()
++	defer t.access.Unlock()
++	value, loaded := t.targets[target]
++	if loaded && !now.Before(value.expires) {
++		delete(t.targets, target)
++		return nil, false
++	}
++	return value.outbound, loaded
++}
++
++// xdialOutboundRefuses asks the outbound currently behind any groups whether it
++// can reach the target right now.
++func (r *Router) xdialOutboundRefuses(outbound adapter.Outbound, target netip.Addr) bool {
++	for range 8 {
++		group, isGroup := outbound.(adapter.OutboundGroup)
++		if !isGroup {
++			break
++		}
++		selected, loaded := r.outbound.Outbound(group.Now())
++		if !loaded {
 +			return false
 +		}
++		outbound = selected
 +	}
-+	return r.preMatchFlow(ctx, &metadata, packetDestination, nil, "").Action == adapter.PreMatchReject
++	flowOutbound, isFlowOutbound := outbound.(adapter.FlowOutbound)
++	return isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, target) == adapter.PreMatchReject
++}
++
++// xdialRememberUnroutable wraps onClose to record a flow that failed because the
++// outbound chosen by complete routing cannot reach the application's address.
++func (r *Router) xdialRememberUnroutable(metadata adapter.InboundContext, outbound adapter.Outbound, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {
++	if !metadata.Destination.IsIPv6() || metadata.RouteOriginalDestination.IsValid() || len(metadata.DestinationAddresses) > 0 {
++		return onClose
++	}
++	target := metadata.Destination.AddrPort()
++	return func(err error) {
++		if err != nil && r.xdialOutboundRefuses(outbound, target.Addr()) {
++			r.xdialUnroutable.add(target, outbound, time.Now())
++		}
++		if onClose != nil {
++			onClose(err)
++		}
++	}
++}
++
++// xdialRefuseBeforeAccept reports whether a new TCP flow only repeats a recorded
++// failure. The route is looked up again, so a network change or another group
++// selection takes effect at once.
++func (r *Router) xdialRefuseBeforeAccept(destination M.Socksaddr) bool {
++	if !destination.IsIPv6() {
++		return false
++	}
++	outbound, loaded := r.xdialUnroutable.load(destination.AddrPort(), time.Now())
++	return loaded && r.xdialOutboundRefuses(outbound, destination.Addr)
 +}
 diff --git a/route/xdial_prematch_test.go b/route/xdial_prematch_test.go
 new file mode 100644
-index 0000000..454338e
+index 0000000..414b52d
 --- /dev/null
 +++ b/route/xdial_prematch_test.go
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,138 @@
 +package route
 +
 +import (
 +	"context"
++	"errors"
 +	"net/netip"
 +	"testing"
++	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/log"
@@ -198,39 +322,36 @@ index 0000000..454338e
 +	"github.com/stretchr/testify/require"
 +)
 +
-+type xdialPreMatchRule struct {
-+	adapter.Rule
-+	prefix netip.Prefix
-+	action adapter.RuleAction
-+}
++type xdialPreMatchSniffRule struct{ adapter.Rule }
 +
-+func (r *xdialPreMatchRule) Match(metadata *adapter.InboundContext) bool {
-+	return !r.prefix.IsValid() || r.prefix.Contains(metadata.Destination.Addr)
-+}
-+func (r *xdialPreMatchRule) Action() adapter.RuleAction { return r.action }
-+func (r *xdialPreMatchRule) String() string             { return "" }
++func (xdialPreMatchSniffRule) Match(*adapter.InboundContext) bool { return true }
++func (xdialPreMatchSniffRule) Action() adapter.RuleAction         { return &R.RuleActionSniff{} }
++func (xdialPreMatchSniffRule) String() string                     { return "" }
 +
 +type xdialPreMatchOutbound struct {
 +	adapter.FlowOutbound
-+	tag    string
 +	action adapter.PreMatchAction
 +}
 +
-+func (o *xdialPreMatchOutbound) Type() string      { return "test" }
-+func (o *xdialPreMatchOutbound) Tag() string       { return o.tag }
-+func (o *xdialPreMatchOutbound) Network() []string { return []string{N.NetworkTCP, N.NetworkUDP} }
 +func (o *xdialPreMatchOutbound) PreMatchFlow(string, netip.Addr) adapter.PreMatchAction {
 +	return o.action
 +}
 +
-+type xdialPreMatchOutbounds struct {
-+	adapter.OutboundManager
-+	direct, company adapter.Outbound
++type xdialPreMatchGroup struct {
++	adapter.OutboundGroup
++	now string
 +}
 +
-+func (m *xdialPreMatchOutbounds) Default() adapter.Outbound { return m.direct }
++func (g *xdialPreMatchGroup) Now() string { return g.now }
++
++type xdialPreMatchOutbounds struct {
++	adapter.OutboundManager
++	outbounds map[string]adapter.Outbound
++}
++
 +func (m *xdialPreMatchOutbounds) Outbound(tag string) (adapter.Outbound, bool) {
-+	return m.company, tag == "company"
++	outbound, loaded := m.outbounds[tag]
++	return outbound, loaded
 +}
 +
 +type xdialPreMatchDNS struct{ adapter.DNSRouter }
@@ -241,39 +362,83 @@ index 0000000..454338e
 +
 +func (xdialPreMatchDNSTransports) FakeIP() adapter.FakeIPTransport { return nil }
 +
-+func TestXDialPreMatchRefusesOnlyWhatTheSelectedOutboundRefuses(t *testing.T) {
-+	router := &Router{
-+		ctx:          context.Background(),
-+		logger:       log.NewNOPFactory().NewLogger("router"),
-+		dns:          xdialPreMatchDNS{},
-+		dnsTransport: xdialPreMatchDNSTransports{},
-+		outbound: &xdialPreMatchOutbounds{
-+			direct:  &xdialPreMatchOutbound{tag: "direct", action: adapter.PreMatchReject},
-+			company: &xdialPreMatchOutbound{tag: "company", action: adapter.PreMatchContinue},
-+		},
-+		rules: []adapter.Rule{
-+			&xdialPreMatchRule{action: &R.RuleActionSniff{}},
-+			&xdialPreMatchRule{prefix: netip.MustParsePrefix("2001:db8:1::/48"), action: &R.RuleActionRoute{Outbound: "company"}},
-+			&xdialPreMatchRule{prefix: netip.MustParsePrefix("2001:db8:2::/48"), action: &R.RuleActionHijackDNS{}},
-+		},
++func TestXDialPreMatchRefusesOnlyRoutedFailures(t *testing.T) {
++	target := M.ParseSocksaddrHostPort("2001:db8::1", 443)
++	direct := &xdialPreMatchOutbound{}
++	company := &xdialPreMatchOutbound{action: adapter.PreMatchContinue}
++	group := &xdialPreMatchGroup{}
++	var router *Router
++	reset := func() {
++		direct.action = adapter.PreMatchReject
++		group.now = "direct"
++		router = &Router{
++			ctx:          context.Background(),
++			logger:       log.NewNOPFactory().NewLogger("router"),
++			dns:          xdialPreMatchDNS{},
++			dnsTransport: xdialPreMatchDNSTransports{},
++			outbound:     &xdialPreMatchOutbounds{outbounds: map[string]adapter.Outbound{"direct": direct, "company": company}},
++			rules:        []adapter.Rule{xdialPreMatchSniffRule{}},
++		}
 +	}
-+	for _, test := range []struct {
-+		name        string
-+		destination string
-+		want        adapter.PreMatchAction
-+	}{
-+		{"default outbound refuses", "2001:db8:ffff::1", adapter.PreMatchReject},
-+		{"another line still accepts", "2001:db8:1::1", adapter.PreMatchContinue},
-+		{"other actions need the accepted flow", "2001:db8:2::1", adapter.PreMatchContinue},
-+		{"ipv4 is untouched", "192.0.2.1", adapter.PreMatchContinue},
-+	} {
-+		t.Run(test.name, func(t *testing.T) {
-+			result := router.PreMatch(adapter.InboundContext{
-+				Network:     N.NetworkTCP,
-+				Source:      M.ParseSocksaddrHostPort("fd00::1", 50000),
-+				Destination: M.ParseSocksaddrHostPort(test.destination, 443),
-+			}, nil)
-+			require.Equal(t, test.want, result.Action)
-+		})
++	finish := func(metadata adapter.InboundContext, outbound adapter.Outbound, err error) {
++		closed := false
++		router.xdialRememberUnroutable(metadata, outbound, func(error) { closed = true })(err)
++		require.True(t, closed)
 +	}
++	preMatch := func(network string, destination M.Socksaddr) adapter.PreMatchAction {
++		return router.PreMatch(adapter.InboundContext{
++			Network: network, Source: M.ParseSocksaddrHostPort("fd00::1", 50000), Destination: destination,
++		}, nil).Action
++	}
++	flow := adapter.InboundContext{Destination: target}
++	failure := errors.New("no route")
++
++	reset()
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "ownership is unknown before sniffing")
++	finish(flow, direct, failure)
++	require.Equal(t, adapter.PreMatchReject, preMatch(N.NetworkTCP, target))
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, M.ParseSocksaddrHostPort("2001:db8::1", 8443)))
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, M.ParseSocksaddrHostPort("2001:db8::2", 443)))
++	direct.action = adapter.PreMatchContinue
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "the route came back")
++
++	reset()
++	finish(flow, company, failure)
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "a sniffed name selected another line")
++
++	reset()
++	finish(flow, direct, nil)
++	corrected := flow
++	corrected.RouteOriginalDestination = target
++	finish(corrected, direct, failure)
++	resolved := flow
++	resolved.DestinationAddresses = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
++	finish(resolved, direct, failure)
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "the application's address was not what failed")
++
++	reset()
++	finish(flow, group, failure)
++	require.Equal(t, adapter.PreMatchReject, preMatch(N.NetworkTCP, target))
++	group.now = "company"
++	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "the group selected another line")
++}
++
++func TestXDialUnroutableTargetsExpireAndStayBounded(t *testing.T) {
++	var targets xdialUnroutableTargets
++	now := time.Now()
++	address := func(index int) netip.AddrPort {
++		return netip.AddrPortFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 14: byte(index >> 8), 15: byte(index)}), 443)
++	}
++	for index := range xdialUnroutableLimit + 1 {
++		targets.add(address(index), nil, now)
++	}
++	require.Len(t, targets.targets, xdialUnroutableLimit)
++	later := now.Add(xdialUnroutableLifetime)
++	targets.add(address(xdialUnroutableLimit), nil, later)
++	require.Len(t, targets.targets, 1, "expired targets make room")
++	_, loaded := targets.load(address(xdialUnroutableLimit), later)
++	require.True(t, loaded)
++	_, loaded = targets.load(address(xdialUnroutableLimit), later.Add(xdialUnroutableLifetime))
++	require.False(t, loaded)
++	require.Empty(t, targets.targets)
 +}

@@ -143,7 +143,11 @@ func (r *packetIngressRouter) PreMatch(metadata adapter.InboundContext, first []
 	// Admit TCP/UDP to the complete sing-box flow router. An early decision from
 	// a different generation must not survive until NewConnectionEx. ICMP has
 	// no net.Conn path and retains sing-box's native Port/FlowTracker handling.
-	if metadata.Network != N.NetworkICMP {
+	// A refused TCP flow never reaches NewConnectionEx, so a refusal is final here
+	// and is the one early decision passed on. Public IPv6 is the only traffic
+	// the current generation can refuse for lack of an Underlay route.
+	refusable := metadata.Network == N.NetworkTCP && metadata.Destination.IsIPv6()
+	if metadata.Network != N.NetworkICMP && !refusable {
 		return adapter.PreMatchResult{Action: adapter.PreMatchContinue}
 	}
 	g := r.ingress.generation()
@@ -152,6 +156,12 @@ func (r *packetIngressRouter) PreMatch(metadata adapter.InboundContext, first []
 	}
 	defer g.calls.Done()
 	result := g.router.PreMatch(metadata, first)
+	if refusable {
+		if result.Action == adapter.PreMatchReject {
+			return result
+		}
+		return adapter.PreMatchResult{Action: adapter.PreMatchContinue}
+	}
 	if result.Action == adapter.PreMatchFlow {
 		original := result.NewTracker
 		result.NewTracker = func() tun.FlowTracker { return newPacketFlowTracker(g, original) }
