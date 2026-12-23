@@ -1,0 +1,279 @@
+diff --git a/protocol/direct/outbound.go b/protocol/direct/outbound.go
+index 1ade19f..2a95adb 100644
+--- a/protocol/direct/outbound.go
++++ b/protocol/direct/outbound.go
+@@ -243,6 +243,9 @@ func (h *Outbound) PreMatchFlow(network string, destination netip.Addr) adapter.
+ 	if network == N.NetworkICMP && h.icmpPort != nil {
+ 		return adapter.PreMatchFlow
+ 	}
++	if network != N.NetworkICMP && h.xdialPublicIPv6Unroutable(destination) {
++		return adapter.PreMatchReject
++	}
+ 	return adapter.PreMatchContinue
+ }
+ 
+diff --git a/protocol/direct/xdial_ipv6_route.go b/protocol/direct/xdial_ipv6_route.go
+new file mode 100644
+index 0000000..872da4c
+--- /dev/null
++++ b/protocol/direct/xdial_ipv6_route.go
+@@ -0,0 +1,30 @@
++package direct
++
++import (
++	"errors"
++	"net/netip"
++	"syscall"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// xdialPublicIPv6Unroutable reports whether the Underlay has no route at all to
++// a public IPv6 destination. A TUN always offers IPv6 to applications, so on an
++// IPv4-only network the flow would otherwise be accepted, fail to dial and be
++// closed; applications read that as a dropped connection and reconnect at once.
++//
++// Connecting a UDP socket asks the kernel for a route through the same bound
++// interface as a real dial and sends no packet. It is asked for every new flow,
++// so a network change needs no invalidation. Any other failure is inconclusive.
++func (h *Outbound) xdialPublicIPv6Unroutable(destination netip.Addr) bool {
++	if !destination.Is6() || destination.Is4In6() || !destination.IsGlobalUnicast() || destination.IsPrivate() {
++		return false
++	}
++	conn, err := h.dialer.DialContext(h.ctx, N.NetworkUDP, M.SocksaddrFrom(destination, 443))
++	if err == nil {
++		conn.Close()
++		return false
++	}
++	return errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
++}
+diff --git a/protocol/direct/xdial_ipv6_route_test.go b/protocol/direct/xdial_ipv6_route_test.go
+new file mode 100644
+index 0000000..b564ca1
+--- /dev/null
++++ b/protocol/direct/xdial_ipv6_route_test.go
+@@ -0,0 +1,63 @@
++package direct
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"os"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/stretchr/testify/require"
++)
++
++type xdialRouteDialer struct {
++	dialer.ParallelInterfaceDialer
++	err   error
++	dials int
++}
++
++func (d *xdialRouteDialer) DialContext(_ context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
++	d.dials++
++	if network != N.NetworkUDP {
++		return nil, os.ErrInvalid
++	}
++	if d.err != nil {
++		return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", d.err)}
++	}
++	conn, peer := net.Pipe()
++	peer.Close()
++	return conn, nil
++}
++
++func TestXDialRejectsPublicIPv6WithoutUnderlayRoute(t *testing.T) {
++	public := netip.MustParseAddr("2001:db8::1")
++	for _, test := range []struct {
++		name        string
++		destination netip.Addr
++		err         error
++		want        adapter.PreMatchAction
++		dials       int
++	}{
++		{"no route", public, syscall.EHOSTUNREACH, adapter.PreMatchReject, 1},
++		{"network unreachable", public, syscall.ENETUNREACH, adapter.PreMatchReject, 1},
++		{"routable", public, nil, adapter.PreMatchContinue, 1},
++		{"inconclusive", public, syscall.EPERM, adapter.PreMatchContinue, 1},
++		{"unique local", netip.MustParseAddr("fd00::2"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
++		{"link local", netip.MustParseAddr("fe80::1"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
++		{"ipv4", netip.MustParseAddr("192.0.2.1"), syscall.EHOSTUNREACH, adapter.PreMatchContinue, 0},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++				routeDialer := &xdialRouteDialer{err: test.err}
++				outbound := &Outbound{ctx: context.Background(), dialer: routeDialer}
++				require.Equal(t, test.want, outbound.PreMatchFlow(network, test.destination))
++				require.Equal(t, test.dials, routeDialer.dials)
++			}
++		})
++	}
++}
+diff --git a/route/route.go b/route/route.go
+index dbecb40..16c4307 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -335,6 +335,9 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+ 				continue
+ 			}
+ 			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
++				if r.xdialRejectBeforeAccept(ctx, metadata, packetDestination, currentRuleIndex+1) {
++					return adapter.PreMatchResult{Action: adapter.PreMatchReject}
++				}
+ 				return continueResult
+ 			}
+ 			if sniff.Skip(&metadata) || metadata.Protocol != "" {
+diff --git a/route/xdial_prematch.go b/route/xdial_prematch.go
+new file mode 100644
+index 0000000..3f0a6cb
+--- /dev/null
++++ b/route/xdial_prematch.go
+@@ -0,0 +1,39 @@
++package route
++
++import (
++	"context"
++
++	"github.com/sagernet/sing-box/adapter"
++	R "github.com/sagernet/sing-box/route/rule"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// xdialRejectBeforeAccept decides, before a TCP flow is accepted, whether the
++// outbound that its address alone selects already knows it cannot be reached.
++// Sniffing needs an accepted connection, so the usual pre-match stops there.
++// Only a refusal by that outbound counts: every other outcome, including rules
++// that need the sniffed domain or protocol, is left to normal routing.
++func (r *Router) xdialRejectBeforeAccept(ctx context.Context, metadata adapter.InboundContext, packetDestination M.Socksaddr, nextRule int) bool {
++	if metadata.Network != N.NetworkTCP || !packetDestination.IsIPv6() || metadata.Destination != packetDestination {
++		return false
++	}
++	for _, rule := range r.rules[nextRule:] {
++		metadata.ResetRuleCache()
++		if !rule.Match(&metadata) {
++			continue
++		}
++		switch action := rule.Action().(type) {
++		case *R.RuleActionSniff, *R.RuleActionResolve:
++			// The destination is already an address.
++		case *R.RuleActionRouteOptions:
++			applyRouteOptionsOverride(&metadata, action)
++		case *R.RuleActionRoute:
++			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
++			return r.preMatchFlow(ctx, &metadata, packetDestination, rule, action.Outbound).Action == adapter.PreMatchReject
++		default:
++			return false
++		}
++	}
++	return r.preMatchFlow(ctx, &metadata, packetDestination, nil, "").Action == adapter.PreMatchReject
++}
+diff --git a/route/xdial_prematch_test.go b/route/xdial_prematch_test.go
+new file mode 100644
+index 0000000..454338e
+--- /dev/null
++++ b/route/xdial_prematch_test.go
+@@ -0,0 +1,95 @@
++package route
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	R "github.com/sagernet/sing-box/route/rule"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++type xdialPreMatchRule struct {
++	adapter.Rule
++	prefix netip.Prefix
++	action adapter.RuleAction
++}
++
++func (r *xdialPreMatchRule) Match(metadata *adapter.InboundContext) bool {
++	return !r.prefix.IsValid() || r.prefix.Contains(metadata.Destination.Addr)
++}
++func (r *xdialPreMatchRule) Action() adapter.RuleAction { return r.action }
++func (r *xdialPreMatchRule) String() string             { return "" }
++
++type xdialPreMatchOutbound struct {
++	adapter.FlowOutbound
++	tag    string
++	action adapter.PreMatchAction
++}
++
++func (o *xdialPreMatchOutbound) Type() string      { return "test" }
++func (o *xdialPreMatchOutbound) Tag() string       { return o.tag }
++func (o *xdialPreMatchOutbound) Network() []string { return []string{N.NetworkTCP, N.NetworkUDP} }
++func (o *xdialPreMatchOutbound) PreMatchFlow(string, netip.Addr) adapter.PreMatchAction {
++	return o.action
++}
++
++type xdialPreMatchOutbounds struct {
++	adapter.OutboundManager
++	direct, company adapter.Outbound
++}
++
++func (m *xdialPreMatchOutbounds) Default() adapter.Outbound { return m.direct }
++func (m *xdialPreMatchOutbounds) Outbound(tag string) (adapter.Outbound, bool) {
++	return m.company, tag == "company"
++}
++
++type xdialPreMatchDNS struct{ adapter.DNSRouter }
++
++func (xdialPreMatchDNS) LookupReverseMapping(netip.Addr) (string, bool) { return "", false }
++
++type xdialPreMatchDNSTransports struct{ adapter.DNSTransportManager }
++
++func (xdialPreMatchDNSTransports) FakeIP() adapter.FakeIPTransport { return nil }
++
++func TestXDialPreMatchRefusesOnlyWhatTheSelectedOutboundRefuses(t *testing.T) {
++	router := &Router{
++		ctx:          context.Background(),
++		logger:       log.NewNOPFactory().NewLogger("router"),
++		dns:          xdialPreMatchDNS{},
++		dnsTransport: xdialPreMatchDNSTransports{},
++		outbound: &xdialPreMatchOutbounds{
++			direct:  &xdialPreMatchOutbound{tag: "direct", action: adapter.PreMatchReject},
++			company: &xdialPreMatchOutbound{tag: "company", action: adapter.PreMatchContinue},
++		},
++		rules: []adapter.Rule{
++			&xdialPreMatchRule{action: &R.RuleActionSniff{}},
++			&xdialPreMatchRule{prefix: netip.MustParsePrefix("2001:db8:1::/48"), action: &R.RuleActionRoute{Outbound: "company"}},
++			&xdialPreMatchRule{prefix: netip.MustParsePrefix("2001:db8:2::/48"), action: &R.RuleActionHijackDNS{}},
++		},
++	}
++	for _, test := range []struct {
++		name        string
++		destination string
++		want        adapter.PreMatchAction
++	}{
++		{"default outbound refuses", "2001:db8:ffff::1", adapter.PreMatchReject},
++		{"another line still accepts", "2001:db8:1::1", adapter.PreMatchContinue},
++		{"other actions need the accepted flow", "2001:db8:2::1", adapter.PreMatchContinue},
++		{"ipv4 is untouched", "192.0.2.1", adapter.PreMatchContinue},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			result := router.PreMatch(adapter.InboundContext{
++				Network:     N.NetworkTCP,
++				Source:      M.ParseSocksaddrHostPort("fd00::1", 50000),
++				Destination: M.ParseSocksaddrHostPort(test.destination, 443),
++			}, nil)
++			require.Equal(t, test.want, result.Action)
++		})
++	}
++}
