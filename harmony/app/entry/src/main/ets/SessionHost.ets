@@ -12,6 +12,8 @@ import { SessionChannel } from './SessionChannel';
 export class ViewState {
   title: string = '正在核对会话';
   connected: boolean = false;
+  // A status poll without a snapshot cannot establish that the VPN stopped.
+  reconciling: boolean = false;
   dialPhase: string = 'idle';
   switching: number = 0;
   reconnect: number = 0;
@@ -235,6 +237,7 @@ export class SessionHost {
       view.dialPhase = 'connected';
     }
     view.connected = state?.phase === 'connected';
+    view.reconciling = !state && !!this.generation && !this.stopping;
     view.canStart = this.ready && !this.busy && !this.generation;
     view.canStop = !this.busy && !!this.generation;
     this.view = view;

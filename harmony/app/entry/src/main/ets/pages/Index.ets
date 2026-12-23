@@ -32,7 +32,7 @@ struct Index {
   @State sheet: SettingsSheet = SettingsSheet.Resources;
   @State egress: EgressResult = new EgressResult();
   private history: SessionHistory = new SessionHistory();
-  @State editing: boolean = false;
+  @State @Watch('editingChanged') editing: boolean = false;
   @State pane: Pane = Pane.Home;
   @State widthVp: number = 390;
   @State heightVp: number = 800;
@@ -93,7 +93,11 @@ struct Index {
   private sheetChanged(): void {
     if (!this.sheetVisible) this.editingWifi = new WifiShortcut();
     // A network update while a sheet was open retired the old reason.
-    if (!this.sheetVisible && this.pane === Pane.Home) this.scheduleSurvey(0);
+    if (!this.sheetVisible && (this.session.connected || this.pane === Pane.Home)) this.scheduleSurvey(0);
+  }
+
+  private editingChanged(): void {
+    if (!this.editing && this.session.connected && this.sheetVisible && !this.editingWifi.ssid) this.scheduleSurvey(0);
   }
 
   private locationChanged(): void {
@@ -115,8 +119,10 @@ struct Index {
     this.surveyDeferred = this.session.switching > 0;
     const revision = this.networkRevision;
     const current = (): boolean => this.networkRevision === revision && this.automatic && !this.busy && this.net.index > 0 && !this.error &&
-      !this.session.switching && !this.session.reconnect && !this.sheetVisible &&
-      this.pane === Pane.Home && (connected ? this.session.connected : this.visible && this.session.canStart);
+      !this.session.switching && !this.session.reconnect &&
+      (connected ? this.session.connected && !this.editing &&
+        !(this.sheetVisible && (this.editingWifi.ssid !== '' || this.sheet === SettingsSheet.Account)) :
+        this.visible && this.pane === Pane.Home && !this.sheetVisible && this.session.canStart);
     const hint = (zh: string, en: string): void => {
       if (current()) this.autoHint = this.lang === 'en' ? en : zh;
     };
@@ -225,6 +231,23 @@ struct Index {
     }
   }
 
+  private sessionChanged(state: ViewState): void {
+    this.history.observe(state.title, Date.now());
+    const connectedChanged = this.session.connected !== state.connected;
+    const ready = !this.session.canStart && state.canStart;
+    // A late switch reply can follow one or more snapshot-free status updates.
+    const lost = (this.session.connected || this.session.reconciling) && !state.connected && !state.reconciling;
+    if (ready || lost) this.routing.disconnected(this.context());
+    this.session = state;
+    if (state.connected && !state.switching) this.routing.confirm(state.scenarios.selected);
+    if (connectedChanged || ready || (this.surveyDeferred && !state.switching)) {
+      this.surveyDeferred = false;
+      this.scheduleSurvey();
+    }
+    if (ready && !this.busy) this.refresh();
+    this.tryLaunch();
+  }
+
   aboutToAppear(): void {
     const ctx = this.getUIContext().getHostContext()!;
     this.dir = ctx.filesDir;
@@ -241,20 +264,7 @@ struct Index {
     } catch {
       this.notice = this.lang === 'en' ? 'Using the default speed unit' : '无法读取偏好，已使用默认速率单位';
     }
-    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => {
-      this.history.observe(state.title, Date.now());
-      const connectedChanged = this.session.connected !== state.connected;
-      const ready = !this.session.canStart && state.canStart;
-      if (ready || (connectedChanged && !state.connected)) this.routing.disconnected(this.context());
-      this.session = state;
-      if (state.connected && !state.switching) this.routing.confirm(state.scenarios.selected);
-      if (connectedChanged || ready || (this.surveyDeferred && !state.switching)) {
-        this.surveyDeferred = false;
-        this.scheduleSurvey();
-      }
-      if (ready && !this.busy) this.refresh();
-      this.tryLaunch();
-    });
+    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => this.sessionChanged(state));
     this.host.automatic = this.automatic;
     this.host.onProbe = (result: EgressResult) => { this.egress = result; };
     this.busy = true;

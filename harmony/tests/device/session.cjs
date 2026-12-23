@@ -222,8 +222,12 @@ async function open() {
   assert.doesNotMatch(api.diagnosticReport(view), /切换失败|保留原场景/);
   assert.match(api.diagnosticReport(view), /场景序号：1/);
   host.select(2);
+  reply(JSON.stringify({ generation: current, request: '' }));
+  assert.equal(view.reconciling, true, 'unsolicited change requests a snapshot, not a disconnect');
+  assert.equal(view.connected, false);
   const switched = { ticket: 'three', scenarios: { labels: ['A', 'B'], selected: 2 } };
   sample(3668500, 150, 300, switched);
+  assert.equal(view.reconciling, false);
   assert.equal(view.scenarios.selected, 2);
   assert.equal(view.up, '—');
   tick(1000);
@@ -267,7 +271,14 @@ async function open() {
   host.hide();
   host.select(1, true);
   assert.equal(query.selection, 1);
+  processes.push('app:vpn');
+  await tick(2000);
+  assert.equal(view.reconciling, true, 'a slow automatic switch has no final result yet');
+  assert.equal(view.canStart, false);
+  await tick(5000);
+  processes.pop();
   sample(3679500, 400, 950, {ticket: 'four'});
+  assert.equal(view.reconciling, false);
   await flushAlerts();
   assert.equal(view.scenarios.selected, 1);
   assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);

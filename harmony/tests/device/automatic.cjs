@@ -3,7 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require(process.argv[2]);
 function load(name, imports = {}, clock = globalThis) {
-  const source = fs.readFileSync('harmony/app/entry/src/main/ets/' + name + '.ets', 'utf8');
+  let source = fs.readFileSync('harmony/app/entry/src/main/ets/' + name + '.ets', 'utf8');
+  if (name === 'pages/Index') {
+    // Run the actual controller methods without ArkUI decorators or the view builder.
+    source = source.split('  @Builder')[0].replace('@Entry\n@Component\nstruct Index', 'export class Index')
+      .replace(/@(State|Provide|Watch\('[^']+'\)) /g, '') + '}';
+  }
   const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
@@ -158,7 +163,55 @@ async function testCountrySurvey() {
   assert.equal(timers.size, 0);
   assert.ok(requests.every(r => r.url === cf || r.url === apple));
 }
+async function testPageRouting() {
+  const Pane = {Home: 0, General: 1};
+  const SettingsSheet = {Resources: 1, Diagnostics: 2, Account: 3};
+  const {Index} = load('pages/Index', {...modules, Pane, SettingsSheet, Option: {}, enabled: () => false});
+  const connected = {connected: true, scenarios: {selected: 1}};
+  const ctx = {};
+  const create = () => {
+    const routing = new AutomaticRouting();
+    const page = Object.assign(Object.create(Index.prototype), {
+      routing, saved, session: connected, pane: Pane.General, automatic: true, visible: true,
+      net: {type: 'wifi', index: 2, netId: 1}, networkRevision: 1, editingWifi: new auto.WifiShortcut(),
+      history: {observe() {}}, context: () => ctx, host: {}, refresh() {}, tryLaunch() {},
+      choose: async index => { page.sessionChanged({...connected, switching: index}); },
+      scheduleSurvey() { this.networkRevision++; routing.invalidate(); }
+    });
+    return page;
+  };
+  for (const visible of [true, false]) {
+    const page = create();
+    page.visible = visible;
+    await page.survey();
+    assert.equal(page.session.switching, 2, 'connected settings allow foreground and background selection');
+    const network = page.routing.pendingNetwork;
+    page.sessionChanged({connected: false, reconciling: true});
+    page.sessionChanged({connected: false, reconciling: true});
+    page.sessionChanged({connected: true, scenarios: {selected: 2}});
+    assert.equal(page.routing.guard.allows('A', network, true, Date.now()), false, 'late confirmation records departure');
+    page.routing.stop(ctx);
+  }
+  for (const result of [{connected: false, canStart: true}, connected]) {
+    const page = create();
+    await page.survey();
+    const network = page.routing.pendingNetwork;
+    page.sessionChanged({connected: false, reconciling: true});
+    page.sessionChanged(result);
+    page.sessionChanged({connected: true, scenarios: {selected: 2}});
+    assert.equal(page.routing.guard.allows('A', network, true, Date.now()), true, 'failed or stopped switches do not count');
+    page.routing.stop(ctx);
+  }
+  for (const paused of [{editing: true, sheetVisible: true}, {sheetVisible: true, sheet: SettingsSheet.Account},
+    {sheetVisible: true, editingWifi: {ssid: 'Office'}}, {session: {connected: false, canStart: true}}]) {
+    const page = Object.assign(create(), paused);
+    await page.survey();
+    assert.ok(!page.session.switching, 'editing and offline settings do not switch');
+    page.routing.stop(ctx);
+  }
+}
 async function run() {
+  await testPageRouting();
   await testCountrySurvey();
   let permission = false, listener, changes = 0;
   const reads = [];
