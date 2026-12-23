@@ -874,6 +874,56 @@ class DelegatedDecisionTests(TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn("授权后的唯一一次重新审核", sent[0]["params"]["message"])
 
+    def test_widening_delegated_scope_rewakes_previously_woken_hand_offs_once(self):
+        wait = _review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z")
+        label = ["review:needs-maintainer"]
+        runs = [{"id": 9, "name": "CI", "created_at": "2026-12-01T10:00:00Z"}]
+        cases = (
+            ("product hand-off", _make_pr(reviews=[wait], labels=label), {}),
+            ("sensitive fork CI", _make_pr(labels=label, checks=[], reviews=[]),
+             dict(action_required_runs=runs, changed_files=["android/app/build.gradle"])),
+        )
+        for name, pr, kwargs in cases:
+            with self.subTest(case=name):
+                # Prior v1 delegated wake used boolean True; non-delegated fingerprints stay untouched.
+                with mock.patch.object(scan, "DELEGATED_SCOPE_VERSION", True):
+                    off_v1 = _evaluate_pr(pr, now=NOW, delegated=False, **kwargs)
+                    on_v1 = _evaluate_pr(pr, now=NOW, delegated=True, **kwargs)
+                off_v2 = _evaluate_pr(pr, now=NOW, delegated=False, **kwargs)
+                on_v2 = _evaluate_pr(pr, now=NOW, delegated=True, **kwargs)
+                self.assertEqual(off_v1["fingerprint"], off_v2["fingerprint"])
+                self.assertNotEqual(on_v1["fingerprint"], on_v2["fingerprint"])
+                self.assertFalse(on_v2["retryable"])
+
+                client, _ = _make_mock_client(3)
+                with sqlite3.connect(":memory:") as db:
+                    watch.init_db(db)
+                    self.assertEqual(
+                        watch.process_report(db, client, {"scanned_at": NOW.isoformat(), "prs": [on_v1]}, ROOT)["dispatched"],
+                        [72],
+                    )
+                    # Repeated v1 scan is skipped.
+                    self.assertEqual(
+                        watch.process_report(
+                            db, client, {"scanned_at": (NOW + timedelta(minutes=45)).isoformat(), "prs": [on_v1]}, ROOT
+                        )["dispatched"],
+                        [],
+                    )
+                    # Rule upgrade to v2 re-dispatches the same head SHA exactly once.
+                    self.assertEqual(
+                        watch.process_report(
+                            db, client, {"scanned_at": (NOW + timedelta(minutes=60)).isoformat(), "prs": [on_v2]}, ROOT
+                        )["dispatched"],
+                        [72],
+                    )
+                    # Subsequent v2 scans stay silent.
+                    self.assertEqual(
+                        watch.process_report(
+                            db, client, {"scanned_at": (NOW + timedelta(minutes=120)).isoformat(), "prs": [on_v2]}, ROOT
+                        )["dispatched"],
+                        [],
+                    )
+
     def test_prompt_decides_instead_of_asking_only_when_delegated(self):
         for delegated in (False, True):
             item = _evaluate_pr(_make_pr(), now=NOW, delegated=delegated)

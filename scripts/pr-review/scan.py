@@ -90,6 +90,9 @@ VALID_EXTERNAL_PR_POLICIES = frozenset({"hold", "close", "review"})
 DEFAULT_EXTERNAL_PR_POLICY = "hold"
 EXTERNAL_NOTICE_MARKER = "<!-- xdial-external-notice -->"
 
+# Bump when widening delegated_decisions scope so previously handed-off PRs re-evaluate once.
+DELEGATED_SCOPE_VERSION = 2
+
 MERGEABILITY_SENSITIVE_ACTIONS = frozenset(
     {
         "ready_to_merge",
@@ -1783,7 +1786,7 @@ def evaluate_pr(
         "sla_kinds": sla_kinds,
     }
     if wake_once:
-        fingerprint_payload["delegated_wake"] = True
+        fingerprint_payload["delegated_wake"] = DELEGATED_SCOPE_VERSION
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
