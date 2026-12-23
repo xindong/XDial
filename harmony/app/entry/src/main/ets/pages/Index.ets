@@ -71,7 +71,10 @@ struct Index {
     this.autoHint = '';
     this.wifi = new WifiShortcut();
     if (this.host) this.host.automatic = on;
-    if (!on) ++this.networkRevision;
+    if (!on) {
+      ++this.networkRevision;
+      this.host?.clearSuggestion();
+    }
     if (on) this.scheduleSurvey(0);
     else this.routing.stop(this.context());
     return true;
@@ -80,6 +83,12 @@ struct Index {
   private scheduleSurvey(delay: number = 800): void {
     if (!this.automatic) return;
     ++this.networkRevision;
+    this.host?.clearSuggestion();
+    if (this.session.autoSuggestion) {
+      this.session.reconnect = 0;
+      this.session.reconnectTicket = '';
+      this.session.autoSuggestion = false;
+    }
     // The VPN snapshot can disappear before the saved selection is reloaded.
     // Retire the old reason immediately.
     this.autoHint = '';
@@ -109,7 +118,7 @@ struct Index {
   }
 
   private async survey(): Promise<void> {
-    if (!this.automatic || !this.host || this.busy) return;
+    if (!this.automatic || !this.host || this.busy || this.session.reconciling) return;
     if (!this.saved.scenarios.length) {
       this.autoHint = '';
       this.routing.stop(this.context());
@@ -119,7 +128,7 @@ struct Index {
     this.surveyDeferred = this.session.switching > 0;
     const revision = this.networkRevision;
     const current = (): boolean => this.networkRevision === revision && this.automatic && !this.busy && this.net.index > 0 && !this.error &&
-      !this.session.switching && !this.session.reconnect &&
+      !this.session.switching && (!this.session.reconnect || this.session.autoSuggestion) &&
       (connected ? this.session.connected && !this.editing &&
         !(this.sheetVisible && (this.editingWifi.ssid !== '' || this.sheet === SettingsSheet.Account)) :
         this.visible && this.pane === Pane.Home && !this.sheetVisible && this.session.canStart);
@@ -143,7 +152,8 @@ struct Index {
           await this.choose(index, true, revision);
           return connected ? this.session.switching === index || this.session.scenarios.selected === index :
             this.saved.scenarios[index - 1]?.id === this.saved.selected;
-        }, this.net, wifi => { if (current()) this.wifi = wifi; });
+        }, this.net, wifi => { if (current()) this.wifi = wifi; },
+        id => { if (current()) this.host?.offerSuggestion(id); });
       if (current()) this.lastSurvey = Date.now();
     } catch {
       hint('自动选择失败，保留当前场景', 'Could not select a scenario automatically.');
@@ -239,8 +249,9 @@ struct Index {
     const lost = (this.session.connected || this.session.reconciling) && !state.connected && !state.reconciling;
     if (ready || lost) this.routing.disconnected(this.context());
     this.session = state;
-    if (state.connected && !state.switching) this.routing.confirm(state.scenarios.selected);
-    if (connectedChanged || ready || (this.surveyDeferred && !state.switching)) {
+    const result = state.completed;
+    if (result && result.automatic) this.routing.confirm(state.scenarios.selected, result.outcome, result.id);
+    if (connectedChanged || ready || result?.outcome === 'reconnect' || (this.surveyDeferred && !state.switching)) {
       this.surveyDeferred = false;
       this.scheduleSurvey();
     }
@@ -348,6 +359,7 @@ struct Index {
   private dial(redialTarget: number = 0): void {
     this.autoStart = false;
     if (!this.canDial()) return;
+    if (this.session.canStop) this.routing.disconnected(this.context());
     this.routing.invalidate();
     this.notice = '';
     if (this.session.canStop) this.host?.stop();

@@ -80,8 +80,10 @@ const saved = {places: [office], version: new Uint8Array([1]), scenarios: [{id:'
 const modules = {
   ...auto, ...location, loadSessionProfile: async () => ({version: saved.version, profile:'fixture'}),
   default: {document(raw, action, json) {
+    if (action === 'switch_retry') return String([2000,5000,10000][Number(json)] ?? 0);
     assert.equal(action, 'auto_pick');
     const seen = JSON.parse(json);
+    if (seen.ssid === 'Third') return '{"scenario_id":"C","reason":"wifi"}';
     if (seen.ssid === 'Office') return '{"scenario_id":"B","reason":"wifi"}';
     if (seen.country === 'DE') return '{}';
     return seen.country ? '{"scenario_id":"A","reason":"country"}' : '{"needs_country":true}';
@@ -166,7 +168,7 @@ async function testCountrySurvey() {
 async function testPageRouting() {
   const Pane = {Home: 0, General: 1};
   const SettingsSheet = {Resources: 1, Diagnostics: 2, Account: 3};
-  const {Index} = load('pages/Index', {...modules, Pane, SettingsSheet, Option: {}, enabled: () => false});
+  const {Index} = load('pages/Index', {...modules, Pane, SettingsSheet, Option: {}, enabled: () => false, setOption() {}});
   const connected = {connected: true, scenarios: {selected: 1}};
   const ctx = {};
   const create = () => {
@@ -180,6 +182,111 @@ async function testPageRouting() {
     });
     return page;
   };
+  // Exercise the page debounce and the real routing scheduler with a virtual clock.
+  const now = Date.now;
+  let time = 1000, serial = 0;
+  const jobs = new Map();
+  const clock = {
+    setTimeout(fn, ms) { jobs.set(++serial, {at: time + ms, fn}); return serial; },
+    clearTimeout(id) { jobs.delete(id); }
+  };
+  const advance = async ms => {
+    const end = time + ms;
+    for (;;) {
+      const next = [...jobs].sort((a,b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      jobs.delete(next[0]);
+      time = next[1].at;
+      next[1].fn();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    time = end;
+  };
+  const makeScheduled = () => {
+    const page = create();
+    page.routing = new (load('AutomaticRouting', modules, clock).AutomaticRouting)();
+    delete page.scheduleSurvey;
+    page.host = {clearSuggestion() { page.session.reconnect = 0; }, offerSuggestion(id) {
+      page.session = {...page.session, autoSuggestion: true, reconnect: 2, reconnectTicket: id};
+    }};
+    page.saved = {...saved, scenarios: [...saved.scenarios, {id:'C'}]};
+    page.session = {...connected};
+    page.attempts = [];
+    page.choose = async index => {
+      page.attempts.push(index);
+      page.sessionChanged({...connected, switching: index});
+    };
+    return page;
+  };
+  const finish = (page, outcome) => {
+    page.sessionChanged({connected:false, reconciling:true});
+    page.sessionChanged({...connected, completed:{id:'B', target:2, automatic:true, outcome}});
+  };
+  try {
+    Date.now = () => time;
+    for (const outcome of ['failed', 'transient']) {
+      const page = makeScheduled();
+      await page.survey();
+      const delays = outcome === 'failed' ? [] : [2000,5000,10000];
+      for (const [i, delay] of delays.entries()) {
+        finish(page, outcome);
+        await advance(800);
+        assert.equal(page.session.scenarios.selected, 1);
+        assert.equal(page.attempts.length, i+1, 'status reconciliation must not bypass backoff');
+        await advance(delay);
+        assert.equal(page.attempts.length, i+2);
+      }
+      finish(page, outcome);
+      for (let n = 0; n < 8; n++) {
+        page.sessionChanged({connected:false, reconciling:true});
+        page.sessionChanged({...connected});
+        await advance(60000);
+      }
+      assert.equal(page.attempts.length, delays.length+1, 'no new budget on repeated snapshots');
+      assert.equal(page.session.scenarios.selected, 1);
+      saved.version[0]++;
+      await page.survey();
+      assert.equal(page.attempts.length, delays.length+2, 'changed profile starts a fresh intent');
+      page.routing.stop(ctx);
+    }
+    for (const stop of ['toggle', 'disconnect']) {
+      const page = makeScheduled();
+      await page.survey();
+      finish(page, 'transient');
+      if (stop === 'toggle') page.toggleAuto(false);
+      else {
+        page.canDial = () => true;
+        page.session.canStop = true;
+        page.host.stop = () => page.sessionChanged({connected:false,canStart:true});
+        page.manualDial();
+      }
+      await advance(90000);
+      assert.deepEqual(page.attempts, [2]);
+      page.routing.stop(ctx);
+    }
+    const slow = makeScheduled();
+    await slow.survey();
+    const identity = slow.routing.pendingNetwork;
+    slow.sessionChanged({connected:false, reconciling:true});
+    slow.sessionChanged({...connected, switching:2});
+    await advance(12000);
+    assert.deepEqual(slow.attempts, [2], 'old snapshots do not resubmit a pending candidate');
+    slow.sessionChanged({connected:true, scenarios:{selected:2}, completed:{automatic:true, id:'slow', outcome:'committed'}});
+    assert.equal(slow.routing.guard.allows('A', identity, true, time+599999), false);
+    assert.equal(slow.routing.guard.allows('A', identity, true, time+600001), true);
+    slow.routing.stop(ctx);
+    const page = makeScheduled();
+    await page.survey();
+    finish(page, 'reconnect');
+    await advance(800);
+    assert.equal(page.session.reconnect, 2);
+    ssid = 'Third';
+    page.scheduleSurvey();
+    assert.equal(page.session.reconnect, 0);
+    await advance(800);
+    assert.deepEqual(page.attempts, [2,3], 'new Wi-Fi supersedes the unconfirmed B');
+    page.routing.stop(ctx);
+  } finally { Date.now = now; ssid = 'Office'; }
   for (const visible of [true, false]) {
     const page = create();
     page.visible = visible;
@@ -188,11 +295,14 @@ async function testPageRouting() {
     const network = page.routing.pendingNetwork;
     page.sessionChanged({connected: false, reconciling: true});
     page.sessionChanged({connected: false, reconciling: true});
-    page.sessionChanged({connected: true, scenarios: {selected: 2}});
+    page.sessionChanged({...connected, switching: 2});
+    await page.survey();
+    assert.equal(page.routing.pending, 2);
+    page.sessionChanged({connected: true, scenarios: {selected: 2}, completed: {id:'pick', automatic:true, outcome:'committed'}});
     assert.equal(page.routing.guard.allows('A', network, true, Date.now()), false, 'late confirmation records departure');
     page.routing.stop(ctx);
   }
-  for (const result of [{connected: false, canStart: true}, connected]) {
+  for (const result of [{connected: false, canStart: true}, {...connected, completed: {id:'pick', automatic:true, outcome:'failed'}}]) {
     const page = create();
     await page.survey();
     const network = page.routing.pendingNetwork;
@@ -275,7 +385,7 @@ async function run() {
   assert.deepEqual(selections, [2]);
   assert.equal(directCalls, 0);
   assert.deepEqual(hints, [''], 'no target reason until commit');
-  routing.confirm(2);
+  routing.confirm(2, 'committed', 'pick');
   assert.match(hints.at(-1), /Wi-Fi/);
   ssid = '';
   await check(2);
@@ -287,7 +397,7 @@ async function run() {
   await check(2);
   assert.equal(directCalls, 1);
   assert.deepEqual(selections, [2,1], 'a different identity can return immediately');
-  routing.confirm(1);
+  routing.confirm(1, 'committed', 'pick');
   routing.stop(ctx);
   net.netId++;
   const pending = check(2, () => new Promise(resolve => {delayed = resolve;}));
@@ -315,12 +425,12 @@ async function run() {
   await check(2);
   assert.equal(shortcuts.at(-1).owner, 'B', 'Wi-Fi owner remains independent of the nearby place');
   assert.equal(selections.at(-1), 1, 'place beats conflicting Wi-Fi');
-  routing.confirm(1);
+  routing.confirm(1, 'committed', 'pick');
   assert.match(hints.at(-1), /地点/);
   routing.stop(ctx);
   await check(1);
   routing.invalidate();
-  routing.confirm(2);
+  routing.confirm(2, 'committed', 'pick');
   assert.equal(hints.at(-1), '', 'retired VPN reply cannot restore a reason');
   const offline = async select => routing.evaluate('', saved, 1, false, direct, () => true,
     zh => hints.push(zh), select, net);

@@ -6,7 +6,7 @@ import { SessionKeepAlive, SessionStatus } from './SessionKeepAlive';
 import { appManager } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { Diagnostics, trafficTotal, EgressResult, parseEgress } from './Diagnostics';
-import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, vpnWant } from './Session';
+import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, Request, SwitchReceipt, vpnWant } from './Session';
 import { SessionChannel } from './SessionChannel';
 
 export class ViewState {
@@ -16,6 +16,8 @@ export class ViewState {
   reconciling: boolean = false;
   dialPhase: string = 'idle';
   switching: number = 0;
+  completed?: SwitchReceipt;
+  autoSuggestion: boolean = false;
   reconnect: number = 0;
   reconnectTicket: string = '';
   duration: string = '';
@@ -158,6 +160,9 @@ export class SessionHost {
   private update: (s: ViewState) => void;
   private generation: string = '';
   private pending: string = '';
+  private selection?: Request;
+  private suggestion?: SwitchReceipt;
+  private approval: string = '';
   private sentAt: number = 0;
   private visible: boolean = false;
   // Background auto-routing still requires a fresh extension ticket. It cannot
@@ -206,14 +211,29 @@ export class SessionHost {
     const view = new ViewState();
     this.ticket = '';
     if (!this.generation) this.confirmedScenarios = new Scenarios();
+    if (!this.generation || this.stopping || (state && state.phase !== 'connected')) {
+      this.selection = undefined;
+      this.suggestion = undefined;
+      this.approval = '';
+    }
     view.scenarios = this.confirmedScenarios;
     if (state?.phase === 'connected' && state.scenarios && state.ticket) {
       view.notice = state.notice;
+      const receipt = state.receipt;
+      if (this.selection && receipt?.id === this.selection.request && receipt.outcome !== 'pending') {
+        view.completed = { id: receipt.id, target: this.selection.selection ?? 0,
+          automatic: !!this.selection.automatic, outcome: receipt.outcome };
+        this.selection = undefined;
+      }
+      view.switching = this.selection?.selection ?? (receipt?.outcome === 'pending' ? receipt.target : 0);
       const target = state.reconnect ?? 0;
+      if (receipt?.id !== this.suggestion?.id) this.approval = '';
+      this.suggestion = receipt?.automatic && receipt.outcome === 'reconnect' && receipt.target === target ? receipt : undefined;
       if (Number.isSafeInteger(target) && target > 0 && target <= state.scenarios.labels.length &&
-          target !== state.scenarios.selected) {
+          target !== state.scenarios.selected && !view.switching && (!this.suggestion || !!this.approval)) {
         view.reconnect = target;
-        view.reconnectTicket = state.ticket;
+        view.autoSuggestion = !!this.suggestion;
+        view.reconnectTicket = this.suggestion ? this.approval : state.ticket;
       }
       this.ticket = state.ticket;
     }
@@ -306,12 +326,13 @@ export class SessionHost {
 
   select(index: number, automatic: boolean = false, savedCount: number = 0): void {
     const active = this.view;
-    if (!this.ticket || (!this.visible && !(automatic && this.automatic)) || this.busy || this.disposed ||
+    if (this.selection || this.view.switching || !this.ticket || this.busy || this.disposed ||
+        (!this.visible && !(automatic && this.automatic)) ||
         !Number.isSafeInteger(index) || index < 1 || index > Math.max(active.scenarios.labels.length, savedCount) ||
         index === active.scenarios.selected) return;
     this.invalidate();
     this.resetProbe();
-    this.query(index);
+    this.query(index, automatic);
     this.ticket = '';
     const pending = new ViewState();
     pending.title = '正在切换场景';
@@ -321,10 +342,11 @@ export class SessionHost {
     pending.scenarios = active.scenarios;
     pending.switching = index;
     pending.canStop = true;
+    this.view = pending;
     this.update(pending);
   }
 
-  private query(index?: number): void {
+  private query(index?: number, automatic: boolean = false): void {
     if (this.disposed || this.stopping || !this.ready || this.busy || !this.generation || this.pending) return;
     clearTimeout(this.check);
     const cmd = command(this.generation);
@@ -332,6 +354,13 @@ export class SessionHost {
       cmd.ticket = this.ticket;
       cmd.selection = index;
       cmd.epoch = this.epoch;
+      cmd.automatic = automatic;
+      this.selection = cmd;
+      this.approval = '';
+      this.suggestion = undefined;
+    } else if (this.selection) {
+      cmd.checkingSwitch = this.selection.request;
+      cmd.ticket = this.selection.ticket;
     }
     this.pending = cmd.request;
     this.sentAt = Date.now();
@@ -524,8 +553,31 @@ export class SessionHost {
     this.query();
   }
 
+  // Automatic proposals are hidden until the current observation matches again.
+  // A new confirmation token prevents a stale tap from authorizing even the same target.
+  clearSuggestion(): void {
+    this.approval = '';
+    if (this.view.autoSuggestion) {
+      this.view.reconnect = 0;
+      this.view.reconnectTicket = '';
+      this.view.autoSuggestion = false;
+    }
+  }
+
+  offerSuggestion(id: string): void {
+    if (!this.automatic || !this.ticket || !this.view.connected || this.view.switching ||
+      !this.suggestion || this.suggestion.id !== id) return;
+    this.approval = command(this.generation).request;
+    this.view.reconnect = this.suggestion.target;
+    this.view.reconnectTicket = this.approval;
+    this.view.autoSuggestion = true;
+    this.view.completed = undefined;
+    this.update(this.view);
+  }
+
   async reconnect(index: number, ticket: string, confirmed: () => void): Promise<void> {
-    if (!this.visible || !ticket || this.ticket !== ticket || this.view.reconnect !== index ||
+    if (!this.visible || !ticket || !this.ticket || this.view.reconnectTicket !== ticket ||
+        (this.view.autoSuggestion && (!this.automatic || this.approval !== ticket)) || this.view.reconnect !== index ||
         !this.view.connected || !this.view.canStop || this.stopping) return;
     await this.stop(confirmed);
   }

@@ -11,6 +11,10 @@ var retrySeconds = [...]int{2, 5, 10, 20, 30}
 
 const RetryLimit = len(retrySeconds)
 
+// SwitchRetryLimit bounds an automatic scenario switch. The committed scenario
+// keeps carrying traffic, so it gets fewer attempts than connection recovery.
+const SwitchRetryLimit = 3
+
 const (
 	stableSessionMS = 60_000
 	shortDropLimit  = 3
@@ -22,6 +26,14 @@ func RetrySeconds(attemptsUsed int) int {
 		return 0
 	}
 	return retrySeconds[attemptsUsed]
+}
+
+// SwitchRetrySeconds returns zero when the automatic switch budget is exhausted.
+func SwitchRetrySeconds(attemptsUsed int) int {
+	if attemptsUsed >= SwitchRetryLimit {
+		return 0
+	}
+	return RetrySeconds(attemptsUsed)
 }
 
 // ConnectionController owns connection intent, epochs and a bounded recovery

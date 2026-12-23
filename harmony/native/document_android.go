@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/libbox"
+	"github.com/kafeifei/xdial/core/recovery"
 )
 
 // Apply the independently persisted choice to a draft, retaining all unknown
@@ -37,6 +39,12 @@ func documentAction(raw, action, input string, selection int) (string, error) {
 		raw = string(data)
 	}
 	switch action {
+	case "switch_retry":
+		attempt, err := strconv.Atoi(input)
+		if err != nil {
+			return "", err
+		}
+		return strconv.Itoa(recovery.SwitchRetrySeconds(attempt) * 1000), nil
 	case "scenario_template":
 		return scenarioTemplate(raw, input)
 	case "link_wifi":

@@ -28,6 +28,12 @@ export class AutomaticRouting {
   private observedName: string = '';
   private region: ExitRegion = new ExitRegion();
   private pendingNetwork: string = '';
+  private intentKey: string = '';
+  private retries: number = 0;
+  private retryAt: number = 0;
+  private switchTimer: number = -1;
+  private suggestionID: string = '';
+
   private onCommit?: () => void;
   private placeTime: number = 0;
   private placesKey: string = '';
@@ -36,6 +42,14 @@ export class AutomaticRouting {
   private refreshTimer: number = -1;
   private retryTimer: number = -1;
   private retried: boolean = false;
+
+  private resetIntent(key: string = ''): void {
+    clearTimeout(this.switchTimer);
+    this.intentKey = key;
+    this.retries = 0;
+    this.retryAt = 0;
+    this.suggestionID = '';
+  }
 
   resetNetwork(): void {
     clearTimeout(this.refreshTimer);
@@ -53,6 +67,8 @@ export class AutomaticRouting {
 
   disconnected(ctx: common.UIAbilityContext): void {
     this.pending = 0;
+    this.onCommit = undefined;
+    this.resetIntent();
     clearTimeout(this.retryTimer);
     this.retried = false;
     this.region.disconnected();
@@ -150,11 +166,30 @@ export class AutomaticRouting {
     }
   }
 
-  // Only a committed switch counts towards the return cooldown.
-  confirm(selected: number): void {
-    if (this.pending && this.pending === selected) {
+  // SessionHost delivers only the final receipt for the request it sent.
+  confirm(selected: number, outcome: string, request: string): void {
+    if (!this.pending) return;
+    if (outcome === 'committed' && this.pending === selected) {
       this.guard.note(this.from, this.pendingNetwork, Date.now());
       this.onCommit?.();
+      this.resetIntent();
+    } else if (outcome === 'reconnect') {
+      this.suggestionID = request;
+    } else {
+      // A dropped request and a typed transient error share the core budget.
+      // A terminal error or exhausted budget stays blocked for this intent.
+      this.retryAt = Number.POSITIVE_INFINITY;
+      if (outcome === 'transient' || outcome === 'cancelled') {
+        let delay = 0;
+        try {
+          delay = Number(bridge.document('', 'switch_retry', this.retries.toString(), 0));
+        } catch { /* An unavailable budget must not allow unbounded retries. */ }
+        if (delay > 0) {
+          this.retries++;
+          this.retryAt = Date.now() + delay;
+          this.switchTimer = setTimeout(() => this.changed?.(), delay);
+        }
+      }
     }
     this.onCommit = undefined;
     this.pending = 0;
@@ -162,7 +197,9 @@ export class AutomaticRouting {
 
   async evaluate(dir: string, saved: Catalog, active: number, connected: boolean,
     direct: () => Promise<string>, current: () => boolean, hint: (zh: string, en: string) => void,
-    select: (index: number) => Promise<boolean>, net: Network, shortcut?: (wifi: WifiShortcut) => void): Promise<void> {
+    select: (index: number) => Promise<boolean>, net: Network, shortcut?: (wifi: WifiShortcut) => void,
+    suggest?: (id: string) => void): Promise<void> {
+    if (this.pending) return;
     const revision = this.revision;
     const valid = (): boolean => revision === this.revision && current();
     if (connected && this.tracking && !this.place) await this.location.initial;
@@ -231,6 +268,8 @@ export class AutomaticRouting {
     const target = choice.scenario_id;
     const index = saved.scenarios.findIndex(s => s.id === target) + 1;
     if (!valid()) return;
+    const key = JSON.stringify([path, network, observation.country, target, saved.version]);
+    if (connected && key !== this.intentKey) this.resetIntent(key);
     if (!index) {
       if (wifi.denied) hint('无法读取 Wi-Fi 名称，沿用所选场景', 'Wi-Fi unavailable. Keeping the current scenario.');
       else hint('当前网络没有对应场景，沿用所选场景', 'No match. Keeping the current scenario.');
@@ -247,12 +286,22 @@ export class AutomaticRouting {
       matched();
       return;
     }
+    if (connected && this.suggestionID) {
+      hint('', '');
+      suggest?.(this.suggestionID);
+      return;
+    }
+    if (connected && this.retryAt > Date.now()) {
+      hint('自动切换失败，保留当前场景', 'Automatic switch failed. Keeping the current scenario.');
+      return;
+    }
     if (!this.guard.allows(target, network, connected, Date.now())) {
       hint('近期已从该场景切走，可手动切回', 'Recently left this scenario. Switch back manually.');
       return;
     }
     hint('', '');
     if (connected) {
+      clearTimeout(this.switchTimer);
       this.pendingNetwork = network;
       this.pending = index;
       this.onCommit = matched;

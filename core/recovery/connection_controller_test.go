@@ -191,3 +191,14 @@ func TestShortSessionsWithoutLineDropReports(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchRetryBudget(t *testing.T) {
+	for attempt, want := range []int{2, 5, 10, 0, 0} {
+		if got := SwitchRetrySeconds(attempt); got != want {
+			t.Fatal(attempt, got)
+		}
+	}
+	if SwitchRetrySeconds(-1) != 0 {
+		t.Fatal("invalid attempt granted a retry")
+	}
+}

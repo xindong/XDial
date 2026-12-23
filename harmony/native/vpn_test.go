@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,6 +19,23 @@ import (
 	tun "github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
 )
+
+func TestSwitchFailureBudget(t *testing.T) {
+	for _, err := range []error{syscall.ECONNRESET, errExitNotReady} {
+		if switchFailure(err).Error() != "scenario temporarily unavailable" {
+			t.Fatal(err)
+		}
+	}
+	if switchFailure(errors.New("private account error")).Error() != "scenario switch failed" || switchFailure(errReconnect) != errReconnect || switchFailure(nil) != nil {
+		t.Fatal("unexpected switch classification")
+	}
+	for i, want := range []string{"2000", "5000", "10000", "0", "0"} {
+		got, err := documentAction("", "switch_retry", strconv.Itoa(i), 0)
+		if err != nil || got != want {
+			t.Fatal(i, got, err)
+		}
+	}
+}
 
 func TestSystemDNS(t *testing.T) {
 	got := systemDNS([]string{"*", " 10.0.0.53 ", "", "fe80::1%wlan0", "dns.example", "2001:db8::53"})
