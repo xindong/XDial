@@ -381,6 +381,12 @@ grep -Fq 'func XDialDirectPacketPoolFromContext(' \
 	"${patched_sing_box_dir}/adapter/xdial_udp_pool.go"
 grep -Fq 'func NewXDialDirectPacketPool(' \
 	"${patched_sing_box_dir}/adapter/xdial_udp_pool_impl.go"
+grep -Fq 'NewXDialPacketReader(xdialDirectPacketReader(s.raw))' \
+	"${patched_sing_box_dir}/adapter/xdial_udp_pool_impl.go"
+grep -Fq 'reader := adapter.NewXDialPacketReader(conn)' \
+	"${patched_sing_box_dir}/route/xdial_udp_demux.go"
+grep -Fq 'func TestXDialPacketReaderKeepsWholeDatagrams(' \
+	"${patched_sing_box_dir}/adapter/xdial_packet_reader_test.go"
 grep -Fq 'newXDialDirectPacketPool(' \
 	"${patched_sing_box_dir}/protocol/socks/xdial_udp.go"
 grep -Fq 'func TestXDialDirectPacketPoolSharesSingleSocketAcrossPeers(' \

@@ -1,0 +1,253 @@
+--- a/adapter/xdial_packet_reader.go
++++ b/adapter/xdial_packet_reader.go
+@@ -0,0 +1,55 @@
++package adapter
++
++import (
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++const xdialMaxDatagram = 65535
++
++// XDialPacketReader reads whole datagrams without pinning a maximum-size
++// buffer while idle. Video apps keep over a hundred QUIC sockets open, and an iOS
++// PacketTunnel extension is killed near 50 MiB, so one 64 KiB buffer per
++// blocked read is enough to take the tunnel down. Readers that can wait for
++// readiness borrow the buffer only once a datagram is available.
++type XDialPacketReader struct {
++	reader N.PacketReader
++	waiter N.PacketReadWaiter
++	buffer *buf.Buffer // held only when reader cannot wait for readiness
++}
++
++func NewXDialPacketReader(reader N.PacketReader) *XDialPacketReader {
++	r := &XDialPacketReader{reader: reader}
++	if waiter, ok := bufio.CreatePacketReadWaiter(reader); ok {
++		waiter.InitializeReadWaiter(N.ReadWaitOptions{MTU: xdialMaxDatagram})
++		r.waiter = waiter
++	}
++	return r
++}
++
++// Read returns one datagram. The caller releases the buffer before the next call.
++func (r *XDialPacketReader) Read() (*buf.Buffer, M.Socksaddr, error) {
++	if r.waiter != nil {
++		return r.waiter.WaitReadPacket()
++	}
++	if r.buffer == nil {
++		r.buffer = buf.NewSize(xdialMaxDatagram)
++		r.buffer.IncRef()
++	}
++	r.buffer.Reset()
++	source, err := r.reader.ReadPacket(r.buffer)
++	if err != nil {
++		return nil, M.Socksaddr{}, err
++	}
++	return r.buffer, source, nil
++}
++
++func (r *XDialPacketReader) Close() {
++	if r.buffer != nil {
++		r.buffer.DecRef()
++		r.buffer.Release()
++		r.buffer = nil
++	}
++}
+--- a/adapter/xdial_packet_reader_test.go
++++ b/adapter/xdial_packet_reader_test.go
+@@ -0,0 +1,55 @@
++package adapter
++
++import (
++	"bytes"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// xdialPlainPacketReader hides readiness support to exercise the fallback.
++type xdialPlainPacketReader struct{ reader N.PacketReader }
++
++func (r xdialPlainPacketReader) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
++	return r.reader.ReadPacket(buffer)
++}
++
++func TestXDialPacketReaderKeepsWholeDatagrams(t *testing.T) {
++	for _, waitable := range []bool{true, false} {
++		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++		require.NoError(t, err)
++		defer conn.Close()
++		peer, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
++		require.NoError(t, err)
++		defer peer.Close()
++
++		var source N.PacketReader = bufio.NewPacketConn(conn)
++		if !waitable {
++			source = xdialPlainPacketReader{source}
++		}
++		reader := NewXDialPacketReader(source)
++		require.Equal(t, waitable, reader.waiter != nil)
++		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
++		// 9000 bytes exceeds sing's low-memory UDP buffer; an empty datagram and
++		// a shorter follow-up catch a stale length or stale contents.
++		for _, size := range []int{9000, 0, 3} {
++			payload := bytes.Repeat([]byte{byte(size)}, size)
++			_, err = peer.Write(payload)
++			require.NoError(t, err)
++			packet, from, err := reader.Read()
++			require.NoError(t, err)
++			require.Equal(t, size, packet.Len())
++			require.True(t, bytes.Equal(payload, packet.Bytes()))
++			require.Equal(t, peer.LocalAddr().String(), from.String())
++			packet.Release()
++		}
++		reader.Close()
++	}
++}
+--- a/adapter/xdial_udp_pool_impl.go
++++ b/adapter/xdial_udp_pool_impl.go
+@@ -8,18 +8,18 @@
+ 	"net/netip"
+ 	"os"
+ 	"sync"
++	"syscall"
+ 	"time"
+ 
++	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/common/pipe"
+ )
+ 
+-const (
+-	xdialUDPDirectMaxDatagram = 65535
+-	xdialUDPDirectQueueSize   = 64
+-)
++const xdialUDPDirectQueueSize = 64
+ 
+ var errXDialDirectPeerConflict = errors.New("xdial direct udp peer already owned by an active target")
+ 
+@@ -256,17 +256,20 @@
+ }
+ 
+ func (s *xdialSharedDirectSocket) readLoop(onExit func(error)) {
+-	buffer := buf.NewSize(xdialUDPDirectMaxDatagram)
+-	defer buffer.Release()
++	reader := NewXDialPacketReader(xdialDirectPacketReader(s.raw))
++	defer reader.Close()
+ 	for {
+-		buffer.Reset()
+-		n, remoteAddr, err := s.raw.ReadFrom(buffer.FreeBytes())
++		buffer, source, err := reader.Read()
+ 		if err != nil {
++			if errors.Is(err, syscall.EINTR) {
++				continue
++			}
+ 			onExit(err)
+ 			return
+ 		}
+-		source := M.SocksaddrFromNet(remoteAddr).Unwrap()
++		source = source.Unwrap()
+ 		if !source.IsValid() {
++			buffer.Release()
+ 			continue
+ 		}
+ 		var target *xdialSharedDirectHandle
+@@ -275,12 +278,24 @@
+ 			target = s.routes[peer]
+ 			s.mu.RUnlock()
+ 		}
+-		payload := buffer.FreeBytes()[:n]
+-		if target != nil && target.enqueue(bytes.Clone(payload), source) {
+-			continue
++		if target == nil || !target.enqueue(bytes.Clone(buffer.Bytes()), source) {
++			s.writeFallback(buffer.Bytes(), source)
+ 		}
+-		s.writeFallback(payload, source)
++		buffer.Release()
+ 	}
++}
++
++// xdialDirectPacketReader looks through sing-box's connection tracking wrapper,
++// which would otherwise hide the socket's readiness support.
++func xdialDirectPacketReader(conn net.PacketConn) N.PacketReader {
++	if wrapper, ok := conn.(N.ReaderWithUpstream); ok && wrapper.ReaderReplaceable() {
++		if upstream, ok := conn.(common.WithUpstream); ok {
++			if reader, ok := upstream.Upstream().(N.PacketReader); ok {
++				return reader
++			}
++		}
++	}
++	return bufio.NewPacketConn(conn)
+ }
+ 
+ func (s *xdialSharedDirectSocket) writeFallback(payload []byte, source M.Socksaddr) {
+--- a/route/xdial_udp_demux.go
++++ b/route/xdial_udp_demux.go
+@@ -23,9 +23,8 @@
+ )
+ 
+ const (
+-	xdialUDPDemuxMaxDatagram = 65535
+-	xdialUDPDemuxMaxTargets  = 64
+-	xdialUDPDemuxQueueSize   = 16
++	xdialUDPDemuxMaxTargets = 64
++	xdialUDPDemuxQueueSize  = 16
+ )
+ 
+ // shouldDemuxXDialUDP enables per-destination routing plus association-scoped
+@@ -104,25 +103,25 @@
+ 		}),
+ 	)
+ 
+-	packet := buf.NewSize(xdialUDPDemuxMaxDatagram)
+-	defer packet.Release()
++	reader := adapter.NewXDialPacketReader(conn)
++	defer reader.Close()
+ 	firstTarget := true
+ 	for {
+-		packet.Reset()
+-		var destination M.Socksaddr
+-		destination, err = conn.ReadPacket(packet)
++		var (
++			packet      *buf.Buffer
++			destination M.Socksaddr
++		)
++		packet, destination, err = reader.Read()
+ 		if err != nil {
+ 			if cause := context.Cause(assocCtx); cause != nil {
+ 				err = cause
+ 			}
+ 			return
+ 		}
+-		if !destination.IsValid() {
++		if !destination.IsValid() || isXDialTProxyLoopback(metadata, destination) {
++			packet.Release()
+ 			continue
+ 		}
+-		if isXDialTProxyLoopback(metadata, destination) {
+-			continue
+-		}
+ 		activity.Update()
+ 		key := destination.Unwrap()
+ 		target, ok := targets.Load(key)
+@@ -156,6 +155,7 @@
+ 		if len(target.queue) < cap(target.queue) {
+ 			target.queue <- bytes.Clone(packet.Bytes())
+ 		}
++		packet.Release()
+ 	}
+ }
+ 
