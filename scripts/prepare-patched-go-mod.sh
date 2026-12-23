@@ -389,7 +389,7 @@ grep -Fq 'func TestXDialPacketReaderKeepsWholeDatagrams(' \
 	"${patched_sing_box_dir}/adapter/xdial_packet_reader_test.go"
 grep -Fq 'h.xdialPublicIPv6Unroutable(destination)' \
 	"${patched_sing_box_dir}/protocol/direct/outbound.go"
-grep -Fq 'r.xdialRefuseBeforeAccept(packetDestination)' \
+grep -Fq 'r.xdialRefuseBeforeAccept(packetDestination, metadata.Domain)' \
 	"${patched_sing_box_dir}/route/route.go"
 grep -Fq 'r.xdialRememberUnroutable(metadata, selectedOutbound, onClose)' \
 	"${patched_sing_box_dir}/route/route.go"
