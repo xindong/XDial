@@ -51,10 +51,12 @@ func buildTCP6Segment(src, dst tcpip.Address, srcPort uint16, seq, ack uint32, f
 
 // TestUnroutableIPv6RetriesAreRefusedBeforeAccept covers both TUN entry points:
 // iOS opens the TUN in the data Box, Android keeps it in the stable ingress.
+// Rules usually select Direct through a line group, which takes over the flow.
 func TestUnroutableIPv6RetriesAreRefusedBeforeAccept(t *testing.T) {
 	const configJSON = `{"inbounds":[{"type":"tun","tag":"tun-in","stack":"gvisor","address":["198.18.0.1/30","fd00::1/126"],"mtu":1500}],
-		"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"direct"}],
-		"route":{"rules":[{"action":"sniff","timeout":"50ms"}],"final":"direct","auto_detect_interface":true}}`
+		"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"direct"},{"type":"trojan","tag":"company","server":"192.0.2.20","server_port":443,"password":"test"},
+			{"type":"selector","tag":"group","outbounds":["direct","company"]}],
+		"route":{"rules":[{"action":"sniff","timeout":"50ms"}],"final":"group","auto_detect_interface":true}}`
 	for name, stable := range map[string]bool{"data box": false, "stable ingress": true} {
 		t.Run(name, func(t *testing.T) {
 			route := &underlayRouteStub{}
@@ -129,10 +131,22 @@ func TestUnroutableIPv6RetriesAreRefusedBeforeAccept(t *testing.T) {
 			syn(50002)
 			reply(50002, header.TCPFlagRst)
 
-			// Once the Underlay no longer reports "no route", nothing is refused.
-			route.result.Store(uintptr(syscall.EPERM))
+			// Another group member may reach the address.
+			if err := l.SelectOutbound("group", "company"); err != nil {
+				t.Fatal(err)
+			}
 			syn(50003)
 			reply(50003, header.TCPFlagSyn)
+			if err := l.SelectOutbound("group", "direct"); err != nil {
+				t.Fatal(err)
+			}
+			syn(50004)
+			reply(50004, header.TCPFlagRst)
+
+			// Once the Underlay no longer reports "no route", nothing is refused.
+			route.result.Store(uintptr(syscall.EPERM))
+			syn(50005)
+			reply(50005, header.TCPFlagSyn)
 		})
 	}
 }

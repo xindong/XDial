@@ -151,20 +151,40 @@ index 0000000..8fa567f
 +		})
 +	}
 +}
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index e6cd18b..127204d 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -105,6 +105,16 @@ func (s *URLTest) Now() string {
+ 	return ""
+ }
+ 
++// XDialSelectedTCP is the member DialContext uses for TCP. Unlike Now, it is
++// also known before the first test completes.
++func (s *URLTest) XDialSelectedTCP() adapter.Outbound {
++	if s.group.selectedOutboundTCP != nil {
++		return s.group.selectedOutboundTCP
++	}
++	outbound, _ := s.group.Select(N.NetworkTCP)
++	return outbound
++}
++
+ func (s *URLTest) All() []string {
+ 	return s.tags
+ }
 diff --git a/route/route.go b/route/route.go
-index dbecb40..6875a79 100644
+index dbecb40..62fed5f 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -169,7 +169,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+@@ -166,6 +166,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 	for _, tracker := range r.trackers {
+ 		conn = tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+ 	}
++	onClose = r.xdialRememberUnroutable(metadata, selectedOutbound, onClose)
  	if outboundHandler, isHandler := selectedOutbound.(adapter.ConnectionHandler); isHandler {
  		outboundHandler.NewConnection(ctx, conn, metadata, onClose)
  	} else {
--		r.connection.NewConnection(ctx, selectedOutbound, conn, metadata, onClose)
-+		r.connection.NewConnection(ctx, selectedOutbound, conn, metadata, r.xdialRememberUnroutable(metadata, selectedOutbound, onClose))
- 	}
- 	return nil
- }
-@@ -335,6 +335,9 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -335,6 +336,9 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  				continue
  			}
  			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
@@ -188,10 +208,10 @@ index 682111d..bb62071 100644
  func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
 diff --git a/route/xdial_prematch.go b/route/xdial_prematch.go
 new file mode 100644
-index 0000000..b0be594
+index 0000000..9e6c64a
 --- /dev/null
 +++ b/route/xdial_prematch.go
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,117 @@
 +package route
 +
 +import (
@@ -259,6 +279,10 @@ index 0000000..b0be594
 +// can reach the target right now.
 +func (r *Router) xdialOutboundRefuses(outbound adapter.Outbound, target netip.Addr) bool {
 +	for range 8 {
++		if urlTest, isURLTest := outbound.(interface{ XDialSelectedTCP() adapter.Outbound }); isURLTest {
++			outbound = urlTest.XDialSelectedTCP()
++			continue
++		}
 +		group, isGroup := outbound.(adapter.OutboundGroup)
 +		if !isGroup {
 +			break
@@ -307,24 +331,30 @@ index 0000000..b0be594
 +}
 diff --git a/route/xdial_prematch_test.go b/route/xdial_prematch_test.go
 new file mode 100644
-index 0000000..da028fd
+index 0000000..d262de3
 --- /dev/null
 +++ b/route/xdial_prematch_test.go
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,225 @@
 +package route
 +
 +import (
 +	"context"
 +	"errors"
++	"net"
 +	"net/netip"
++	"syscall"
 +	"testing"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
 +	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-box/protocol/group"
 +	R "github.com/sagernet/sing-box/route/rule"
 +	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -332,29 +362,35 @@ index 0000000..da028fd
 +type xdialPreMatchSniffRule struct{ adapter.Rule }
 +
 +func (xdialPreMatchSniffRule) Match(*adapter.InboundContext) bool { return true }
-+func (xdialPreMatchSniffRule) Action() adapter.RuleAction         { return &R.RuleActionSniff{} }
-+func (xdialPreMatchSniffRule) String() string                     { return "" }
++func (xdialPreMatchSniffRule) Action() adapter.RuleAction {
++	return &R.RuleActionSniff{Timeout: time.Millisecond}
++}
++func (xdialPreMatchSniffRule) String() string { return "" }
 +
 +type xdialPreMatchOutbound struct {
 +	adapter.FlowOutbound
++	tag    string
 +	action adapter.PreMatchAction
++}
++
++func (o *xdialPreMatchOutbound) Type() string      { return "test" }
++func (o *xdialPreMatchOutbound) Tag() string       { return o.tag }
++func (o *xdialPreMatchOutbound) Network() []string { return []string{N.NetworkTCP, N.NetworkUDP} }
++func (o *xdialPreMatchOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, syscall.EHOSTUNREACH
 +}
 +
 +func (o *xdialPreMatchOutbound) PreMatchFlow(string, netip.Addr) adapter.PreMatchAction {
 +	return o.action
 +}
 +
-+type xdialPreMatchGroup struct {
-+	adapter.OutboundGroup
-+	now string
-+}
-+
-+func (g *xdialPreMatchGroup) Now() string { return g.now }
-+
 +type xdialPreMatchOutbounds struct {
 +	adapter.OutboundManager
 +	outbounds map[string]adapter.Outbound
++	final     adapter.Outbound
 +}
++
++func (m *xdialPreMatchOutbounds) Default() adapter.Outbound { return m.final }
 +
 +func (m *xdialPreMatchOutbounds) Outbound(tag string) (adapter.Outbound, bool) {
 +	outbound, loaded := m.outbounds[tag]
@@ -378,12 +414,10 @@ index 0000000..da028fd
 +	target := M.ParseSocksaddrHostPort("2001:db8::1", 443)
 +	direct := &xdialPreMatchOutbound{}
 +	company := &xdialPreMatchOutbound{action: adapter.PreMatchContinue}
-+	group := &xdialPreMatchGroup{}
 +	dns := &xdialPreMatchDNS{}
 +	var router *Router
 +	reset := func() {
 +		direct.action = adapter.PreMatchReject
-+		group.now = "direct"
 +		dns.domain = ""
 +		router = &Router{
 +			ctx:          context.Background(),
@@ -444,12 +478,67 @@ index 0000000..da028fd
 +	finish(flow, direct, failure)
 +	dns.domain = "company.example"
 +	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "the failed flow had no name")
++}
 +
-+	reset()
-+	finish(flow, group, failure)
-+	require.Equal(t, adapter.PreMatchReject, preMatch(N.NetworkTCP, target))
-+	group.now = "company"
-+	require.Equal(t, adapter.PreMatchContinue, preMatch(N.NetworkTCP, target), "the group selected another line")
++// Groups take over the connection from the router, so these flows go through
++// complete routing with the real group outbounds.
++func TestXDialPreMatchRefusesFailuresBehindGroups(t *testing.T) {
++	const tag = "group"
++	members := []string{"direct", "company"}
++	for name, create := range map[string]func(context.Context, *urltest.HistoryStorage) (adapter.Outbound, func()){
++		"selector": func(ctx context.Context, _ *urltest.HistoryStorage) (adapter.Outbound, func()) {
++			outbound, err := group.NewSelector(ctx, nil, log.NewNOPFactory().Logger(), tag, option.SelectorOutboundOptions{Outbounds: members})
++			require.NoError(t, err)
++			return outbound, func() { require.True(t, outbound.(*group.Selector).SelectOutbound("company")) }
++		},
++		// Before its first test completes, a URLTest reports no current member.
++		"urltest": func(ctx context.Context, history *urltest.HistoryStorage) (adapter.Outbound, func()) {
++			outbound, err := group.NewURLTest(ctx, nil, log.NewNOPFactory().Logger(), tag, option.URLTestOutboundOptions{Outbounds: members})
++			require.NoError(t, err)
++			return outbound, func() {
++				history.StoreURLTestHistory("company", &adapter.URLTestHistory{Time: time.Now(), Delay: 1})
++			}
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			outbounds := &xdialPreMatchOutbounds{outbounds: map[string]adapter.Outbound{
++				"direct":  &xdialPreMatchOutbound{tag: "direct", action: adapter.PreMatchReject},
++				"company": &xdialPreMatchOutbound{tag: "company", action: adapter.PreMatchContinue},
++			}}
++			history := urltest.NewHistoryStorage()
++			connection := NewConnectionManager(log.NewNOPFactory().Logger())
++			ctx := service.ContextWith[adapter.OutboundManager](context.Background(), outbounds)
++			ctx = service.ContextWith[adapter.ConnectionManager](ctx, connection)
++			ctx = service.ContextWithPtr(ctx, history)
++			outbound, selectCompany := create(ctx, history)
++			require.NoError(t, outbound.(interface{ Start() error }).Start())
++			outbounds.outbounds[tag] = outbound
++			outbounds.final = outbound
++			router := &Router{
++				ctx:          ctx,
++				logger:       log.NewNOPFactory().NewLogger("router"),
++				dns:          &xdialPreMatchDNS{},
++				dnsTransport: xdialPreMatchDNSTransports{},
++				outbound:     outbounds,
++				connection:   connection,
++				rules:        []adapter.Rule{xdialPreMatchSniffRule{}},
++			}
++			flow := adapter.InboundContext{
++				Network: N.NetworkTCP, Source: M.ParseSocksaddrHostPort("fd00::1", 50000), Destination: M.ParseSocksaddrHostPort("2001:db8::1", 443),
++			}
++			require.Equal(t, adapter.PreMatchContinue, router.PreMatch(flow, nil).Action, "ownership is unknown before sniffing")
++
++			client, server := net.Pipe()
++			defer client.Close()
++			closed := make(chan error, 1)
++			router.RouteConnectionEx(ctx, server, flow, func(err error) { closed <- err })
++			require.ErrorIs(t, <-closed, syscall.EHOSTUNREACH)
++			require.Equal(t, adapter.PreMatchReject, router.PreMatch(flow, nil).Action)
++
++			selectCompany()
++			require.Equal(t, adapter.PreMatchContinue, router.PreMatch(flow, nil).Action, "the group selected another line")
++		})
++	}
 +}
 +
 +func TestXDialUnroutableTargetsExpireAndStayBounded(t *testing.T) {
