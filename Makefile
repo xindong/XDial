@@ -201,6 +201,8 @@ test-patched-sing-box: $(PATCHED_WORKFILE)
 		github.com/sagernet/sing-box/route \
 		-run '^TestXDial.*$$' \
 		-count=1
+	$(PATCHED_GO_ENV) go test -tags '$(APPLE_TUNNEL_LIBBOX_TAGS)' \
+		github.com/sagernet/sing-box/adapter -run '^TestXDial.*$$' -count=1
 
 test-patched-sing-tun: $(PATCHED_WORKFILE)
 	$(PATCHED_GO_ENV) go test -tags '$(DESKTOP_GO_TAGS)' \

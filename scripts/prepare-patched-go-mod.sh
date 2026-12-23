@@ -387,6 +387,8 @@ grep -Fq 'reader := adapter.NewXDialPacketReader(conn)' \
 	"${patched_sing_box_dir}/route/xdial_udp_demux.go"
 grep -Fq 'func TestXDialPacketReaderKeepsWholeDatagrams(' \
 	"${patched_sing_box_dir}/adapter/xdial_packet_reader_test.go"
+grep -Fq 'func TestXDialSharedDirectRelayKeepsWholeReplies(' \
+	"${patched_sing_box_dir}/adapter/xdial_udp_pool_relay_test.go"
 grep -Fq 'h.xdialPublicIPv6Unroutable(destination)' \
 	"${patched_sing_box_dir}/protocol/direct/outbound.go"
 grep -Fq 'r.xdialRefuseBeforeAccept(packetDestination, metadata.Domain)' \
