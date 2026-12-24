@@ -294,7 +294,10 @@ struct Index {
         this.routing.resetNetwork();
         this.scheduleSurvey();
       }
+      const available = net.index > 0 && (this.error !== '' || this.net.index <= 0 ||
+        net.netId !== this.net.netId || (!this.net.validated && net.validated));
       this.net = net;
+      if (available) this.host?.networkAvailable();
       this.error = '';
       this.tryLaunch();
     }, () => {

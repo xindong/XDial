@@ -82,6 +82,12 @@ async function exercise(sdkApiVersion) {
   task.enterBackground('/files');
   await flush();
   assert.equal(requests.length, 1, 'API ' + sdkApiVersion + ' acquires on onBackground');
+  assert.equal(task.canRecover('A'), true);
+  assert.equal(task.canRecover('stale'), false);
+  events.continuousTaskSuspend({ continuousTaskId: 1, suspendState: true });
+  assert.equal(task.canRecover('A'), false);
+  events.continuousTaskActive({ id: 1 });
+  assert.equal(task.canRecover('A'), true);
   task.sync('A', status());
   task.enterBackground('/files');
   await flush();
@@ -89,6 +95,7 @@ async function exercise(sdkApiVersion) {
 
   task.enterForeground();
   await flush();
+  assert.equal(task.canRecover('A'), false);
   assert.deepEqual(stopped, [1], 'onForeground releases the task but leaves the intent alone');
 
   task.enterBackground('/files');
@@ -99,6 +106,7 @@ async function exercise(sdkApiVersion) {
   events.continuousTaskCancel({ id: 2, reason: 1 });
   task.sync('A', status());
   await flush();
+  assert.equal(task.canRecover('A'), false);
   assert.equal(requests.length, 2, 'user cancellation blocks silent re-application for the session');
   task.enterForeground();
 
@@ -194,6 +202,18 @@ async function exercise(sdkApiVersion) {
   assert.equal(requests.length, 10, 'the latest session acquires immediately after cleanup');
   assert.deepEqual([...active], [9]);
   asyncStop = false;
+  task.enterForeground();
+  await flush();
+  assert.deepEqual([...active], []);
+  current = 'H';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.sync(current, status());
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.equal(views.at(-1).content.systemLiveView.title, 'XDial 已连接', 'publish fresh live status after acquisition');
   task.enterForeground();
   await flush();
   assert.deepEqual([...active], []);

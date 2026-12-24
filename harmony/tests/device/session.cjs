@@ -36,6 +36,7 @@ class SessionChannel {
   close() {}
 }
 const kit = {
+  connection: { getAllNetsSync: () => [] },
   fileIo: { accessSync: () => false },
   hilog: { info() {}, warn() {}, error() {} },
   process: { pid: 10 }, Intent, SessionChannel, Scenarios: class { labels = []; selected = 0; },
@@ -261,7 +262,23 @@ testBinding(false, 27, false);
   receipt = current;
   const first = query;
   host.hide();
+  const beforeRenewal = query;
+  const listen = host.bus.listen.bind(host.bus);
+  let finishRenewal;
+  host.bus.listen = () => new Promise(resolve => { finishRenewal = resolve; });
   host.show();
+  assert.equal(query, beforeRenewal, 'wait for renewal before the first foreground query');
+  const staleRenewal = finishRenewal;
+  host.hide();
+  host.show();
+  const beforeLatest = query;
+  staleRenewal();
+  await flushAlerts();
+  assert.equal(query, beforeLatest, 'a retired renewal cannot query for a newer foreground');
+  finishRenewal();
+  await flushAlerts();
+  assert.notEqual(query, beforeLatest);
+  host.bus.listen = listen;
   answer(first);
   assert.deepEqual(bindingLog, [], 'a stale snapshot cannot bind');
   assert.equal(view.title, '正在核对会话');
@@ -271,6 +288,7 @@ testBinding(false, 27, false);
   host.hide();
   answer(query);
   host.show();
+  await flushAlerts();
   answer(query);
   assert.deepEqual(bindingLog, [current], 'foreground transitions must not rebind');
   host.close();
@@ -347,6 +365,7 @@ testBinding(false, 27, false);
   assert.equal(view.connected, false);
   assert.equal(view.diagnostics, undefined);
   host.show();
+  await flushAlerts();
   sample(3666500, 20, 30);
   assert.equal(view.down, '—');
   const old = query;
@@ -404,6 +423,7 @@ testBinding(false, 27, false);
   assert.equal(query, waitingRequest, 'waiting must not grant a switch ticket');
   host.hide();
   host.show();
+  await flushAlerts();
   assert.equal(view.scenarios.selected, 2, 'keep selection during foreground reconciliation');
   sample(3678000, 350, 900, { phase: 'backoff', scenarios: undefined });
   assert.equal(view.scenarios.selected, 2);
@@ -434,6 +454,7 @@ testBinding(false, 27, false);
   assert.equal(view.scenarios.selected, 2);
   assert.equal(view.completed, undefined);
   host.show();
+  await flushAlerts();
   sample(3679300, 380, 930, {...switched, receipt: {...slow, id: 'old', outcome: 'failed'}});
   assert.equal(view.switching, 1, 'a different request cannot finish the switch');
   tick(1000);
@@ -445,6 +466,7 @@ testBinding(false, 27, false);
   assert.equal(view.scenarios.selected, 1);
   assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
   host.show();
+  await flushAlerts();
   sample(3680500, 450, 1000, {ticket: 'four'});
   await flushAlerts();
   assert.deepEqual(alerts, [], 'no duplicate automatic selection alert on foreground');
@@ -483,6 +505,7 @@ testBinding(false, 27, false);
   assert.equal(starts, 1);
   kit.appManager.getRunningProcessInformation = enumerate;
   host.show();
+  await flushAlerts();
   answer(query);
   processes.pop();
   await tick();
@@ -709,7 +732,7 @@ testBinding(false, 27, false);
       host.hide();
       await tick(2000);
       await flushAlerts();
-      assert.equal(starts, before, 'never open a VPN dialog in the background');
+      assert.equal(starts, before, 'no background launch without a live task');
       assert.equal(current, '');
       assert.equal(pendingRetry, true);
     }
@@ -751,6 +774,100 @@ testBinding(false, 27, false);
     host.close();
   }
   console.log('Harmony one-shot foreground reconnect after a drop passed');
+
+  const canRecover = kit.SessionKeepAlive.canRecover;
+  for (const mode of ['bound', 'network', 'offline', 'rejected', 'other-vpn', 'unknown', 'live', 'stop', 'disabled', 'suspended']) {
+    let binding, online = mode !== 'offline';
+    kit.connection = {
+      hasDefaultNetSync: () => online, getAllNetsSync: () => {
+        if (mode === 'unknown') throw Error('network service unavailable');
+        return [1];
+      },
+      getNetCapabilitiesSync: () => ({ bearerTypes: [mode === 'other-vpn' ? 4 : 1] }),
+      NetBearType: { BEARER_VPN: 4 }
+    };
+    kit.SessionKeepAlive.canRecover = id => mode !== 'suspended' && !!id;
+    kit.enabled = (dir, key) => key === kit.Option.OnDrop ? mode !== 'disabled' : readOption(dir, key);
+    host = await open({
+      applicationInfo: { name: 'app', debug: true },
+      connectServiceExtensionAbility(want, cb) { binding = cb; cb.onConnect({}, {}); return 9; },
+      async disconnectServiceExtensionAbility() {}
+    });
+    await host.start();
+    receipt = current;
+    answer(query);
+    host.hide();
+    answer(query);
+    const original = binding;
+    const before = starts;
+    const last = query;
+    if (mode === 'rejected') kit.vpnExtension.startVpnExtensionAbility = async () => {
+      starts++;
+      throw Error('background launch unavailable');
+    };
+    if (mode === 'stop') await host.stop();
+    if (mode === 'network') host.networkAvailable();
+    else original.onDisconnect({});
+    original.onDisconnect({});
+    host.networkAvailable();
+    if (mode === 'stop') {
+      assert.equal(query, last);
+    } else {
+      assert.notEqual(query, last, mode);
+      if (mode === 'live') answer(query);
+      else await tick(2000);
+    }
+    await flushAlerts();
+    if (mode === 'offline') {
+      assert.equal(starts, before);
+      online = true;
+      host.networkAvailable();
+      host.networkAvailable();
+      await flushAlerts();
+    }
+    const attempted = ['bound', 'network', 'offline', 'rejected'].includes(mode);
+    assert.equal(starts, before + Number(attempted), mode);
+    if (mode === 'other-vpn' || mode === 'unknown') {
+      host.show();
+      await flushAlerts();
+      assert.equal(starts, before, 'do not displace another VPN on foreground');
+    }
+    if (mode === 'rejected') {
+      assert.equal(pendingRetry, true);
+      kit.vpnExtension.startVpnExtensionAbility = launch;
+      host.networkAvailable();
+      assert.equal(starts, before + 1);
+      host.show();
+      await flushAlerts();
+      assert.equal(starts, before + 2, 'one foreground fallback');
+    }
+    if (attempted) {
+      receipt = current;
+      answer(query);
+      const fresh = query;
+      original.onDisconnect({});
+      assert.equal(query, fresh, 'stale binding cannot disturb recovered tunnel');
+    }
+    if (mode === 'bound') {
+      assert.notEqual(original, binding);
+      binding.onDisconnect({});
+      await tick(2000);
+      await flushAlerts();
+      host.networkAvailable();
+      assert.equal(starts, before + 1, 'no repeated background dial on consecutive losses');
+      assert.equal(pendingRetry, true);
+    }
+    if (current) await host.stop();
+    await flushAlerts();
+    host.close();
+    assert.equal(timers.size, 0);
+    // Independent sessions must not consume a previous case's deferred foreground retry.
+    pendingRetry = interrupted = false;
+  }
+  kit.SessionKeepAlive.canRecover = canRecover;
+  kit.enabled = readOption;
+  kit.connection = { getAllNetsSync: () => [] };
+  console.log('Harmony event-driven recovery, stale events and foreground fallback passed');
 
   const dropEvents = [];
   const originalManager = kit.notificationManager;
@@ -1051,6 +1168,98 @@ testBinding(false, 27, false);
     v.intent = { current: () => 'active', retire() {} };
     return v;
   };
+  // Only external destruction of the current session may leave a recovery receipt.
+  for (const outcome of ['network-disabled', 'terminal-error', 'external', 'superseded']) {
+    const v = instance();
+    const retired = [];
+    v.connectedAt = 1;
+    v.intent.current = () => outcome === 'superseded' ? 'new' : 'active';
+    v.intent.retire = id => retired.push(id);
+    const originalEnabled = kit.enabled;
+    let networkRecovery;
+    kit.enabled = (dir, key) => key === kit.Option.OnNetwork ? outcome !== 'network-disabled' : originalEnabled(dir, key);
+    kit.default.recover = async (_, allow) => {
+      networkRecovery = allow;
+      if (outcome === 'terminal-error') throw new Error('Profile authentication failed');
+      return JSON.stringify({ state: { phase: 'disconnected' } });
+    };
+    if (outcome === 'network-disabled' || outcome === 'terminal-error') {
+      await v.reconcile('available');
+      assert.equal(networkRecovery, outcome !== 'network-disabled');
+      assert.equal(records.pop(), outcome === 'network-disabled' ? 'failed cancelled' : 'failed recovery huks_decrypt');
+    }
+    v.onDestroy();
+    kit.enabled = originalEnabled;
+    assert.deepEqual(retired, outcome === 'external' ? [] : ['active'], outcome + ' receipt ownership');
+  }
+  console.log('Harmony terminal and external exit receipt ownership passed');
+  // Let a fresh UI read the extension's actual on-disk intent after process loss.
+  const io = {
+    OpenMode: { CREATE: fs.constants.O_CREAT, WRITE_ONLY: fs.constants.O_WRONLY },
+    accessSync: fs.existsSync, readTextSync: path => fs.readFileSync(path, 'utf8'),
+    openSync: (path, flags) => ({ fd: fs.openSync(path, flags) }),
+    closeSync: file => fs.closeSync(file.fd), writeSync: fs.writeSync, fsyncSync: fs.fsyncSync,
+    renameSync: fs.renameSync, unlinkSync: fs.unlinkSync
+  };
+  const { Intent: DiskIntent } = loadModule('Session', {
+    fileIo: io, util: { generateRandomUUID: require('node:crypto').randomUUID }
+  });
+  const saved = { enabled: kit.enabled, launch: kit.vpnExtension.startVpnExtensionAbility };
+  for (const outcome of ['network-disabled', 'terminal-error', 'external', 'waiting_network', 'backoff']) {
+    const killed = outcome === 'waiting_network' || outcome === 'backoff';
+    const unexpected = killed || outcome === 'external';
+    for (const onDrop of [true, false]) {
+      const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'xdial-session-'));
+      const disk = new DiskIntent(dir);
+      const ui = new api.SessionHost(dir, 'app', state => view = state);
+      ui.intent = new DiskIntent(dir);
+      try {
+        const v = instance();
+        v.intent = disk;
+        v.session = disk.begin();
+        disk.confirm(v.session);
+        v.connectedAt = 1;
+        const active = dir + '/vpn-active-' + v.session;
+        let launches = 0;
+        kit.vpnExtension.startVpnExtensionAbility = async () => { launches++; };
+        kit.enabled = (_, key) => key === kit.Option.OnDrop ? onDrop :
+          key === kit.Option.OnNetwork && outcome !== 'network-disabled';
+        kit.default.recover = async (_, allow) => {
+          if (killed) return JSON.stringify({ ...JSON.parse(status()), state: { phase: outcome, epoch } });
+          if (allow) throw new Error('Profile authentication failed');
+          return JSON.stringify({ state: { phase: 'disconnected' } });
+        };
+        io.unlinkSync = path => {
+          if (path === active && !unexpected) throw new Error('unlink failed');
+          fs.unlinkSync(path);
+        };
+        if (outcome !== 'external') await v.reconcile('available');
+        // A process killed during network recovery cannot run onDestroy.
+        if (killed) {
+          assert.equal(v.lease.phase, outcome);
+          assert.equal(v.closed, false);
+          assert.equal(disk.current(), v.session);
+          assert.equal(disk.confirmed(v.session), true);
+        } else v.onDestroy();
+        io.unlinkSync = fs.unlinkSync;
+        ui.show();
+        await ui.open();
+        await tick(2000);
+        await flushAlerts();
+        assert.equal(launches, Number(unexpected && onDrop), outcome + ' onDrop=' + onDrop);
+        if (!unexpected) assert.equal(view.title, '未连接');
+        else if (!onDrop) assert.equal(view.title, '连接已中断，请手动重连');
+        assert.equal(fs.existsSync(active), false);
+      } finally {
+        ui.close();
+        io.unlinkSync = fs.unlinkSync;
+        kit.enabled = saved.enabled;
+        kit.vpnExtension.startVpnExtensionAbility = saved.launch;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+  console.log('Harmony disk receipt, terminal cleanup failure and foreground retry matrix passed');
   for (const [stage, input, expected] of [
     ['profile_read', '/private/profile password=secret', 'profile_read'],
     ['profile_read', 'Profile authentication failed', 'profile_read huks_decrypt'],
@@ -1126,7 +1335,8 @@ function testSettings() {
     cold.confirm(retryID);
     cold.interrupt(retryID, true);
     assert.equal(loadIntent().interrupted(), true);
-    assert.equal(loadIntent().takeRetry(), true);
+    assert.equal(loadIntent().takeRetry(id), false, 'old network event cannot consume a newer retry');
+    assert.equal(loadIntent().takeRetry(retryID), true);
     assert.equal(loadIntent().takeRetry(), false);
     assert.equal(loadIntent().interrupted(), true);
     cold.clear(cold.begin());

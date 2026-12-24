@@ -209,7 +209,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     if (message === 'VPN session start failed') reason = 'engine_start';
     if (message === 'cannot retire VPN session') reason = 'engine_stop';
     record(this.context.filesDir, 'failed ' + stage + (reason === stage ? '' : ' ' + reason));
-    await this.close().catch(() => hilog.error(0, 'XDialVPN', 'release failed'));
+    await this.close(true).catch(() => hilog.error(0, 'XDialVPN', 'release failed'));
     try {
       const current = this.intent?.current();
       if (this.want && (!current || current === this.session)) {
@@ -361,19 +361,19 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     this.reconcile('start');
   }
 
-  private async close(): Promise<void> {
+  private async close(retireReceipt: boolean = false): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.changed();
-    this.scenes.close();
-    this.bus?.close();
     try {
-      // Leave the receipt for the host to distinguish an unexpected exit
-      // from a failed launch, including when the UI is frozen.
-      if (this.intent?.current() !== this.session) this.intent?.retire(this.session);
+      // Only external destruction of the current session may trigger drop recovery.
+      // Retire terminal failures before notifying the host about the exit.
+      if (retireReceipt || this.intent?.current() !== this.session) this.intent?.retire(this.session);
     } catch {
       hilog.warn(0, 'XDialVPN', 'receipt cleanup failed');
     }
+    this.changed();
+    this.scenes.close();
+    this.bus?.close();
     ++this.generation;
     clearTimeout(this.timer);
     clearInterval(this.tick);

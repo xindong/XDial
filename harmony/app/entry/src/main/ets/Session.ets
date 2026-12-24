@@ -68,8 +68,9 @@ export class Intent {
   interrupted(): boolean { return !!this.read('/vpn-interrupted') || !!this.read('/vpn-retry'); }
 
   // Consume the one-shot retry before starting a new authorization transaction.
-  takeRetry(): boolean {
-    if (!this.read('/vpn-retry') || this.current() || this.stopping()) return false;
+  takeRetry(expected: string = ''): boolean {
+    const id = this.read('/vpn-retry');
+    if (!id || (expected && id !== expected) || this.current() || this.stopping()) return false;
     fileIo.renameSync(this.dir + '/vpn-retry', this.dir + '/vpn-interrupted');
     return true;
   }
@@ -134,6 +135,14 @@ export class Intent {
   }
 
   retire(id: string): void {
-    if (this.confirmed(id)) fileIo.unlinkSync(this.dir + '/vpn-active-' + id);
+    if (!this.confirmed(id)) return;
+    const path = this.dir + '/vpn-active-' + id;
+    try {
+      fileIo.unlinkSync(path);
+    } catch {
+      // A failed unlink must not authorize a redial. Move only this empty
+      // receipt out of the active namespace, reusing one inert file.
+      if (fileIo.accessSync(path)) fileIo.renameSync(path, this.dir + '/vpn-retired');
+    }
   }
 }

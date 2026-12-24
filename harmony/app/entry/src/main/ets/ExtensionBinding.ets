@@ -17,7 +17,10 @@ export class ExtensionBinding {
   private id: number = -1;
   private timeout: number = -1;
 
-  constructor(ctx?: common.UIAbilityContext) {
+  private disconnected?: (session: string) => void;
+
+  constructor(ctx?: common.UIAbilityContext, disconnected?: (session: string) => void) {
+    this.disconnected = disconnected;
     if (!ctx) return;
     if (ctx.applicationInfo.debug || (RELEASE_BINDING_ENABLED && deviceInfo.sdkApiVersion === 26)) {
       this.ctx = ctx;
@@ -32,6 +35,7 @@ export class ExtensionBinding {
     this.release();
     this.attempted = session;
     const revision = ++this.revision;
+    let bound = false;
     const options: common.ConnectOptions = {
       onConnect: (_element: bundleManager.ElementName, remote: rpc.IRemoteObject): void => {
         if (revision !== this.revision) return;
@@ -39,6 +43,7 @@ export class ExtensionBinding {
           this.release();
           return;
         }
+        bound = true;
         clearTimeout(this.timeout);
         hilog.info(0, 'XDialSession', 'VPN extension bound');
       },
@@ -46,6 +51,7 @@ export class ExtensionBinding {
         if (revision !== this.revision) return;
         this.id = -1;
         this.release();
+        if (bound) this.disconnected?.(session);
       },
       onFailed: (code: number): void => {
         if (revision !== this.revision) return;

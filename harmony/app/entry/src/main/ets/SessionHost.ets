@@ -5,7 +5,7 @@ import { localize } from './Language';
 import { SessionKeepAlive, SessionStatus } from './SessionKeepAlive';
 import { process } from '@kit.ArkTS';
 import { appManager, common } from '@kit.AbilityKit';
-import { vpnExtension } from '@kit.NetworkKit';
+import { connection, vpnExtension } from '@kit.NetworkKit';
 import { Diagnostics, trafficTotal, EgressResult, parseEgress } from './Diagnostics';
 import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, Request, SwitchReceipt, vpnWant } from './Session';
 import { SessionChannel } from './SessionChannel';
@@ -183,13 +183,18 @@ export class SessionHost {
   private afterStop?: () => void;
   private interrupted: boolean = false;
   private retrying: boolean = false;
+  private backgroundRetry: string = '';
+  private backgroundAttempted: boolean = false;
 
   constructor(dir: string, bundle: string, update: (s: ViewState) => void, ctx?: common.UIAbilityContext) {
     this.dir = dir;
     this.bundle = bundle;
     this.intent = new Intent(dir);
     this.bus = new SessionChannel(bundle);
-    this.binding = new ExtensionBinding(ctx);
+    this.binding = new ExtensionBinding(ctx, (id: string): void => {
+      // A broken binding alone does not establish that the extension exited.
+      if (id === this.generation) this.query();
+    });
     this.update = update;
   }
 
@@ -274,10 +279,51 @@ export class SessionHost {
     else this.render('未连接');
   }
 
+  networkAvailable(): void {
+    if (this.visible || this.disposed || !this.ready || this.busy || this.stopping) return;
+    if (this.generation) {
+      // The extension owns live network changes. Only ask for its current state.
+      if (!this.selection) this.query();
+    } else {
+      this.tryBackgroundRetry();
+    }
+  }
+
+  private vpnSlotFree(): boolean {
+    try {
+      for (const net of connection.getAllNetsSync()) {
+        const caps = connection.getNetCapabilitiesSync(net);
+        if (caps.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) return false;
+      }
+      return true;
+    } catch {
+      // An incomplete view of other VPNs cannot authorize automatic startup.
+      return false;
+    }
+  }
+
+  private tryBackgroundRetry(): void {
+    const id = this.backgroundRetry;
+    if (!id || this.visible || this.disposed || this.generation || this.busy || this.stopping) return;
+    try {
+      if (!enabled(this.dir, Option.OnDrop) || !connection.hasDefaultNetSync()) return;
+      if (this.backgroundAttempted || !this.vpnSlotFree() || !this.intent.takeRetry(id)) return;
+      this.backgroundAttempted = true;
+      this.backgroundRetry = '';
+      void this.start(0, true);
+    } catch { /* No conclusive network or ownership facts. Keep the foreground fallback. */ }
+  }
+
   private resumeAfterDrop(renew: boolean = false): void {
-    if (this.visible && this.interrupted) {
+    if (!this.visible) {
+      this.renderIdle();
+      this.tryBackgroundRetry();
+      return;
+    }
+    this.backgroundRetry = '';
+    if (this.interrupted) {
       try {
-        if (this.intent.takeRetry() && enabled(this.dir, Option.OnDrop)) {
+        if (this.vpnSlotFree() && this.intent.takeRetry() && enabled(this.dir, Option.OnDrop)) {
           if (renew) this.renewReplies();
           void this.start(0, true);
           return;
@@ -288,6 +334,7 @@ export class SessionHost {
   }
 
   show(): void {
+    this.backgroundAttempted = false;
     this.visible = true;
     this.reconcileVisible(true);
   }
@@ -300,14 +347,29 @@ export class SessionHost {
       this.resumeAfterDrop(renew);
       return;
     }
-    // A dynamic subscription may have expired while the UI was frozen.
-    if (renew) this.renewReplies();
-    if (this.stopping) this.verifyStop();
-    else this.query();
+    if (this.stopping) {
+      this.verifyStop();
+      return;
+    }
+    if (!renew) {
+      this.query();
+      return;
+    }
+    // The frozen UI may have lost its subscription. Bound the wait in case
+    // the platform never completes renewal, and ignore superseded callbacks.
+    const queryOnce = (): void => {
+      if (this.check !== timer || !this.visible || this.disposed) return;
+      clearTimeout(timer);
+      this.check = -1;
+      this.query();
+    };
+    const timer = setTimeout(queryOnce, 2000);
+    this.check = timer;
+    this.renewReplies().then(queryOnce);
   }
 
-  private renewReplies(): void {
-    this.bus.listen(REPLY, raw => this.receive(raw)).catch((): void => {
+  private renewReplies(): Promise<void> {
+    return this.bus.listen(REPLY, raw => this.receive(raw)).catch((): void => {
       // The previous subscriber stays active on failure.
     });
   }
@@ -327,7 +389,7 @@ export class SessionHost {
   }
 
   // A killed extension cannot publish a final event. After two missed
-  // progress updates, inspect local process state once. Never ping or redial.
+  // progress updates, inspect local process state once without sending traffic.
   private watchProgress(): void {
     clearTimeout(this.check);
     if (this.pending || this.busy || !this.generation) return;
@@ -376,6 +438,7 @@ export class SessionHost {
     this.pending = '';
     clearTimeout(this.deadline);
     clearTimeout(this.check);
+    this.check = -1;
   }
 
   select(index: number, automatic: boolean = false, savedCount: number = 0): void {
@@ -522,6 +585,8 @@ export class SessionHost {
         const retry = lost && !this.retrying && enabled(this.dir, Option.OnDrop);
         if (lost) this.intent.interrupt(this.generation, retry);
         else this.intent.clear(this.generation);
+        this.backgroundRetry = retry && !this.visible && SessionKeepAlive.canRecover(this.generation) ?
+          this.generation : '';
         this.releaseBackground();
         if (!this.stopping) this.notices.lost(this.dir, retry && this.visible, retry);
         this.interrupted = lost;
@@ -573,6 +638,8 @@ export class SessionHost {
 
   async start(redialTarget: number = 0, retry: boolean = false): Promise<void> {
     if (this.disposed || !this.ready || this.busy || this.generation) return;
+    const backgroundAttempt = retry && !this.visible;
+    this.backgroundRetry = '';
     this.retrying = retry;
     if (!retry) this.notices.reset(redialTarget);
     this.busy = true;
@@ -609,7 +676,23 @@ export class SessionHost {
       if (this.disposed || this.generation !== id || !this.busy) return;
       clearTimeout(this.launchTimer);
       this.busy = false;
-      try { this.failedLaunch(id); } catch {
+      try {
+        // A rejected background launch never took ownership. Do not loop on
+        // network events. Recheck the preference at the next foreground only.
+        if (id && this.intent.confirmed(id)) {
+          this.query();
+          return;
+        }
+        if (backgroundAttempt && id) {
+          this.releaseBackground();
+          this.intent.interrupt(id, true);
+          this.generation = '';
+          this.interrupted = true;
+          this.resumeAfterDrop();
+          return;
+        }
+        this.failedLaunch(id);
+      } catch {
         this.render('会话状态待确认', undefined, 'attention');
         return;
       }

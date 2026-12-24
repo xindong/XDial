@@ -117,6 +117,11 @@ export class SessionKeepAlive {
     SessionKeepAlive.sync(token, status);
   }
 
+  static canRecover(token: string): boolean {
+    return !!token && SessionKeepAlive.token === token && SessionKeepAlive.backgrounded &&
+      !!SessionKeepAlive.task && !SessionKeepAlive.suspended && SessionKeepAlive.blockedToken !== token;
+  }
+
   static enterForeground(): void {
     SessionKeepAlive.backgrounded = false;
     SessionKeepAlive.release();
@@ -209,7 +214,7 @@ export class SessionKeepAlive {
       SessionKeepAlive.suspended = false;
       SessionKeepAlive.publishedAtMs = 0;
       SessionKeepAlive.publishedTitle = '';
-      SessionKeepAlive.refresh(status);
+      SessionKeepAlive.refresh(SessionKeepAlive.observedToken === token ? SessionKeepAlive.observedStatus : status);
     } catch (e) {
       if (generation === SessionKeepAlive.generation) {
         SessionKeepAlive.blockedToken = token;
