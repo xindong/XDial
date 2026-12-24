@@ -6,7 +6,7 @@ sdk="${OHOS_SDK:-/Applications/DevEco-Studio.app/Contents/sdk/default/openharmon
 llvm="$sdk/native/llvm/bin"
 ndk="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.1.12297006}"
 jni="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/jni.h"
-export GOFLAGS= GOTOOLCHAIN="go$(awk '$1 == "go" { print $2; exit }' go.mod)" GOWORK=off
+source harmony/scripts/go-env.sh
 # Report a missing toolchain directly, not as a dependency preparation error.
 go version >/dev/null
 python3 - "$sdk/native/oh-uni-package.json" <<'PY'
@@ -16,20 +16,17 @@ with open(sys.argv[1]) as manifest:
         sys.exit('HarmonyOS requires SDK 26.0.1')
 PY
 [[ -f "$jni" ]] || { echo 'Set ANDROID_NDK_HOME to an NDK with jni.h' >&2; exit 1; }
-bash scripts/prepare-patched-go-mod.sh --check || bash scripts/prepare-patched-go-mod.sh
+prepare_harmony_workspace
 out="$root/build/harmony"
-mkdir -p "$out"
-work=$(mktemp -d "$out/compat.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+work=$harmony_work
 cp "$jni" "$work/"
-bash scripts/prepare-patched-go-mod.sh --harmony "$work"
 cc="$llvm/aarch64-unknown-linux-ohos-clang"
 # Go splits CC and CGO_* flags on spaces; quote each path so checkouts with spaces build.
 export CC="'$cc'" CGO_CFLAGS="'-I$root/harmony/native/include' '-I$work'" CGO_LDFLAGS="'-L$work'"
 "$cc" -fPIC -Iharmony/native/include -c harmony/native/log.c -o "$work/log.o"
 "$llvm/llvm-ar" rcs "$work/liblog.a" "$work/log.o"
-export GOOS=android GOARCH=arm64 CGO_ENABLED=1 GOWORK="$work/go.work"
-flags=(-trimpath -buildvcs=false -tags harmony,with_gvisor,with_utls,mobile_no_tailscale,http2legacy,netgo,osusergo)
+export GOOS=android GOARCH=arm64 CGO_ENABLED=1
+flags=(-trimpath -buildvcs=false -tags "$harmony_tags")
 case ${1:-check} in
     check) name=libcheck; package=./harmony/tests/core ;;
     app) name=libxdialcore; package=./harmony/native ;;
