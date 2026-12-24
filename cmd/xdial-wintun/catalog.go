@@ -201,7 +201,7 @@ func (c catalog) commit(store *windowsdesktop.Store, change catalogEdit, view tr
 	if e != nil {
 		return c, e
 	}
-	if e = liveEditAllowed(c, updated, view); e != nil {
+	if e = liveEditAllowed(c, updated, view, change); e != nil {
 		return c, e
 	}
 	if next != lib {

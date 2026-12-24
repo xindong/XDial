@@ -169,7 +169,7 @@ with tempfile.TemporaryDirectory(dir='build') as directory:
         if sha(data)==sha(cli):
             raise RuntimeError('CLI used as GUI')
         setup = work/(name+'-Setup.exe')
-        nsis = ['-DREV='+mode+'-'+short,'-DEDITION='+label,'-DMODE='+mode,'-DPAYLOAD='+str(gui),'-DSETUP='+str(setup),
+        nsis = ['-DFULLREV='+rev,'-DREV='+mode+'-'+short,'-DEDITION='+label,'-DMODE='+mode,'-DPAYLOAD='+str(gui),'-DSETUP='+str(setup),
                 '-DVERSION='+dotted,'-DREGISTERED_VERSION='+(label_text if display else dotted),'-DPE_VERSION='+pe_version,'-DLEGACY_VERSION='+version+'.'+str(min(number,65535)),'-DLABEL='+label_text,'-DMAJOR='+major,'-DMINOR='+minor]
         if sign:
             # makensis signs the uninstaller it embeds; the installer is signed after.

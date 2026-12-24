@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kafeifei/xdial/core/recovery"
 	"github.com/kafeifei/xdial/core/windowsdesktop"
 )
 
@@ -109,6 +110,114 @@ func TestAutomaticSelection(t *testing.T) {
 	changes = editTestApply(t, changes, catalogEdit{op: "automatic", enabled: true, id: "b"})
 	editTestPreserved(t, changes)
 	editTestReject(t, strings.Replace(editFixture, `"name":"Local"`, `"name":"Local","source":{}`, 1), catalogEdit{op: "activation", id: "a", ssids: "Lab"})
+}
+
+func TestAutoSceneReconnectRoundTrip(t *testing.T) {
+	lib := editTestApply(t, autoFixture(t), catalogEdit{op: "automatic", enabled: true, autoConsent: true})
+	ctl := recovery.NewConnectionController()
+	ctl.ObserveUnderlay("first")
+	ctl.RequestConnection(true)
+	old := ctl.NextAttempt(0)
+	ctl.CompleteAttempt(old, true, false, 1)
+	for _, tc := range []struct{ ssid, country, target, path string }{
+		{"Home", "US", "direct-scene", "second"},
+		{"Guest", "US", "office", "first"},
+		{"Home", "", "direct-scene", "first"}, // same physical route
+	} {
+		c, err := projectLibrary(lib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy, err := c.policy(lib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pick, err := policy.pick(tc.ssid, tc.country)
+		if err != nil || pick.ID != tc.target || pick.ID == c.active {
+			t.Fatal("unexpected switch", pick, err)
+		}
+		ctl.RequestConnection(false) // old worker stopped and cleaned up
+		apply := func(change catalogEdit) error {
+			lib = editTestApply(t, lib, change)
+			return nil
+		}
+		if err := resumeAutoScene(pick.ID, apply, ctl); err != nil {
+			t.Fatal(err)
+		}
+		c, err = projectLibrary(lib)
+		if err != nil || c.active != tc.target || !c.automatic || !c.autoConsent {
+			t.Fatal("lost automatic selection", err)
+		}
+		// The controller still knows the previous network. No worker has
+		// started yet, so the first poll must get an attempt on this path.
+		ctl.ObserveUnderlay(tc.path)
+		ctl.CompleteAttempt(old, false, false, 2)
+		epoch := ctl.NextAttempt(3)
+		if epoch == 0 || epoch == old || ctl.NextAttempt(4) != 0 {
+			t.Fatal("expected exactly one dial for", tc.target, ctl.Snapshot())
+		}
+		ctl.CompleteAttempt(epoch, true, false, 5)
+		if !strings.Contains(ctl.Snapshot(), `"phase":"connected"`) {
+			t.Fatal(ctl.Snapshot())
+		}
+		old = epoch
+	}
+}
+
+func TestAutoSceneReconnectGuards(t *testing.T) {
+	ctl := recovery.NewConnectionController()
+	ctl.ObserveUnderlay("wifi")
+	fail := func(catalogEdit) error { return errChanged }
+	if resumeAutoScene("office", fail, ctl) != errChanged || ctl.NextAttempt(1) != 0 {
+		t.Fatal("failed save scheduled a dial")
+	}
+	save := func(catalogEdit) error { return nil }
+	if resumeAutoScene("", save, ctl) == nil || ctl.NextAttempt(2) != 0 {
+		t.Fatal("cancelled switch scheduled a dial")
+	}
+	if err := resumeAutoScene("office", save, ctl); err != nil {
+		t.Fatal(err)
+	}
+	ctl.ObserveUnderlay("")
+	if ctl.NextAttempt(3) != 0 {
+		t.Fatal("dialed while offline")
+	}
+	ctl.ObserveUnderlay("wifi")
+	if ctl.NextAttempt(4) == 0 {
+		t.Fatal("did not resume when the network returned")
+	}
+}
+
+func TestAutomaticToggleWhileLive(t *testing.T) {
+	lib := autoFixture(t)
+	dir := t.TempDir()
+	keys := &windowsdesktop.MemoryKeys{}
+	store, err := windowsdesktop.LoadOrCreate(dir, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Save(lib); err != nil {
+		t.Fatal(err)
+	}
+	c, err := projectLibrary(lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online := trayView{phase: trayOnline, live: true}
+	c, err = c.commit(store, catalogEdit{op: "automatic", enabled: true}, online)
+	if err != nil || !c.automatic || c.active != "office" {
+		t.Fatal("live enable", err)
+	}
+	if _, err = c.commit(store, catalogEdit{op: "automatic", id: "direct-scene", enabled: true}, online); !errors.Is(err, errSceneLive) {
+		t.Fatal("live automatic selection", err)
+	}
+	c, err = c.commit(store, catalogEdit{op: "automatic", enabled: false}, online)
+	if err != nil {
+		t.Fatal("live disable", err)
+	}
+	if _, err = c.commit(store, catalogEdit{op: "automatic", enabled: true}, trayView{phase: trayStarting, live: true}); !errors.Is(err, errLocked) {
+		t.Fatal("live start phase", err)
+	}
 }
 
 func TestAutomaticSummary(t *testing.T) {

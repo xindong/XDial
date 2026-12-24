@@ -41,6 +41,7 @@ type leaseFacts struct {
 const (
 	leaseAnyConnect = "anyconnect"
 	leaseProxy      = "proxy"
+	leaseDirect     = "direct"
 )
 
 func planDigest(p systemPlan) [32]byte {
@@ -59,6 +60,13 @@ func newProxyFacts(p systemPlan) leaseFacts {
 		dns[i] = a.String()
 	}
 	return leaseFacts{Session: leaseProxy, Local: p.local.String(), Servers: p.servers, MTU: p.mtu, DNS: dns, Internet: true, IPv6: p.v6, Digest: planDigest(p)}
+}
+func newDirectFacts(p systemPlan) leaseFacts {
+	dns := make([]string, len(p.dns))
+	for i, a := range p.dns {
+		dns[i] = a.String()
+	}
+	return leaseFacts{Session: leaseDirect, Local: p.local.String(), MTU: p.mtu, DNS: dns, Internet: true, IPv6: p.v6, Digest: planDigest(p)}
 }
 func checkFacts(data []byte, existing []netip.Prefix) (systemPlan, error) {
 	var f leaseFacts
@@ -87,6 +95,16 @@ func checkFacts(data []byte, existing []netip.Prefix) (systemPlan, error) {
 			return systemPlan{}, errLease
 		}
 		p, e = planProxyAt(proxyAddress{local, dns}, f.Servers, existing)
+	case leaseDirect:
+		// Direct sessions have no gateway, scope or proxy exclusions. The
+		// service independently selects the first unclaimed pair.
+		if f.Gateway.IsValid() || len(f.Servers) != 0 || f.Scope != nil || f.Include != nil || f.Exclude != nil || len(f.DNS) != 1 || f.MTU != proxyMTU || !f.Internet {
+			return systemPlan{}, errLease
+		}
+		p, e = planDirect(existing)
+		if e != nil || f.Local != p.local.String() || f.DNS[0] != p.dns[0].String() {
+			return systemPlan{}, errLease
+		}
 	default:
 		return systemPlan{}, errLease
 	}

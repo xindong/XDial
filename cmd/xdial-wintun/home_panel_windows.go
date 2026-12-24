@@ -88,7 +88,7 @@ func homeClick(x, y int) {
 		}
 		return
 	case y >= 212+home.band() && y < 247+home.band() && x >= 253:
-		if !tray.canStart() {
+		if !tray.canEdit() {
 			showError(errLocked)
 			return
 		}

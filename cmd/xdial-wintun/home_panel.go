@@ -8,7 +8,7 @@ import (
 
 type homePanel struct {
 	wheel                               dialMotion
-	packet, proxy                       bool
+	packet, proxy, direct               bool
 	expanded, details, internet, routed bool
 	alias                               string
 	lastSample                          time.Time
@@ -169,6 +169,9 @@ func (p homePanel) reach(phase trayPhase) string {
 	}
 	if p.proxy {
 		return "场景分流已启用 · 代理线路，未使用 VPN"
+	}
+	if p.direct {
+		return "场景分流已启用 · 全部直连"
 	}
 	if p.packet {
 		if !p.routed {

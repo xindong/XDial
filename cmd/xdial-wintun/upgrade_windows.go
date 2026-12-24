@@ -19,6 +19,10 @@ import (
 // image is installed. Both keep the registered path and bound desktop user.
 func upgradeAdapter(phase string) int {
 	image, ok := installedImage()
+	// The installer runs this command from its signed staging directory. The
+	// executable therefore cannot satisfy installedHome, which is reserved for
+	// the tray and the long-running service image. Trust the fixed installation
+	// path and the service binding below instead.
 	if !ok || !windows.GetCurrentProcessToken().IsElevated() || (phase != "stop" && phase != "start") {
 		return upgradeRefused
 	}

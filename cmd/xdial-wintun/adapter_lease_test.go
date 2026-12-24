@@ -40,6 +40,30 @@ func TestLeaseScope(t *testing.T) {
 		t.Fatal("oversize frame")
 	}
 }
+
+func TestDirectLease(t *testing.T) {
+	p, e := planDirect(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := newDirectFacts(p)
+	if f.Session != leaseDirect || len(f.Servers) != 0 || f.Gateway.IsValid() {
+		t.Fatalf("direct facts: %+v", f)
+	}
+	b, e := json.Marshal(f)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := checkFacts(b, nil)
+	if e != nil || planDigest(got) != planDigest(p) {
+		t.Fatalf("direct lease disagreement: %v", e)
+	}
+	f.Gateway = netip.MustParseAddr("192.0.2.2")
+	b, _ = json.Marshal(f)
+	if _, e = checkFacts(b, nil); e == nil {
+		t.Fatal("direct lease accepted a gateway")
+	}
+}
 func TestLeaseReconnect(t *testing.T) {
 	f, p := leaseFixture(t)
 	for range 2 {
@@ -117,5 +141,27 @@ func TestLeaseMissingCleanup(t *testing.T) {
 	go func() { defer s.Close(); nextFrame(s, 65535); sendFrame(s, []byte{1}); nextFrame(s, 1500) }()
 	if d.activate(f) != nil || d.Close() == nil {
 		t.Fatal("missing receipt accepted")
+	}
+}
+
+func TestDirectLeaseFallback(t *testing.T) {
+	var existing []netip.Prefix
+	for _, a := range proxyAddresses {
+		p, err := planDirect(existing)
+		if err != nil || p.local != a.local || p.dns[0] != a.dns {
+			t.Fatal("wrong direct pair", err)
+		}
+		f := newDirectFacts(p)
+		b, _ := json.Marshal(f)
+		if _, err = checkFacts(b, existing); err != nil {
+			t.Fatal(err)
+		}
+		existing = append(existing, netip.PrefixFrom(a.local, 16).Masked())
+		if _, err = checkFacts(b, existing); err == nil {
+			t.Fatal("accepted stale pair")
+		}
+	}
+	if _, err := planDirect(existing); err == nil {
+		t.Fatal("no free pair")
 	}
 }

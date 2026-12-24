@@ -27,11 +27,11 @@ var packetFetch func(string, int64) ([]byte, error)
 // Only the home worker sets it, after the request passed review.
 var packetShare int
 
-func downloadPacketRules(ctx context.Context) {
+func ruleDownloader(ctx context.Context, cache map[string][]byte) func(string, int64) ([]byte, error) {
 	dial := (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	var mu sync.Mutex
-	cache := make(map[string][]byte)
-	packetFetch = func(url string, limit int64) ([]byte, error) {
+	var total int64
+	return func(url string, limit int64) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if data, ok := cache[url]; ok && int64(len(data)) <= limit {
@@ -41,12 +41,19 @@ func downloadPacketRules(ctx context.Context) {
 		if e != nil {
 			return nil, e
 		}
+		total += int64(len(data))
+		if total > maxPreparedBytes/2 {
+			return nil, errPacketRules
+		}
 		cache[url] = data
 		return data, nil
 	}
 }
 
 func compilePacket(raw, dir, name string, dns []string, mtu int, resources map[string]string) (string, error) {
+	return compileWithFetch(raw, dir, name, dns, mtu, resources, packetFetch)
+}
+func compileWithFetch(raw, dir, name string, dns []string, mtu int, resources map[string]string, fetch func(string, int64) ([]byte, error)) (string, error) {
 	data := make(map[string][]byte)
 	for u, encoded := range resources {
 		v, e := base64.StdEncoding.DecodeString(encoded)
@@ -55,7 +62,7 @@ func compilePacket(raw, dir, name string, dns []string, mtu int, resources map[s
 		}
 		data[u] = v
 	}
-	generated, e := libbox.CompileWintunPacket(raw, dir, name, mtu, dns, data, packetFetch)
+	generated, e := libbox.CompileWintunPacket(raw, dir, name, mtu, dns, data, fetch)
 	if e != nil {
 		return "", errPacketRules
 	}

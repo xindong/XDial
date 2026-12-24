@@ -1,8 +1,12 @@
 package main
 
 import (
+	"net/netip"
 	"testing"
 	"unsafe"
+
+	"github.com/kafeifei/xdial/core/recovery"
+	"golang.org/x/sys/windows"
 )
 
 func TestWifiConnectionHeader(t *testing.T) {
@@ -41,5 +45,38 @@ func TestWifiSyntheticSelection(t *testing.T) {
 	}
 	if err := applyChange(catalogEdit{op: "select", id: "direct-scene"}); err != nil || tray.catalog.automatic {
 		t.Fatal("manual override")
+	}
+}
+
+func TestWifiConnectedSelectionSchedulesReconnect(t *testing.T) {
+	oldTray, oldWifi, oldRec := tray, wifi, rec
+	defer func() { tray, wifi, rec = oldTray, oldWifi, oldRec }()
+	rec = homeRecovery{ctl: recovery.NewConnectionController(), base: oldRec.base}
+	stop, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(stop)
+	tray.session = traySession{stop: stop}
+	tray.sample = editTestApply(t, autoFixture(t), catalogEdit{op: "automatic", enabled: true})
+	tray.catalog, _ = projectLibrary(tray.sample)
+	tray.homeSession = true
+	tray.phase = trayOnline
+	wifi = wifiSession{armed: true}
+	oldPath := regionPath
+	defer func() { regionPath = oldPath }()
+	path := networkPath{luid: 1, source: netip.MustParseAddr("192.0.2.2"), hop: netip.MustParseAddr("192.0.2.1")}
+	regionPath = func() networkPath { return path }
+	processWifi(wifiReading{name: "Home"})
+	if tray.phase != trayOnline || wifi.pendingScene != "" {
+		t.Fatal("stopped before preparation")
+	}
+	processWifi(wifiReading{name: "Home", prepared: "direct-scene", path: path})
+	if tray.phase != trayStopping || wifi.pendingScene != "direct-scene" || tray.catalog.active != "office" || !tray.catalog.automatic {
+		t.Fatalf("connected Wi-Fi switch was not deferred: pending=%q active=%q automatic=%t", wifi.pendingScene, tray.catalog.active, tray.catalog.automatic)
+	}
+	stopTray()
+	if wifi.pendingScene != "" || recState().desired {
+		t.Fatal("explicit stop did not cancel pending switch")
 	}
 }

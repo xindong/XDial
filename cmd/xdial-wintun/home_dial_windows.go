@@ -72,15 +72,21 @@ func dialHome(auto bool) error {
 	if auto && !installedHome() {
 		return errAutoSkipped{"便携版不支持自动连接"}
 	}
-	// A scene with no AnyConnect line connects through its proxies with no
-	// account. A scene that only goes direct needs no tunnel at all.
+	// An all-direct scene still starts the packet session. This mirrors the
+	// Mac home screen: automatic selection may show the scene as connected
+	// while all traffic remains direct and no AnyConnect tunnel is created.
 	scene := tray.catalog.scene(tray.catalog.active)
+	direct := scene.vpnID == "" && !scene.routed
 	proxy := scene.vpnID == "" && scene.routed
-	if scene.vpnID == "" && !scene.routed {
-		return skip("当前场景全部直连，无需连接", func() { message("当前场景", "此场景全部直连，无需连接。", 0x40) })
-	}
 	sel, slot, target := tray.catalog.proxySelection(), "", ""
-	if proxy {
+	if direct {
+		sel = tray.catalog.directSelection()
+		if sel.scene == "" {
+			return skip("当前场景无法启动", func() { message("当前场景", "当前场景配置已变化，请刷新后重试。", 0x40) })
+		}
+		slot = directSlot(editionName(), sel.scene)
+		target = "当前场景　" + tray.catalog.sceneCard(sel.scene).scene + "\n全部流量按当前场景直连"
+	} else if proxy {
 		slot, target = proxySlot(sel), "当前场景　"+tray.catalog.sceneCard(sel.scene).scene+"\n只用直连和代理线路，无需账号"
 	} else {
 		sel = homeSelection()
@@ -121,12 +127,17 @@ func dialHome(auto bool) error {
 	// session never picks up a later change of the switch or port.
 	share := loadStartup().sharePort()
 	payload := packetShareRequest(sel, share)
+	if direct {
+		payload = withShare(directRequest(sel), share)
+	}
 	internet := true
 	scopeText := "按当前场景的域名、IP 和随包规则分流，默认走直连。"
 	if employeeProfile == "" {
 		scopeText = "按当前场景的域名、IP 和规则集分流，默认走直连。网址规则集会在连接前直接下载。"
 	}
-	if proxy {
+	if direct {
+		scopeText = "按当前场景的规则全部直连，不建立 AnyConnect 隧道。"
+	} else if proxy {
 		payload = withShare(proxyRequest(sel), share)
 		if d := tray.catalog.scene(sel.scene).defaultID; d != "direct" && d != "" {
 			scopeText = strings.Replace(scopeText, "默认走直连", "默认走代理线路", 1)
@@ -154,6 +165,9 @@ func dialHome(auto bool) error {
 	}
 	if !managed {
 		title, how := "连接 VPN", "将使用已保存的账号连接一次。"
+		if direct {
+			title, how = "启用场景分流", "将启用当前场景的纯直连分流，不使用 VPN 账号。"
+		}
 		if proxy {
 			title, how = "连接代理线路", "不使用 VPN，也不需要账号。"
 		}
@@ -163,7 +177,9 @@ func dialHome(auto bool) error {
 		}
 	}
 	current := homeSelection()
-	if proxy {
+	if direct {
+		current = tray.catalog.directSelection()
+	} else if proxy {
 		current = tray.catalog.proxySelection()
 	}
 	fresh, e := currentLibrary()
@@ -177,6 +193,9 @@ func dialHome(auto bool) error {
 	id := fmt.Sprintf("%d-%s", os.Getpid(), rand.Text())
 	payload = "@" + slot + "\n" + payload
 	s := &tray.session
+	if auto && wifi.confirming == sel.scene && wifi.confirming != "" {
+		s.resources = string(wifi.resources)
+	}
 	args, e := s.systemArgs(id, payload)
 	if e != nil {
 		return skip(e.Error(), func() { showError(e) })
@@ -190,6 +209,7 @@ func dialHome(auto bool) error {
 	home.internet = internet
 	home.packet = true
 	home.proxy = proxy
+	home.direct = direct
 	home.routed = false
 	home.lastSample = time.Time{}
 	home.expanded = false
@@ -197,7 +217,7 @@ func dialHome(auto bool) error {
 	home.facts = tray.catalog.connectionFacts(sel, share)
 	layoutPanel()
 	refreshTray()
-	key := systemSignalID(id, payload)
+	key := s.dialKey(id, payload)
 	s.probes, e = openProbeChannel(key, true)
 	if e == nil {
 		if managed {
@@ -217,10 +237,11 @@ func dialHome(auto bool) error {
 		}
 		return e
 	}
+	wifi.resources = nil
 	tray.diagnostic.record(workerStarted, time.Now())
 	liveLatency = newLatencyRunner(sel.revision)
 	s.active = &activeConnection{connectionLines: snapshot, catalog: tray.catalog, runner: liveLatency}
-	live.start(raw, sel)
+	live.start(raw, sel, tray.catalog.automatic)
 	if tray.quitting {
 		stopTray()
 	}
@@ -234,6 +255,7 @@ func pollHome() {
 	if s.gateway != 0 {
 		if r, _ := windows.WaitForSingleObject(s.verified, 0); r == windows.WAIT_OBJECT_0 {
 			s.releaseGateway()
+			s.resources = ""
 		}
 	}
 	r, e := windows.WaitForSingleObject(s.proc, 0)
@@ -243,8 +265,10 @@ func pollHome() {
 	}
 	s.observe(&tray.diagnostic, time.Now())
 	if r == windows.WAIT_OBJECT_0 {
+		pendingScene := wifi.pendingScene
+		wifi.pendingScene = ""
 		cleaned, e := windows.WaitForSingleObject(s.cleaned, 0)
-		failed, _ := windows.WaitForSingleObject(s.failed, 0)
+		failed, failureErr := windows.WaitForSingleObject(s.failed, 0)
 		var code uint32
 		if windows.GetExitCodeProcess(s.proc, &code) != nil {
 			code = exitCleanup
@@ -253,7 +277,7 @@ func pollHome() {
 		tray.homeSession = false
 		live.end()
 		switch {
-		case e != nil || cleaned != windows.WAIT_OBJECT_0:
+		case e != nil || cleaned != windows.WAIT_OBJECT_0 || failureErr != nil || code == exitCleanup:
 			tray.diagnostic.finish(exitCleanup, time.Now())
 			tray.finish(exitCleanup)
 			recoveryEnded(exitCleanup)
@@ -277,6 +301,16 @@ func pollHome() {
 			tray.finish(exitCancelled)
 			tray.detail = "已断开"
 			recoveryEnded(exitCancelled)
+			if pendingScene != "" && !tray.quitting && recoveryEnabled() {
+				if err := resumeAutoScene(pendingScene, applyChange, rec.ctl); err != nil {
+					recoveryStop()
+					showError(err)
+				} else {
+					wifi.armed = true
+					wifi.confirming = pendingScene
+					wifi.status = "正在连接「" + sceneTitle(pendingScene) + "」"
+				}
+			}
 		}
 		refreshTray()
 		if tray.quitting && tray.phase != trayUnverified {
@@ -291,6 +325,12 @@ func pollHome() {
 	case noticeOnline:
 		if tray.phase == trayStarting {
 			recoveryOnline()
+			if id := wifi.confirming; id != "" && id == tray.catalog.active {
+				wifi.status = "已自动切换到「" + sceneTitle(id) + "」"
+				notifyUser(loadStartup().NotifyScenario, "场景已切换", tr(wifi.status, "Switched automatically to “"+sceneTitle(id)+"”"))
+			}
+			wifi.confirming = ""
+			wifi.resources = nil
 		}
 		tray.ready(time.Now())
 		// The worker reads the library before it reports ready.
@@ -314,7 +354,7 @@ func pollHome() {
 // A managed dial inherits the tray's standard user token. Never fall back
 // to runas if service admission or startup fails.
 func (s *traySession) launchManaged(exe, key, id string) error {
-	if windows.GetCurrentProcessToken().IsElevated() || s.create(key) != nil {
+	if s.create(key) != nil {
 		return errLease
 	}
 	var si windows.StartupInfo

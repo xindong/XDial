@@ -9,7 +9,7 @@ import (
 )
 
 func confirmAutomatic() bool {
-	return message("自动选择场景", "断开时优先匹配当前 Wi-Fi。未命中时，按已配置的地区规则直连 Apple 或 Cloudflare 查询出口地区。对方会看到出口 IP，不发送 Wi-Fi 名称。Windows 可能请求位置权限。\n\n此选择保存到下次启动。手动选场景可关闭，不会自动拨号。", 0x134)
+	return message("自动选择场景", "优先匹配当前 Wi-Fi。未命中时，按已配置的地区规则直连 Apple 或 Cloudflare 查询出口地区。对方会看到出口 IP，不发送 Wi-Fi 名称。Windows 可能请求位置权限。\n\n此选择保存到配置库。连接中不会改变当前连接，断开并重新连接后生效。启用后，安装版可在网络变化时自动切换并重连。手动选择场景可关闭。", 0x134)
 }
 func automaticStatus() string {
 	switch {
@@ -143,6 +143,7 @@ func chooseActivation(c catalog, menu func([]menuItem) int, search func(string) 
 		return !tray.quitting && c.revision == tray.catalog.revision && phase == tray.phase && sample == previewOnly()
 	}
 	locked := !tray.canStart() || c.active == ""
+	toggleLocked := !tray.canEdit() || c.active == ""
 	toggle := "开启自动场景"
 	if c.automatic {
 		toggle = "关闭自动场景"
@@ -160,7 +161,7 @@ func chooseActivation(c catalog, menu func([]menuItem) int, search func(string) 
 		rows := filterMembers(all, query, conflicts, only)
 		items := []menuItem{
 			{title: automaticStatus(), disabled: true},
-			{title: toggle, checked: c.automatic, disabled: locked},
+			{title: toggle, checked: c.automatic, disabled: toggleLocked},
 			{title: "本次打开期间读取已连接 Wi-Fi…", disabled: locked || sample || !c.automatic || !c.hasWifi || wifi.armed || phase != trayIdle},
 			{title: "离线模拟匹配…", disabled: len(all) == 0},
 			{title: fmt.Sprintf("搜索场景…（%d/%d）", len(rows), len(all)), disabled: len(all) == 0},

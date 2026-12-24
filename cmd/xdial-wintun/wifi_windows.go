@@ -25,6 +25,8 @@ type wlanConnectionHead struct {
 	ssid        [32]byte
 }
 type wifiReading struct {
+	resources   []byte
+	prepared    string
 	country     string
 	path        networkPath
 	looked      bool
@@ -109,15 +111,19 @@ func connectedWifi() wifiReading {
 // All session state belongs to the window thread. Results from an older
 // library, a manual choice or an interrupted observation are discarded.
 type wifiSession struct {
-	cancel   context.CancelFunc
-	denied   bool
-	last     wifiReading
-	until    time.Time
-	armed    bool
-	status   string
-	next     time.Time
-	pending  <-chan wifiReading
-	revision [32]byte
+	resources     []byte
+	cancel        context.CancelFunc
+	denied        bool
+	last          wifiReading
+	until         time.Time
+	armed         bool
+	status        string
+	pendingScene  string
+	confirming    string
+	observingLive bool
+	next          time.Time
+	pending       <-chan wifiReading
+	revision      [32]byte
 }
 
 var wifi wifiSession
@@ -142,7 +148,13 @@ func pollWifi() {
 	if !wifi.armed {
 		return
 	}
-	if tray.menu || formDraft != nil || tray.phase != trayIdle || (!c.autoConsent && !visible()) || (!c.hasWifi && !c.hasRegions) {
+	// Only the installed home client can restart without a prompt. Keep
+	// one-time Wi-Fi observation and the portable client idle-only.
+	online := liveConnected() && live.appliedAutomatic && !livePending() && c.autoConsent && recoveryEnabled()
+	if wifi.pending != nil && wifi.observingLive != online {
+		cancelObservation()
+	}
+	if tray.menu || formDraft != nil || (tray.phase != trayIdle && !online) || (!c.autoConsent && !visible()) || (!c.hasWifi && !c.hasRegions) {
 		cancelObservation()
 		wifi.next = time.Time{}
 		return
@@ -162,10 +174,15 @@ func pollWifi() {
 		wifi.cancel = cancel
 		result := make(chan wifiReading, 1)
 		wifi.pending = result
+		wifi.observingLive = online
 		wifi.revision = c.revision
 		cached, until := wifi.last, wifi.until
 		go func() {
-			result <- observeNetwork(ctx, c, policy, cached, until)
+			r := observeNetwork(ctx, c, policy, cached, until)
+			if online && ctx.Err() == nil {
+				r = prepareObservedScene(ctx, r, c, lib, policy)
+			}
+			result <- r
 		}()
 		return
 	}
@@ -178,7 +195,11 @@ func pollWifi() {
 		wifi.next = time.Now().Add(10 * time.Second)
 		if r.looked {
 			wifi.last = r
+			wifi.last.resources = nil
 			wifi.until = time.Now().Add(10 * time.Minute)
+			if r.country == "" {
+				wifi.until = time.Now().Add(20 * time.Second)
+			}
 		} else if r.path != wifi.last.path || r.name != wifi.last.name {
 			wifi.last = wifiReading{}
 		}
@@ -228,6 +249,20 @@ func processWifi(r wifiReading) {
 		return
 	}
 	if result.ID != tray.catalog.active {
+		if tray.homeSession && tray.phase == trayOnline {
+			if r.prepared != result.ID || !r.path.valid() || r.path != regionPath() || (tray.catalog.hasWifi && !previewOnly() && connectedWifi().name != r.name) {
+				wifi.status = "新场景尚未就绪，保留当前连接，稍后重试"
+				wifi.next = time.Now().Add(5 * time.Second)
+				return
+			}
+			stopTray()
+			if tray.phase == trayStopping {
+				wifi.pendingScene = result.ID
+				wifi.resources = r.resources
+				wifi.status = "正在切换到「" + sceneTitle(result.ID) + "」"
+			}
+			return
+		}
 		if err = applyChange(catalogEdit{op: "automatic", id: result.ID, enabled: true}); err != nil {
 			wifi.armed = false
 			wifi.status = "选择未保存，请刷新"
@@ -252,7 +287,7 @@ func observeNetwork(ctx context.Context, c catalog, policy autoPolicy, cached wi
 	match, err := policy.pick(r.name, "")
 	if ctx.Err() == nil && err == nil && match.ID == "" && c.hasRegions && c.autoConsent {
 		r.path = regionPath()
-		if cached.looked && r.path == cached.path && r.name == cached.name && (cached.country == "" || time.Now().Before(until)) {
+		if cached.looked && r.path == cached.path && r.name == cached.name && time.Now().Before(until) {
 			r.country = cached.country
 		} else {
 			r.looked = true

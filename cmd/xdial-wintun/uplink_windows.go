@@ -59,10 +59,14 @@ func uplinkSource(nic *net.Interface) (netip.Addr, error) {
 	return source, nil
 }
 
+func physicalBinding(nic *net.Interface, source netip.Addr) uplinkBinding {
+	return uplinkBinding{source: source, read: func() (netip.Addr, error) { return uplinkSource(nic) }}
+}
+
 func bindUplink(nic *net.Interface, source netip.Addr) func(int) error {
+	binding := physicalBinding(nic, source)
 	return func(fd int) error {
-		current, err := uplinkSource(nic)
-		if err != nil || current != source {
+		if err := binding.check(); err != nil {
 			return errors.New("uplink source changed")
 		}
 		h := syscall.Handle(fd)

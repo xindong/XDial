@@ -37,6 +37,14 @@ func dialGateway(slot, raw string) (server string, scope []netip.Prefix, interne
 	if strings.HasPrefix(raw, proxyMarker) {
 		return "", nil, true, proxyPayload(slot, raw)
 	}
+	if strings.HasPrefix(raw, directMarker) {
+		body, _, err := splitPacketShare(raw)
+		digest := strings.TrimPrefix(body, directMarker)
+		if err != nil || !validSlot(slot) || !validSlot(digest) || strings.ToLower(digest) != digest {
+			return "", nil, true, errChanged
+		}
+		return "", nil, true, nil
+	}
 	body, on := strings.CutPrefix(raw, internetMarker)
 	if !on {
 		server, scope, err = parseGateway(raw)

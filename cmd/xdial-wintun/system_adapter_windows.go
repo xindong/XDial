@@ -20,6 +20,7 @@ const systemCleanupWarning = "无法确认临时网卡和路由已移除。请�
 // Operate only on a fresh adapter's LUID. Never use sing-tun's default
 // route expansion, global DNS interception or strict routing filters here.
 type systemAdapter struct {
+	checkDirect  func() error // worker only, never required for lease cleanup
 	prober       outboundProber
 	dev          tun.WinTun
 	id           winipcfg.LUID
@@ -156,6 +157,11 @@ func (a *systemAdapter) v6Clear() bool {
 }
 
 func (a *systemAdapter) health() error {
+	if a.checkDirect != nil {
+		if err := a.checkDirect(); err != nil {
+			return err
+		}
+	}
 	rows, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
 		return errSystemRouteLost
@@ -302,6 +308,34 @@ func openProxy(ctx context.Context, packet string, pins proxyPins, alias string,
 	})
 }
 
+// openDirect starts the reviewed packet engine for a manually requested
+// all-direct scene. It still uses the installed broker when available, so the
+// service owns adapter creation and cleanup just like VPN and proxy sessions.
+func openDirect(ctx context.Context, packet, alias string, check func(*systemAdapter) error, pipe net.Conn, luid winipcfg.LUID) loginResult {
+	if packet == "" {
+		return loginResult{status: adapterUnknown}
+	}
+	existing, err := ipv4Routes()
+	if err != nil {
+		return loginResult{status: adapterUnknown}
+	}
+	p, err := planDirect(existing)
+	if err != nil {
+		return loginResult{status: err.Error()}
+	}
+	if ctx.Err() != nil {
+		return loginResult{status: adapterUnknown}
+	}
+	p.v6 = true
+	return openPlanned(ctx, p, adapterLaunch{
+		alias: alias, check: check, packet: packet, pipe: pipe, luid: luid,
+		facts: newDirectFacts(p),
+		start: func(ctx context.Context, name string, a *systemAdapter) (func() error, error) {
+			return startDirectPacket(ctx, packet, name, a)
+		},
+	})
+}
+
 const adapterUnknown = "无法确认本机网络状态，已停止接入。"
 
 func ipv4Routes() ([]netip.Prefix, error) {
@@ -410,10 +444,16 @@ func openPlanned(ctx context.Context, p systemPlan, l adapterLaunch) loginResult
 		}()
 		return true
 	}
-	if err != nil || ctx.Err() != nil || !configure() || ctx.Err() != nil {
+	ready := err == nil && ctx.Err() == nil && configure() && ctx.Err() == nil
+	// DHCP can renew while the service is installing the capture routes.
+	lostBinding := a.checkDirect != nil && a.checkDirect() != nil
+	if !ready || lostBinding {
 		cancel(nil)
 		if a.closeWithEngine(stop) != nil {
 			return loginResult{status: systemCleanupWarning}
+		}
+		if lostBinding {
+			return loginResult{status: loginUnavailable}
 		}
 		return loginResult{status: "临时网卡、内网路由或 DNS 未就绪，已断开。"}
 	}

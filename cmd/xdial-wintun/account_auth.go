@@ -69,7 +69,7 @@ func connectTunnel(ctx context.Context, server, user, password string, open syst
 		return loginResult{status: loginUnavailable}
 	}
 	accountInit.Do(func() {
-		engine.SetClientIdentity(engine.ClientVersion(), "Windows", "", engine.DeviceDesktop)
+		engine.SetClientIdentity(wireClientVersion(), "Windows", "", engine.DeviceDesktop)
 		base.Cfg = &base.ClientConfig{NoTUN: true, NoDTLS: true, LogLevel: "Fatal"}
 		engine.ApplyAnyConnectCompatibility(base.Cfg)
 		base.Cfg.SetXDialForceDPD(5)
@@ -102,6 +102,8 @@ func connectTunnel(ctx context.Context, server, user, password string, open syst
 		return loginResult{}
 	}
 	transport := auth.Conn
+	// Use the actual TLS route, including on-link, PPP and WWAN paths.
+	*base.LocalInterface = transportInterface(transport.LocalAddr())
 	cancelIO := context.AfterFunc(ctx, func() { transport.NetConn().Close() })
 	defer cancelIO()
 	if err := auth.InitAuthOnConnection(); err != nil || ctx.Err() != nil {
@@ -156,4 +158,26 @@ func connectTunnel(ctx context.Context, server, user, password string, open syst
 	bridge.Start(sess)
 	connected = true
 	return loginResult{status: loginConnected, session: &webSession{stats: bridge.Stats, route: webRoute{bridge, servers}, done: sess.CloseChan, close: sync.OnceFunc(func() { bridge.Close(); sess.Close(); transport.NetConn().Close(); accountOwner.Unlock() })}}
+}
+
+// The source address is authoritative. Interface metadata is optional and
+// must never come from another network or block a working connection.
+func transportInterface(addr net.Addr) base.Interface {
+	local, ok := addr.(*net.TCPAddr)
+	if !ok || local.IP.To4() == nil {
+		return base.Interface{}
+	}
+	info := base.Interface{Ip4: local.IP.String()}
+	interfaces, _ := net.Interfaces()
+	for _, nic := range interfaces {
+		addrs, _ := nic.Addrs()
+		for _, a := range addrs {
+			if ip, ok := a.(*net.IPNet); ok && ip.IP.Equal(local.IP) {
+				info.Name = nic.Name
+				info.Mac = nic.HardwareAddr.String()
+				return info
+			}
+		}
+	}
+	return info
 }

@@ -95,6 +95,61 @@ func TestPacketReview(t *testing.T) {
 	}
 }
 
+func TestDirectSceneReview(t *testing.T) {
+	p := &config.Profile{
+		ActiveScenarioID: "office",
+		Lines:            []config.Line{{ID: "vpn", Type: config.LineTypeVPN, Enabled: true, VPNServer: "vpn.example.invalid"}},
+		Scenarios:        []config.Scenario{{ID: "office", Name: "在公司", DefaultLineID: "direct"}},
+	}
+	lib, e := initialLibrary(string(editJSON(p)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	c, e := projectLibrary(lib)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sel := c.directSelection()
+	if !sel.direct || sel.scene != "office" || c.systemSelection(false) != (systemSelection{}) {
+		t.Fatalf("direct selection: %+v", sel)
+	}
+	slot, body := directSlot(editionName(), sel.scene), directRequest(sel)
+	if host, scope, internet, e := dialGateway(slot, body); e != nil || host != "" || scope != nil || !internet {
+		t.Fatalf("direct request: host=%q scope=%v internet=%v err=%v", host, scope, internet, e)
+	}
+	raw, e := reviewedPacket(lib, slot, body)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := config.ParseRuntimeProfile([]byte(raw))
+	if e != nil || got.ActiveVPNLine() != nil || got.ActiveScenario() == nil || got.ActiveScenario().DefaultLineID != "direct" {
+		t.Fatalf("direct profile: err=%v profile=%+v", e, got)
+	}
+	if _, e = reviewedPacket(lib, accountSlot(editionName(), c.systemSelection(false)), body); e == nil {
+		t.Fatal("VPN account slot accepted for direct request")
+	}
+	if _, e = reviewedPacket(lib, directSlot(editionName(), "other"), body); e == nil {
+		t.Fatal("changed direct scene slot accepted")
+	}
+}
+
+func TestPacketPayloadAdmissionIncludesDirectSessions(t *testing.T) {
+	for _, payload := range []string{
+		packetMarker + "revision:gateway",
+		proxyMarker + "revision",
+		directMarker + "revision",
+	} {
+		if !isPacketPayload(payload) {
+			t.Fatalf("packet payload rejected: %q", payload)
+		}
+	}
+	for _, payload := range []string{"", "+scene-malformed", "+direct-malformed"} {
+		if isPacketPayload(payload) {
+			t.Fatalf("invalid packet payload admitted: %q", payload)
+		}
+	}
+}
+
 func TestPacketProfileIgnoresUnusedResources(t *testing.T) {
 	p := scopedFixture()
 	p.Lines = append(p.Lines,

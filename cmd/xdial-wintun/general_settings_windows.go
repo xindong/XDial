@@ -178,6 +178,15 @@ func watchNetwork() {
 	if prev == "" || prev == id {
 		return
 	}
+	// Wake the Wi-Fi survey immediately after a physical network change. The
+	// Mac path reevaluates on the network event instead of waiting for the
+	// regular survey interval, including while a tunnel is already online.
+	if tray.catalog.automatic {
+		cancelObservation()
+		wifi.last = wifiReading{}
+		wifi.until = time.Time{}
+		wifi.next = time.Time{}
+	}
 	body := "已切换到新的网络"
 	if wifi.last.name != "" {
 		body = "当前 Wi-Fi：" + wifi.last.name

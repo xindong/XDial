@@ -41,17 +41,22 @@ func TestRunningRevision(t *testing.T) {
 }
 
 func TestAppVersion(t *testing.T) {
-	savedRev, savedName, savedBuild := buildRevision, buildVersion, buildNumber
-	defer func() { buildRevision, buildVersion, buildNumber = savedRev, savedName, savedBuild }()
+	savedRev, savedName, savedBuild, savedDisplay := buildRevision, buildVersion, buildNumber, buildDisplay
+	defer func() {
+		buildRevision, buildVersion, buildNumber, buildDisplay = savedRev, savedName, savedBuild, savedDisplay
+	}()
 	buildRevision = "123abcd0123456789abcdef0123456789abcdef0"
-	buildVersion, buildNumber = "0.1.0", "1187"
+	buildVersion, buildNumber, buildDisplay = "0.1.0", "1187", "213.1"
 	v, ok := runningVersion()
-	if !ok || v.label() != "0.1.0 (1187)" || v.dotted() != "0.1.0.1187" || v.build != 1187 {
+	if !ok || v.label() != "0.1.0 (213.1)" || v.dotted() != "0.1.0.1187" || v.build != 1187 {
 		t.Fatal("stamped version", v, ok)
 	}
-	if panelVersion() != "0.1.0 (1187) · 123abcd" || settingsVersion() != "0.1.0 (1187)" ||
-		diagnosticVersion() != "XDial · 0.1.0 (1187) · "+buildRevision {
+	if panelVersion() != "0.1.0 (213.1) · 123abcd" || settingsVersion() != "0.1.0 (213.1)" ||
+		diagnosticVersion() != "XDial · 0.1.0 (213.1) · "+buildRevision {
 		t.Fatal(panelVersion(), settingsVersion(), diagnosticVersion())
+	}
+	if got := wireClientVersion(); got != "0.1.0" {
+		t.Fatalf("wire client version = %q", got)
 	}
 	for _, bad := range [][2]string{{"0.1", "1"}, {"0.1.0.1", "1"}, {"0.01.0", "1"}, {"0.1.0", "0"}, {"0.1.0", "2100000001"},
 		{"0.1.0", "-1"}, {"0.1.x", "1"}, {"", ""}, {"0.1.0", "01"}, {"0.1.0", " 1"}} {

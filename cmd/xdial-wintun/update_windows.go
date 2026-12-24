@@ -257,7 +257,7 @@ func installUpdate() {
 // with the desktop user's token so it can wait for setup and reopen the tray.
 func runUpdateHelper(path string, rel updateRelease) error {
 	image, ok := installedImage()
-	if !ok || !installedHome() || windows.GetCurrentProcessToken().IsElevated() {
+	if !ok || !installedHome() {
 		return errLease
 	}
 	src, err := os.Open(image)
@@ -285,11 +285,11 @@ func runUpdateHelper(path string, rel updateRelease) error {
 		return err
 	}
 	defer windows.CloseHandle(lock)
-	a, err := authenticodeSubject(image)
+	a, err := authenticodeFingerprint(image)
 	if err != nil {
 		return err
 	}
-	b, err := authenticodeSubject(f.Name())
+	b, err := authenticodeFingerprint(f.Name())
 	if err != nil || !bytes.Equal(a, b) {
 		return errLease
 	}
@@ -435,7 +435,7 @@ func verifyInstaller(path string, rel updateRelease) error {
 	if !ok {
 		return errors.New("running program is unsigned")
 	}
-	got, err := authenticodeSubject(path)
+	got, err := authenticodeFingerprint(path)
 	if err != nil || !bytes.Equal(got, want) {
 		return errors.New("update signer mismatch")
 	}
@@ -443,18 +443,18 @@ func verifyInstaller(path string, rel updateRelease) error {
 }
 
 var runningSignerCache struct {
-	done    bool
-	subject []byte
+	done        bool
+	fingerprint []byte
 }
 
 func runningSigner() ([]byte, bool) {
 	if !runningSignerCache.done {
 		runningSignerCache.done = true
 		if exe, err := os.Executable(); err == nil {
-			runningSignerCache.subject, _ = authenticodeSubject(exe)
+			runningSignerCache.fingerprint, _ = authenticodeFingerprint(exe)
 		}
 	}
-	return runningSignerCache.subject, len(runningSignerCache.subject) > 0
+	return runningSignerCache.fingerprint, len(runningSignerCache.fingerprint) > 0
 }
 
 var (
@@ -476,10 +476,10 @@ type cryptProviderCert struct {
 	Cert *windows.CertContext
 }
 
-// authenticodeSubject returns the encoded subject of the leaf certificate of
+// authenticodeFingerprint returns the SHA-256 fingerprint of the leaf certificate of
 // a file whose Authenticode signature Windows trusts. Revocation is not
 // checked online; the hash already comes from the HTTPS manifest.
-func authenticodeSubject(path string) ([]byte, error) {
+func authenticodeFingerprint(path string) ([]byte, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -515,9 +515,10 @@ func authenticodeSubject(path string) ([]byte, error) {
 	if s.CertCount == 0 || s.CertChain == nil || s.CertChain.Cert == nil || s.CertChain.Cert.CertInfo == nil {
 		return nil, errors.New("no signer certificate")
 	}
-	name := s.CertChain.Cert.CertInfo.Subject
-	if name.Size == 0 || name.Data == nil {
-		return nil, errors.New("empty signer subject")
+	cert := s.CertChain.Cert
+	if cert.EncodedCert == nil || cert.Length == 0 || cert.Length > 1<<20 {
+		return nil, errors.New("invalid signing certificate")
 	}
-	return bytes.Clone(unsafe.Slice(name.Data, name.Size)), nil
+	digest := sha256.Sum256(unsafe.Slice(cert.EncodedCert, cert.Length))
+	return digest[:], nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,10 @@ import (
 	"github.com/kafeifei/xdial/core/config"
 )
 
-const packetMarker = "+scene:"
+const (
+	packetMarker = "+scene:"
+	directMarker = "+direct:"
+)
 
 // errPacketScene names what the packet engine still cannot route. The legacy
 // single-target mode keeps errSceneUnsupported.
@@ -33,6 +37,21 @@ var errPacketRules = func() error {
 func packetRequest(sel systemSelection) string {
 	return fmt.Sprintf("%s%x:%s", packetMarker, sel.revision, sel.server)
 }
+func directRequest(sel systemSelection) string {
+	return fmt.Sprintf("%s%x", directMarker, sel.revision)
+}
+
+// isPacketPayload is the single admission check shared by the desktop worker
+// and the reviewed profile path. Direct-only scenes use their own marker even
+// though they still run through the sing-box packet engine.
+func isPacketPayload(payload string) bool {
+	return strings.HasPrefix(payload, packetMarker) ||
+		strings.HasPrefix(payload, proxyMarker) ||
+		strings.HasPrefix(payload, directMarker)
+}
+func directSlot(edition, scene string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(edition+"\x00direct\x00"+scene)))
+}
 func packetServer(slot, body string) (string, error) {
 	body, _, err := splitPacketShare(body)
 	if err != nil {
@@ -44,6 +63,13 @@ func packetServer(slot, body string) (string, error) {
 	}
 	return host, nil
 }
+func directPayload(slot, body string, c catalog) error {
+	sel := c.directSelection()
+	if sel.scene == "" || slot != directSlot(editionName(), sel.scene) || body != directRequest(sel) {
+		return errChanged
+	}
+	return nil
+}
 
 // Keep network inputs and rule contents out of the gateway mapping. The worker
 // reopens the exact reviewed library, restricting it to direct, proxies and
@@ -54,8 +80,11 @@ func packetProfile(lib string, sel systemSelection) (string, error) {
 	if e != nil {
 		return "", errChanged
 	}
-	proxy := sel.line == ""
-	if proxy && (sel.scene == "" || sel.server != "" || sel != c.proxySelection()) || !proxy && (sel != c.systemSelection(false) || sel.server == "") {
+	direct := sel.direct
+	proxy := sel.line == "" && !direct
+	if direct && (sel != c.directSelection() || sel.server != "") ||
+		proxy && (sel.scene == "" || sel.server != "" || sel != c.proxySelection()) ||
+		!direct && !proxy && (sel != c.systemSelection(false) || sel.server == "") {
 		return "", errChanged
 	}
 	raw, e := config.ProfileLibraryRuntime(lib)
@@ -74,7 +103,7 @@ func packetProfile(lib string, sel systemSelection) (string, error) {
 	// line groups. Groups never contain AnyConnect or Tailscale; the shared
 	// compiler rejects that, so the only VPN remains the reviewed one.
 	lines := map[string]bool{}
-	if !proxy {
+	if !proxy && !direct {
 		lines[sel.line] = true
 	}
 	tailscale := false
@@ -215,6 +244,13 @@ func reviewedPacket(lib, slot, payload string) (string, error) {
 			return "", errChanged
 		}
 		return packetProfile(lib, sel)
+	}
+	if strings.HasPrefix(base, directMarker) {
+		c, e := projectLibrary(lib)
+		if e != nil || directPayload(slot, base, c) != nil {
+			return "", errChanged
+		}
+		return packetProfile(lib, c.directSelection())
 	}
 	sel := c.systemSelection(false)
 	if slot != accountSlot(editionName(), sel) || base != packetRequest(sel) {

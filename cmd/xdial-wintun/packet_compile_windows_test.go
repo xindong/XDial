@@ -12,7 +12,7 @@ func TestPacketRuleDownloadStopsWithWorker(t *testing.T) {
 	previous := packetFetch
 	defer func() { packetFetch = previous }()
 	ctx, cancel := context.WithCancel(context.Background())
-	downloadPacketRules(ctx)
+	packetFetch = ruleDownloader(ctx, make(map[string][]byte))
 	cancel()
 	start := time.Now()
 	if _, e := packetFetch("https://rules.invalid/stalled.srs", 1<<20); e == nil {

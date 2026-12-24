@@ -186,7 +186,7 @@ func updateRow(st updateState, support updateSupport) generalRow {
 		r.detail = tr("已经是最新版本 · 检查于 "+st.checked.Format("15:04"), "XDial is up to date · checked at "+st.checked.Format("15:04"))
 	case updateFound:
 		r.name, r.state = tr("立即更新", "Update Now"), st.release.version.label()
-		r.detail = tr("授权后将断开连接并自动重启 XDial，保留账号和配置。", "After approval, XDial disconnects and restarts. Your data stays intact.")
+		r.detail = tr("XDial 服务将断开连接并自动更新，保留账号和配置。", "The XDial service disconnects and updates automatically. Your data stays intact.")
 	case updateFetching:
 		r.name, r.act, r.disabled = "正在下载更新…", false, true
 		p := min(100, max(0, st.percent))
@@ -197,10 +197,10 @@ func updateRow(st updateState, support updateSupport) generalRow {
 		}
 	case updateReady:
 		r.name, r.state = tr("重试安装", "Retry Installation"), st.release.version.label()
-		r.detail = tr("已验证签名。授权后将断开连接并自动重启 XDial。", "Signature verified. After approval, XDial disconnects and restarts.")
+		r.detail = tr("已验证签名。XDial 服务将负责更新并自动重启。", "Signature verified. The XDial service will update and restart automatically.")
 	case updateInstalling:
 		r.name, r.act, r.disabled = tr("正在安装更新…", "Installing update…"), false, true
-		r.detail = tr("请确认 Windows 授权，安装完成后 XDial 会自动打开。", "Approve the Windows prompt. XDial will reopen automatically.")
+		r.detail = tr("XDial 服务正在替换程序并重启，完成后会自动打开。", "The XDial service is replacing the program and restarting it. XDial will reopen automatically.")
 	case updateFailed:
 		r.detail = "暂时无法检查更新，请稍后重试。"
 	case updateClosed:

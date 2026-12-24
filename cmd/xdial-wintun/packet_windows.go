@@ -62,6 +62,18 @@ func startProxyPacket(ctx context.Context, raw string, pins proxyPins, name stri
 	})
 }
 
+// startDirectPacket runs a manually requested all-direct scene through the
+// same reviewed sing-box data path as macOS. There is no AnyConnect session
+// and no proxy endpoint to exclude from capture.
+func startDirectPacket(ctx context.Context, raw, name string, a *systemAdapter) (func() error, error) {
+	if !a.plan.proxy || len(a.plan.servers) != 0 {
+		return nil, errPacketRules
+	}
+	return runPacket(ctx, raw, directPeer, name, a, func(cfg string) (string, error) { return cfg, nil }, newProxyPacketEngine, func(client *libbox.Libbox, cfg string) error {
+		return client.StartStandalone(cfg)
+	})
+}
+
 func runPacket(ctx context.Context, raw string, peer netip.Addr, name string, a *systemAdapter, finish func(string) (string, error), engine func(libbox.TunOpener) *libbox.Libbox, start func(*libbox.Libbox, string) error) (func() error, error) {
 	index, e := underlayIndex(peer)
 	if e != nil {
@@ -78,6 +90,13 @@ func runPacket(ctx context.Context, raw string, peer netip.Addr, name string, a 
 	id, e := winipcfg.LUIDFromIndex(index)
 	if e != nil || id == a.id {
 		return nil, errPacketRules
+	}
+	if a.plan.proxy && len(a.plan.servers) == 0 {
+		// A direct session has no tunnel disconnect signal. TEST-NET stays
+		// outside capture, so this lookup still sees the physical route.
+		binding := physicalBinding(nic, src)
+		read := gatewayPath(directPeer, 0)
+		a.checkDirect = func() error { return binding.checkDirect(uint64(id), read()) }
 	}
 	servers, e := id.DNS()
 	if e != nil {

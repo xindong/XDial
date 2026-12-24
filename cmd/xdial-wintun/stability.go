@@ -22,6 +22,28 @@ func (p networkPath) valid() bool {
 	return p.luid != 0 && p.source.Is4() && !p.source.IsUnspecified() && p.hop.Is4()
 }
 
+// Socket creation and the direct session monitor must agree on whether
+// the original physical interface still owns the bound IPv4 address.
+type uplinkBinding struct {
+	source netip.Addr
+	read   func() (netip.Addr, error)
+}
+
+func (b uplinkBinding) check() error {
+	current, err := b.read()
+	if err != nil || !b.source.Is4() || current != b.source {
+		return errOffline
+	}
+	return nil
+}
+
+func (b uplinkBinding) checkDirect(luid uint64, path networkPath) error {
+	if luid == 0 || path.luid != luid || path.source != b.source {
+		return errOffline
+	}
+	return b.check()
+}
+
 const recoveryWindow = 8 * time.Second
 
 // The monitor never opens a socket. The owner continues to check transport

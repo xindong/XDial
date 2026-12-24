@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -120,5 +121,42 @@ func TestWifiLocationDenied(t *testing.T) {
 	processWifi(wifiReading{name: "Home"})
 	if wifi.denied {
 		t.Fatal("denied flag kept after a readable name")
+	}
+}
+
+func TestDirectRenewalRecovery(t *testing.T) {
+	saved, savedRec, savedPath := tray, rec, regionPath
+	defer func() { tray, rec, regionPath = saved, savedRec, savedPath }()
+	path := networkPath{7, "wifi", netip.MustParseAddr("192.168.1.2"), netip.MustParseAddr("192.168.1.1")}
+	regionPath = func() networkPath { return path }
+	read := func() (netip.Addr, error) { return path.source, nil }
+	binding := uplinkBinding{path.source, read}
+	a := systemAdapter{checkDirect: func() error { return binding.checkDirect(7, regionPath()) }}
+	rec = homeRecovery{ctl: recovery.NewConnectionController(), base: rec.base}
+	rec.ctl.RequestConnection(true)
+	rec.ctl.ObserveUnderlay(underlayID())
+	rec.epoch = rec.ctl.NextAttempt(recNow())
+	recoveryOnline()
+	path.source = netip.MustParseAddr("192.168.1.3")
+	if a.health() != errOffline || rec.ctl.NextAttempt(recNow()) != 0 {
+		t.Fatal("old worker must fail health before a new dial")
+	}
+	// The worker reports a lost session only after verified lease cleanup.
+	recoveryEnded(exitLost)
+	if recState().phase == "connected" {
+		t.Fatal("old session still online")
+	}
+	rec.ctl.ObserveUnderlay(underlayID())
+	rec.epoch = rec.ctl.NextAttempt(recNow())
+	fresh := uplinkBinding{path.source, read}
+	if rec.epoch == 0 || fresh.checkDirect(7, path) != nil || fresh.check() != nil {
+		t.Fatal("new source cannot be used on the same scene")
+	}
+	recoveryOnline()
+	recoveryStop()
+	recoveryEnded(exitLost)
+	rec.ctl.ObserveUnderlay("another address")
+	if rec.ctl.NextAttempt(recNow()+60_000) != 0 {
+		t.Fatal("manual stop must win over late loss")
 	}
 }

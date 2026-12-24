@@ -78,6 +78,16 @@ func (v appVersion) label() string {
 // Cache names and the file version string use the monotonic update code.
 func (v appVersion) dotted() string { return v.name + "." + strconv.Itoa(v.build) }
 
+// wireClientVersion is the versionName sent to ocserv. Keep the Windows UA
+// aligned with Android. The monotonic build code remains an update concern.
+func wireClientVersion() string {
+	v, ok := runningVersion()
+	if !ok {
+		return ""
+	}
+	return v.name
+}
+
 // runningVersion is only trusted next to a valid revision.
 func runningVersion() (appVersion, bool) {
 	if runningRevision() == "unknown" {

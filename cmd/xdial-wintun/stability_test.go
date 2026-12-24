@@ -76,3 +76,27 @@ func TestStabilityOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectBindingSameSubnet(t *testing.T) {
+	path := networkPath{7, "wifi", netip.MustParseAddr("192.168.1.2"), netip.MustParseAddr("192.168.1.1")}
+	current := path.source
+	read := func() (netip.Addr, error) { return current, nil }
+	old := uplinkBinding{path.source, read}
+	if old.checkDirect(7, path) != nil {
+		t.Fatal("original binding rejected")
+	}
+	current = netip.MustParseAddr("192.168.1.3")
+	// Even when the route lookup still reports the previous address, the
+	// session must fail as soon as socket protection would reject it.
+	if old.check() == nil || old.checkDirect(7, path) == nil {
+		t.Fatal("stale binding survived DHCP renewal")
+	}
+	path.source = current
+	fresh := uplinkBinding{current, read}
+	if old.checkDirect(7, path) == nil || fresh.checkDirect(7, path) != nil || fresh.check() != nil {
+		t.Fatal("replacement must accept only the new source")
+	}
+	if fresh.checkDirect(8, path) == nil || fresh.checkDirect(7, networkPath{}) == nil {
+		t.Fatal("replaced or missing physical route accepted")
+	}
+}

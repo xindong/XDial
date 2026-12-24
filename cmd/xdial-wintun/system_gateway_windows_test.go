@@ -18,6 +18,7 @@ import (
 // No worker launch, UAC, credentials, adapter, or login is involved.
 func TestSystemGatewayWindows(t *testing.T) {
 	const server = "lab-gateway.example.test:8443\n10.1.2.0/24"
+	resources := strings.Repeat("resource", 9000)
 	if flag.NArg() == 1 {
 		var receiver traySession
 		defer receiver.close()
@@ -26,7 +27,7 @@ func TestSystemGatewayWindows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, e := receiver.acceptGateway(flag.Arg(0), true); e != nil || got != server {
+		if got, e := receiver.acceptGateway(flag.Arg(0), true); e != nil || got != server || receiver.resources != resources {
 			t.Fatal("gateway copy failed", e)
 		}
 		if !receiver.takeFocus() || receiver.takeFocus() || receiver.stopped() {
@@ -39,11 +40,12 @@ func TestSystemGatewayWindows(t *testing.T) {
 	defer sender.close()
 	defer duplicate.close()
 	defer manual.close()
+	sender.resources = resources
 	args, e := sender.systemArgs(id, server)
 	if e != nil || args != "-system-line-worker "+id || strings.Contains(args, "lab-gateway") || strings.Contains(args, "10.1.2.") {
 		t.Fatal("selected gateway launch", e)
 	}
-	if e = sender.create(systemSignalID(id, server)); e != nil {
+	if e = sender.create(sender.dialKey(id, server)); e != nil {
 		t.Fatal(e)
 	}
 	if duplicate.offerGateway(id, "other.example.test") == nil {

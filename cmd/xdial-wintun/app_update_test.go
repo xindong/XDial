@@ -98,7 +98,7 @@ func TestUpdateRow(t *testing.T) {
 		{updateState{}, updateAvailable, "检查更新", true, "每 12 小时"},
 		{updateState{stage: updateChecking}, updateAvailable, "正在检查更新…", false, ""},
 		{updateState{stage: updateLatest, checked: at}, updateAvailable, "检查更新", true, "已经是最新版本 · 检查于 15:04"},
-		{updateState{stage: updateFound, release: rel}, updateAvailable, "立即更新", true, "自动重启 XDial"},
+		{updateState{stage: updateFound, release: rel}, updateAvailable, "立即更新", true, "服务将断开连接并自动更新"},
 		{updateState{stage: updateFetching, release: rel, percent: 42}, updateAvailable, "正在下载更新…", false, ""},
 		{updateState{stage: updateReady, release: rel}, updateAvailable, "重试安装", true, "已验证签名"},
 		{updateState{stage: updateFailed}, updateAvailable, "检查更新", true, "暂时无法检查更新"},

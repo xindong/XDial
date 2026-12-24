@@ -61,7 +61,7 @@ func removeDesktopData(bound string) int {
 	}
 	defer t.Close()
 	u, e := t.GetTokenUser()
-	if e != nil || u.User.Sid == nil || t.IsElevated() || (bound != "" && u.User.Sid.String() != bound) {
+	if e != nil || u.User.Sid == nil || (bound != "" && u.User.Sid.String() != bound) {
 		return dataKept
 	}
 	var user windows.Token

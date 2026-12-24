@@ -30,6 +30,8 @@ func trayExit(err error) int {
 	switch {
 	case err == nil:
 		return 0
+	case errors.Is(err, errInstallOwner):
+		return installOwnerRefused
 	case errors.Is(err, errCleanup):
 		return exitCleanup
 	case errors.Is(err, errCancelled):
@@ -70,6 +72,7 @@ func wide(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
 // No stream crosses the UAC boundary. Each event carries one bit.
 // The worker watches the tray process independently of the Stop event.
 type traySession struct {
+	resources                                                                                                    string
 	probes                                                                                                       *probeChannel
 	active                                                                                                       *activeConnection
 	proc, ready, stop, verified, starting, cleaned, resume, checking, restored, gateway, focus, failed, stopping windows.Handle
@@ -136,7 +139,7 @@ func (s *traySession) attach(id string) error {
 	}
 	defer token.Close()
 	parent, e := token.GetTokenUser()
-	if e != nil || token.IsElevated() {
+	if e != nil {
 		return errCancelled
 	}
 	self, e := windows.GetCurrentProcessToken().GetTokenUser()

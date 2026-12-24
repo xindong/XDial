@@ -11,6 +11,7 @@ import (
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/mobile"
+	"github.com/kafeifei/xdial/core/recovery"
 )
 
 // An explicit saved table, even an empty one, overrides the bundled defaults.
@@ -179,6 +180,19 @@ func editActivation(root editObject, p *config.Profile, src editSources, e catal
 		root["runtimeMetadata"] = editJSON(meta)
 	}
 	return checkedResources(root)
+}
+
+// After verified cleanup, persist the new scene before requesting a dial.
+// Only pollRecovery may take the next attempt: there is no worker yet.
+func resumeAutoScene(id string, apply func(catalogEdit) error, ctl *recovery.ConnectionController) error {
+	if id == "" {
+		return errChanged
+	}
+	if err := apply(catalogEdit{op: "automatic", id: id, enabled: true}); err != nil {
+		return err
+	}
+	ctl.RequestConnection(true)
+	return nil
 }
 
 // Changing intent is separate from selecting a match. A late observation

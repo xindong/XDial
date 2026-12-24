@@ -180,7 +180,7 @@ func TestDesktopShortcutContract(t *testing.T) {
 	}
 	for _, want := range []string{
 		"!define DESKTOP_LINK \"$DESKTOP\\${APP}.lnk\"",
-		"StrCmp $0 0 done failed", "Goto done",
+		"StrCmp $InstallResult 0 done failed", "Goto done",
 		"IfFileExists \"${DESKTOP_LINK}\" desktop_done",
 		"CopyFileW(w \"${SHORTCUT}\", w \"${DESKTOP_LINK}\", i 1)",
 		"WriteRegStr HKLM \"${KEY}\" \"DesktopShortcutTime\" \"$0:$1\"",

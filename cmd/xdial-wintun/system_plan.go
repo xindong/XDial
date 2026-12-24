@@ -36,6 +36,26 @@ type systemPlan struct {
 	servers []netip.Addr
 }
 
+// The explicit all-direct session uses the same fixed adapter addresses as a
+// proxy session. A TEST-NET peer gives the packet engine a stable underlay
+// interface without putting a real host outside the capture. No traffic is
+// sent to this address and it is excluded by dialIPv4 itself.
+var directPeer = netip.MustParseAddr("192.0.2.1")
+
+func planDirect(existing []netip.Prefix) (systemPlan, error) {
+	for _, a := range proxyAddresses {
+		s := &session.ConnSession{VPNAddress: a.local.String(), MTU: proxyMTU, DNS: []string{a.dns.String()}}
+		p, err := planPeers(s, []netip.Addr{directPeer}, existing, nil, true)
+		if err != nil || p.local != a.local || len(p.dns) != 1 || p.dns[0] != a.dns {
+			continue
+		}
+		p.proxy = true
+		p.servers = nil
+		return p, nil
+	}
+	return systemPlan{}, errProxyPlan
+}
+
 // IPv6 capture: one ULA host address and two halves of the address space,
 // so link-local, multicast and on-link prefixes keep their own routes.
 var (

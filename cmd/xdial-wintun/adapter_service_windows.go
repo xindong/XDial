@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	tun "github.com/sagernet/sing-tun"
@@ -51,7 +52,13 @@ func installedHome() bool {
 // The command line prefix the service was registered with. The bound
 // desktop user's SID follows it.
 func brokerCommand(image string) string { return windows.EscapeArg(image) + " -adapter-service " }
-func processIdentity(pid uint32, sameImage bool) (string, error) {
+
+// processIdentity returns the SID of a process that is allowed to represent
+// the interactive desktop user. UAC's "Never notify" policy makes the shell
+// and its children elevated even for ordinary launches, so callers must state
+// whether that token shape is valid for their operation. Adapter requests require the installed
+// image. Updates stream bytes and require independent release verification.
+func processIdentity(pid uint32, sameImage, allowElevated bool) (string, error) {
 	if pid == 0 {
 		return "", errLease
 	}
@@ -66,7 +73,7 @@ func processIdentity(pid uint32, sameImage bool) (string, error) {
 	}
 	defer t.Close()
 	u, e := t.GetTokenUser()
-	if e != nil || u.User.Sid == nil || t.IsElevated() {
+	if e != nil || u.User.Sid == nil || (!allowElevated && t.IsElevated()) {
 		return "", errLease
 	}
 	if sameImage {
@@ -93,16 +100,31 @@ func brokerInstall(remove bool) error {
 		_, e := removeBroker(m, exe)
 		return e
 	}
-	// Bind to the interactive desktop owner, including over-the-shoulder UAC.
+	// Use the interactive shell even when a different administrator elevates setup.
 	shell, _, _ := user32.NewProc("GetShellWindow").Call()
-	var pid uint32
 	if shell == 0 {
-		return errLease
+		return errInstallOwner
 	}
+	var pid uint32
 	windows.GetWindowThreadProcessId(windows.HWND(shell), &pid)
-	sid, e := processIdentity(pid, false)
+	sid, e := installDesktopUser(pid, processIdentity)
 	if e != nil {
 		return e
+	}
+	// An interrupted install can leave a service after file rollback. Never
+	// start or rebind it unless both the image and desktop owner match.
+	if existing, openErr := m.OpenService(brokerName()); openErr == nil {
+		defer existing.Close()
+		bound, ok := brokerUser(existing, exe)
+		if !canRecoverBroker(sid, bound, ok) {
+			return errInstallOwner
+		}
+		if !startBroker(existing) {
+			return windows.ERROR_SERVICE_EXISTS
+		}
+		return nil
+	} else if openErr != windows.ERROR_SERVICE_DOES_NOT_EXIST {
+		return errInstallOwner
 	}
 	s, e := m.CreateService(brokerName(), exe, mgr.Config{StartType: mgr.StartAutomatic, DisplayName: brokerDisplay(), Description: brokerDescription}, "-adapter-service", sid)
 	if e != nil {
@@ -273,6 +295,7 @@ func (s adapterService) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	if e != nil || sid.String() != s.sid {
 		return false, 1
 	}
+
 	listener, e := winio.ListenPipe(brokerPipe(), brokerConfig(s.sid))
 	if e != nil {
 		return false, 2
@@ -285,20 +308,33 @@ func (s adapterService) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	defer o.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ctx.Err() == nil {
-			c, e := listener.Accept()
-			if e != nil {
-				return
-			}
-			valid := s.serve(ctx, c, o)
-			c.Close()
-			if !valid {
-				return
-			}
+	// Keep one serialized adapter owner. Updates have their own listener,
+	// so a long-lived lease never holds up the installer control channel.
+	var updates net.Listener
+	if employeeProfile != "" && updateBase != "" {
+		cleanPreviousStage(ctx)
+		updates, e = winio.ListenPipe(updatePipe(), brokerConfig(s.sid))
+		if e != nil {
+			return false, 5
 		}
+	}
+	var wg sync.WaitGroup
+	done := make(chan struct{}, 2)
+	start := func(l net.Listener, serve func(net.Conn) bool) {
+		wg.Add(1)
+		go func() { defer wg.Done(); serveBrokerChannel(ctx, l, serve); done <- struct{}{} }()
+	}
+	start(listener, func(c net.Conn) bool { return s.serve(ctx, c, o) })
+	if updates != nil {
+		start(updates, func(c net.Conn) bool { s.serveUpdate(ctx, c); return true })
+	}
+	defer func() {
+		cancel()
+		listener.Close()
+		if updates != nil {
+			updates.Close()
+		}
+		wg.Wait()
 	}()
 	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	status <- running
@@ -310,9 +346,6 @@ func (s adapterService) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 			switch r.Cmd {
 			case svc.Stop, svc.Shutdown:
 				status <- svc.Status{State: svc.StopPending, WaitHint: 20000}
-				cancel()
-				listener.Close()
-				<-done
 				return false, 0
 			case svc.Interrogate:
 				status <- running
@@ -321,7 +354,8 @@ func (s adapterService) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 	}
 }
 func (s adapterService) serve(ctx context.Context, c net.Conn, o *tun.XDialAdapterOwner) bool {
-	sid, e := processIdentity(pipePID(c, false), true)
+	pid := pipePID(c, false)
+	sid, e := processIdentity(pid, true, true)
 	if e != nil || sid != s.sid {
 		return true
 	}
@@ -406,5 +440,19 @@ func finishBroker(c net.Conn) {
 		c.SetReadDeadline(time.Now().Add(time.Second))
 		var b [1]byte
 		_, _ = c.Read(b[:])
+	}
+}
+
+func serveBrokerChannel(ctx context.Context, l net.Listener, serve func(net.Conn) bool) {
+	for ctx.Err() == nil {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		valid := serve(c)
+		c.Close()
+		if !valid {
+			return
+		}
 	}
 }

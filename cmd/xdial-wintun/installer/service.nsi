@@ -9,6 +9,16 @@ CRCCheck force
 !define MUI_UNICON "xdial.ico"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+; RequestExecutionLevel admin normally triggers UAC before .onInit. Keep an
+; explicit token check so a policy that suppresses elevation cannot continue
+; into service registration with a filtered token.
+Function .onInit
+ System::Call 'shell32::IsUserAnAdmin() i.r0'
+ StrCmp $0 1 done
+ MessageBox MB_ICONSTOP "管理员权限没有生效，网卡服务未安装。请右键此安装包，选择“以管理员身份运行”，完成 UAC 确认后重试。" /SD IDOK
+ Abort
+ done:
+FunctionEnd
 ; REV is the edition and commit (Employee-5c3b8db) and identifies this
 ; installer to its uninstaller. VERSION is the four-part version Windows
 ; shows (0.1.0.1187), LABEL the same as the app shows it: 0.1.0 (1187).
@@ -56,10 +66,17 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${LABEL}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "Comments" "${REV}"
 
+!if "${MODE}" == "Employee"
+!ifdef FULLREV
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "XDialUpdate" "xdial-windows-employee/amd64/${FULLREV}"
+!endif
+!endif
+
 Var OldName
 Var OldVersion
 Var OldBuild
 Var RegisteredVersion
+Var InstallResult
 
 ; Programs and Features: publisher, version, size and commit. DisplayName
 ; and DisplayVersion are written by the callers, which may restore them.
@@ -116,9 +133,9 @@ Section
  ; GetSize clears the error flag, so check before and after.
  !insertmacro Describe
  IfErrors failed
- ExecWait '"$INSTDIR\${GUI}" -install-adapter' $0
+ ExecWait '"$INSTDIR\${GUI}" -install-adapter' $InstallResult
  IfErrors failed
- StrCmp $0 0 done failed
+ StrCmp $InstallResult 0 done failed
  collision:
  MessageBox MB_ICONSTOP "已有的安装目录、注册信息或服务与本安装包不符，无法就地升级。请先在「已安装的应用」卸载原来的 XDial，再运行本安装包。账号和配置会保留。" /SD IDOK
  SetErrorLevel 1
@@ -130,7 +147,12 @@ Section
  Delete "$INSTDIR\${GUI}"
  SetOutPath "$TEMP"
  RMDir "$INSTDIR"
- MessageBox MB_ICONSTOP "网卡服务安装失败。请检查桌面用户、系统服务和驱动授权。" /SD IDOK
+ StrCmp $InstallResult 47 owner_refused
+ MessageBox MB_ICONSTOP "网卡服务安装失败，可能是管理员授权或 Windows 安全策略未允许创建服务。请右键此安装包，选择“以管理员身份运行”，完成 UAC 确认后重试。若仍失败，请检查 Windows 服务和驱动安装策略。" /SD IDOK
+ Goto install_abort
+ owner_refused:
+ MessageBox MB_ICONSTOP "无法确认当前桌面用户，或已有 XDial 服务与本次安装不匹配。请登录原安装账户，在 Windows 桌面重新运行安装包。若仍失败，请联系 IT 核实并清理残留服务后重试。" /SD IDOK
+ install_abort:
  SetErrorLevel 1
  Abort
 
@@ -241,18 +263,22 @@ Section
  StrCmp $0 0 0 upgrade_broken
  StrCmp $1 0 upgrade_kept upgrade_broken
  upgrade_untouched:
+ WriteRegStr HKLM "${KEY}" "UpdateResult" "unchanged"
  MessageBox MB_ICONSTOP "未能准备升级，原版本未改动。" /SD IDOK
  SetErrorLevel 1
  Abort
  upgrade_kept:
+ WriteRegStr HKLM "${KEY}" "UpdateResult" "restored"
  MessageBox MB_ICONSTOP "升级未完成，原版本已恢复运行。请从开始菜单重新打开托盘，稍后再试。" /SD IDOK
  SetErrorLevel 1
  Abort
  upgrade_broken:
+ WriteRegStr HKLM "${KEY}" "UpdateResult" "broken"
  MessageBox MB_ICONSTOP "升级未完成，且未能恢复原网卡服务。请在「已安装的应用」卸载 XDial 后重新安装。账号和配置会保留。" /SD IDOK
  SetErrorLevel 1
  Abort
  done:
+ WriteRegStr HKLM "${KEY}" "UpdateResult" "success"
  ; Both a successful new install and an upgrade arrive here. Use the common
  ; desktop so elevation with a different admin account still gives the user
  ; the shortcut. Copy the Start link without replacing any existing file.

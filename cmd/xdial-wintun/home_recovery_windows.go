@@ -63,7 +63,8 @@ func recoveryStop() {
 	rec.epoch, rec.auto, rec.launch, rec.dropped = 0, false, false, false
 }
 
-// A deliberate dial starts a new intent and leases its first attempt.
+// Called only after dialHome(false) has already started a worker. Its
+// completion will settle this attempt. Never use this to schedule a dial.
 func recoveryManual() {
 	rec.stopped = ""
 	if !recoveryEnabled() {

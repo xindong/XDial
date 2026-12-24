@@ -29,6 +29,8 @@ func TestAccountCancel(t *testing.T) {
 		return
 	}
 	root := httptest.NewTLSServer(http.NotFoundHandler())
+	buildRevision = strings.Repeat("a", 40)
+	buildVersion, buildNumber, buildDisplay = "0.1.0", "1000335", "213.1"
 	roots := x509.NewCertPool()
 	roots.AddCert(root.Certificate())
 	root.Close()
@@ -68,7 +70,7 @@ func TestAccountCancel(t *testing.T) {
 					want = 2
 				}
 				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.UserAgent() != "AnyConnect XDial (Windows)" || r.Header.Get("X-AnyConnect-Identifier-DeviceType") != "PC" || r.Header.Get("X-AnyConnect-Identifier-Platform") != "" {
+					if r.UserAgent() != "AnyConnect XDial/0.1.0 (Windows)" || r.Header.Get("X-AnyConnect-Identifier-DeviceType") != "PC" || r.Header.Get("X-AnyConnect-Identifier-Platform") != "" {
 						t.Error("unexpected Wintun client identity")
 					}
 					n := calls.Add(1)
@@ -125,5 +127,13 @@ func TestAccountCancel(t *testing.T) {
 			}
 			accountOwner.Unlock()
 		})
+	}
+}
+
+func TestTransportSourceWithoutGateway(t *testing.T) {
+	for _, source := range []string{"127.0.0.1", "192.0.2.17"} {
+		if got := transportInterface(&net.TCPAddr{IP: net.ParseIP(source)}); got.Ip4 != source || got.Gateway != "" {
+			t.Fatal("wrong transport source", got)
+		}
 	}
 }

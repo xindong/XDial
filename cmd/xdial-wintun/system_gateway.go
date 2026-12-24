@@ -13,6 +13,7 @@ type systemSelection struct {
 	revision            [32]byte
 	scene, line, server string
 	temporary           bool
+	direct              bool
 }
 
 func (c catalog) systemSelection(sample bool) systemSelection {
@@ -21,6 +22,17 @@ func (c catalog) systemSelection(sample bool) systemSelection {
 		return systemSelection{}
 	}
 	return systemSelection{revision: c.revision, scene: c.active, line: c.selected().id, server: server}
+}
+
+// directSelection is the reviewed connection of an all-direct scenario. It
+// keeps the same library snapshot as a VPN selection, but carries no account
+// or gateway. Manual and automatic home sessions may request it.
+func (c catalog) directSelection() systemSelection {
+	sc := c.scene(c.active)
+	if sc.id == "" || sc.routed || sc.vpnID != "" {
+		return systemSelection{}
+	}
+	return systemSelection{revision: c.revision, scene: sc.id, direct: true}
 }
 
 func (sel systemSelection) review(c catalog, sample bool) (string, error) {
