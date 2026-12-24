@@ -5,6 +5,7 @@ export enum Option {
   NotifyDrop = 'notify-drop',
   NotifyScene = 'notify-scene',
   OnOpen = 'on-open',
+  OnDrop = 'on-drop',
   OnNetwork = 'on-network',
   Automatic = 'auto-scene',
   LocationScenes = 'location-scenes',
@@ -19,7 +20,7 @@ export function enabled(dir: string, key: Option): boolean {
     // Unreadable preferences must never initiate a connection.
     return false;
   }
-  return key === Option.Automatic || key === Option.OnNetwork;
+  return key === Option.Automatic || key === Option.OnDrop || key === Option.OnNetwork;
 }
 
 export function setOption(dir: string, key: Option, on: boolean): void {

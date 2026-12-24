@@ -1,3 +1,4 @@
+import { Option, enabled } from './ConnectionSettings';
 import { ExtensionBinding } from './ExtensionBinding';
 import { SessionNotices } from './Notices';
 import { localize } from './Language';
@@ -181,6 +182,7 @@ export class SessionHost {
   private stopping: boolean = false;
   private afterStop?: () => void;
   private interrupted: boolean = false;
+  private retrying: boolean = false;
 
   constructor(dir: string, bundle: string, update: (s: ViewState) => void, ctx?: common.UIAbilityContext) {
     this.dir = dir;
@@ -272,6 +274,19 @@ export class SessionHost {
     else this.render('未连接');
   }
 
+  private resumeAfterDrop(renew: boolean = false): void {
+    if (this.visible && this.interrupted) {
+      try {
+        if (this.intent.takeRetry() && enabled(this.dir, Option.OnDrop)) {
+          if (renew) this.renewReplies();
+          void this.start(0, true);
+          return;
+        }
+      } catch { /* Uncertain ownership must not initiate a connection. */ }
+    }
+    this.renderIdle();
+  }
+
   show(): void {
     this.visible = true;
     this.reconcileVisible(true);
@@ -282,7 +297,7 @@ export class SessionHost {
     this.render('正在核对会话');
     if (!this.ready || this.busy) return;
     if (!this.generation) {
-      this.renderIdle();
+      this.resumeAfterDrop(renew);
       return;
     }
     // A dynamic subscription may have expired while the UI was frozen.
@@ -455,6 +470,7 @@ export class SessionHost {
     }
     this.invalidate();
     this.epoch = state.epoch;
+    if (state.phase === 'connected') this.retrying = false;
     // The extension reports the committed profile even during network recovery.
     // Keep its selection across status-only renders, never its switch ticket.
     const scenes = state.scenarios;
@@ -502,18 +518,19 @@ export class SessionHost {
       // A process name is not a component identifier. Only a complete
       // self-only result excludes every independent extension process.
       if (list.length === 1 && list[0].pid === process.pid) {
-        const lost = !this.stopping && this.intent.confirmed(this.generation);
-        if (lost) this.intent.interrupt(this.generation);
+        const lost = !this.stopping && (this.retrying || this.intent.confirmed(this.generation));
+        const retry = lost && !this.retrying && enabled(this.dir, Option.OnDrop);
+        if (lost) this.intent.interrupt(this.generation, retry);
         else this.intent.clear(this.generation);
         this.releaseBackground();
-        if (!this.stopping) this.notices.lost(this.dir, false);
+        if (!this.stopping) this.notices.lost(this.dir, retry && this.visible, retry);
         this.interrupted = lost;
         this.generation = '';
         this.stopping = false;
         this.invalidate();
         const confirmed = this.afterStop;
         this.afterStop = undefined;
-        this.renderIdle();
+        this.resumeAfterDrop();
         if (!lost) confirmed?.();
         return;
       }
@@ -542,16 +559,29 @@ export class SessionHost {
     this.missing(this.pending);
   }
 
-  async start(redialTarget: number = 0): Promise<void> {
+  private failedLaunch(id: string): void {
+    this.releaseBackground();
+    if (this.retrying) {
+      this.notices.lost(this.dir, false);
+      this.interrupted = true;
+      if (id) this.intent.interrupt(id);
+    } else {
+      this.intent.clear(id);
+    }
+    this.generation = '';
+  }
+
+  async start(redialTarget: number = 0, retry: boolean = false): Promise<void> {
     if (this.disposed || !this.ready || this.busy || this.generation) return;
-    this.notices.reset(redialTarget);
+    this.retrying = retry;
+    if (!retry) this.notices.reset(redialTarget);
     this.busy = true;
     this.invalidate();
     this.epoch = -1;
-    this.render('正在连接', undefined, 'working');
+    this.render(retry ? '正在恢复连接' : '正在连接', undefined, 'working');
     let id = '';
     try {
-      this.renewReplies();
+      if (!retry) this.renewReplies();
       id = this.intent.begin();
       this.interrupted = false;
       this.generation = id;
@@ -566,9 +596,9 @@ export class SessionHost {
             this.query();
             return;
           }
-          this.intent.clear(id);
-          this.generation = '';
-          this.render('连接超时，请检查 VPN 授权', undefined, 'attention');
+          this.failedLaunch(id);
+          if (retry) this.renderIdle();
+          else this.render('连接超时，请检查 VPN 授权', undefined, 'attention');
         } catch {
           this.render('会话状态待确认', undefined, 'attention');
           this.query();
@@ -579,8 +609,12 @@ export class SessionHost {
       if (this.disposed || this.generation !== id || !this.busy) return;
       clearTimeout(this.launchTimer);
       this.busy = false;
-      try { this.intent.clear(this.generation); this.generation = ''; } catch {}
-      this.render('未获得 VPN 授权或启动失败', undefined, 'attention');
+      try { this.failedLaunch(id); } catch {
+        this.render('会话状态待确认', undefined, 'attention');
+        return;
+      }
+      if (retry) this.renderIdle();
+      else this.render('未获得 VPN 授权或启动失败', undefined, 'attention');
       return;
     }
     if (this.disposed || this.generation !== id || !this.busy || this.stopping) return;

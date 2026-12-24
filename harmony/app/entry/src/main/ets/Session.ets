@@ -65,12 +65,19 @@ export class Intent {
   current(): string { return this.read('/vpn-intent'); }
   stopping(): string { return this.read('/vpn-stopping'); }
 
-  interrupted(): boolean { return !!this.read('/vpn-interrupted'); }
+  interrupted(): boolean { return !!this.read('/vpn-interrupted') || !!this.read('/vpn-retry'); }
 
-  interrupt(id: string): void {
+  // Consume the one-shot retry before starting a new authorization transaction.
+  takeRetry(): boolean {
+    if (!this.read('/vpn-retry') || this.current() || this.stopping()) return false;
+    fileIo.renameSync(this.dir + '/vpn-retry', this.dir + '/vpn-interrupted');
+    return true;
+  }
+
+  interrupt(id: string, retry: boolean = false): void {
     if (!id || this.current() !== id) throw new Error('session changed');
-    // A cold launch must not override the user's pending manual reconnect.
-    fileIo.renameSync(this.dir + '/vpn-intent', this.dir + '/vpn-interrupted');
+    const marker = retry ? '/vpn-retry' : '/vpn-interrupted';
+    fileIo.renameSync(this.dir + '/vpn-intent', this.dir + marker);
     this.retire(id);
   }
 
@@ -91,6 +98,8 @@ export class Intent {
         if (fileIo.writeSync(f.fd, id) !== id.length) throw new Error('intent write failed');
         fileIo.fsyncSync(f.fd);
       } finally { fileIo.closeSync(f); }
+      const retry = this.dir + '/vpn-retry';
+      if (fileIo.accessSync(retry)) fileIo.unlinkSync(retry);
       const interrupted = this.dir + '/vpn-interrupted';
       if (fileIo.accessSync(interrupted)) fileIo.unlinkSync(interrupted);
       fileIo.renameSync(tmp, path);

@@ -217,10 +217,10 @@ export class SessionKeepAlive {
       }
     } finally {
       SessionKeepAlive.acquiring = false;
-      if (generation !== SessionKeepAlive.generation && SessionKeepAlive.backgrounded &&
-        token && SessionKeepAlive.token === token && SessionKeepAlive.blockedToken !== token) {
-        SessionKeepAlive.sync(token, SessionKeepAlive.observedToken === token ?
-          SessionKeepAlive.observedStatus : new SessionStatus());
+      // A newer session may have requested a task while the old request was in flight.
+      const current = SessionKeepAlive.token;
+      if (generation !== SessionKeepAlive.generation && SessionKeepAlive.backgrounded && current) {
+        SessionKeepAlive.sync(current, SessionKeepAlive.observedStatus);
       }
     }
   }

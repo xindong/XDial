@@ -161,6 +161,42 @@ async function exercise(sdkApiVersion) {
   stopResolvers.get(6)?.();
   await flush();
   assert.deepEqual([...active], [], 'the next foreground transition leaves no valid task');
+  // Startup failed while the OS was still granting the task.
+  asyncStop = false;
+  current = 'E';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.release();
+  current = '';
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.deepEqual([...active], [], 'a failed launch cannot keep its late task');
+  assert.equal(requests.length, 8, 'no retry after the intent is cleared');
+
+  // A new session must not wait for another progress update after the old task settles.
+  current = 'F';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.release();
+  current = 'G';
+  task.enterBackground('/files');
+  assert.equal(requests.length, 9);
+  asyncStop = true;
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.equal(requests.length, 9, 'wait until the stale task is stopped');
+  stopResolvers.get(8)();
+  await flush();
+  assert.equal(requests.length, 10, 'the latest session acquires immediately after cleanup');
+  assert.deepEqual([...active], [9]);
+  asyncStop = false;
+  task.enterForeground();
+  await flush();
+  assert.deepEqual([...active], []);
   task.detach();
   assert.deepEqual(events, {});
 }

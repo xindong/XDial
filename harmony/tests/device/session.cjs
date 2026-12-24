@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const ts = require(process.argv[2]);
 const timers = new Map();
 let serial = 0, current = '', receipt = '', reply, query, view;
-let stoppingID = '', interrupted = false;
+let stoppingID = '', interrupted = false, pendingRetry = false;
 let processes = ['app'], starts = 0, stops = 0;
 class Intent {
   current() { return current; }
@@ -15,8 +15,18 @@ class Intent {
     current = '';
   }
   interrupted() { return interrupted; }
-  interrupt(id) { assert.equal(current, id); interrupted = true; current = receipt = ''; }
-  begin() { interrupted = false; return current = String(++serial); }
+  interrupt(id, retry = false) {
+    assert.equal(current, id);
+    pendingRetry = retry;
+    interrupted = true;
+    current = receipt = '';
+  }
+  takeRetry() {
+    if (!pendingRetry || current || stoppingID) return false;
+    pendingRetry = false;
+    return true;
+  }
+  begin() { interrupted = pendingRetry = false; return current = String(++serial); }
   clear(id) { assert.equal(id, current || stoppingID); stoppingID = current = receipt = ''; }
   confirmed(id) { return receipt === id; }
 }
@@ -182,7 +192,7 @@ testBinding(false, 27, false);
   quiet.connected('', 2);
   assert.deepEqual(alerts, [], 'alerts default off');
   const readOption = kit.enabled;
-  kit.enabled = (dir, key) => key === kit.Option.NotifyScene || key === kit.Option.NotifyDrop || readOption(dir, key);
+  kit.enabled = (dir, key) => key === kit.Option.OnDrop ? false : key === kit.Option.NotifyScene || key === kit.Option.NotifyDrop || readOption(dir, key);
   const redial = new kit.SessionNotices();
   redial.reset(2);
   redial.connected('', 2);
@@ -532,10 +542,28 @@ testBinding(false, 27, false);
 
   host = await open();
   const launch = kit.vpnExtension.startVpnExtensionAbility;
+  const keepAlive = kit.SessionKeepAlive;
+  let rejectLaunch;
+  kit.vpnExtension.startVpnExtensionAbility = () => new Promise((_, reject) => { rejectLaunch = reject; });
+  const denied = host.start();
+  keepAlive.enterBackground('');
+  assert.equal(keepAlive.token, current);
+  assert.ok(current);
+  rejectLaunch(new Error('authorization denied'));
+  await denied;
+  assert.equal(keepAlive.token, '', 'failed startup must retire the background request');
+  assert.equal(current, '');
+  keepAlive.enterForeground();
+
   let settle;
   kit.vpnExtension.startVpnExtensionAbility = () => new Promise(resolve => { settle = resolve; });
   const blocked = host.start();
+  keepAlive.enterBackground('');
+  assert.equal(keepAlive.token, current);
+  assert.ok(current);
   await tick(45000);
+  assert.equal(keepAlive.token, '', 'unconfirmed launch timeout must retire the background request');
+  keepAlive.enterForeground();
   assert.equal(view.canStart, true);
   assert.equal(current, '');
   kit.vpnExtension.startVpnExtensionAbility = launch;
@@ -606,6 +634,7 @@ testBinding(false, 27, false);
 
   // A live session owns its background resources. Losing the process
   // while hidden must retire intent without launching a permission dialog.
+  kit.enabled = (dir, key) => key !== kit.Option.OnDrop && readOption(dir, key);
   const held = [];
   const originalTask = kit.SessionKeepAlive.sync;
   kit.SessionKeepAlive.sync = token => {
@@ -664,10 +693,69 @@ testBinding(false, 27, false);
   kit.SessionKeepAlive.sync = originalTask;
   console.log('Harmony background ownership and repeated manual reconnect passed');
 
+  kit.enabled = readOption;
+  for (const outcome of ['success', 'denied', 'timeout', 'unconfirmed', 'disabled', 'cold', 'visible']) {
+    host = await open();
+    await host.start();
+    receipt = current;
+    answer(query);
+    const before = starts;
+    if (outcome === 'visible') {
+      await tick(1000);
+      await tick(2000);
+      await flushAlerts();
+      assert.equal(starts, before + 1, 'confirmed foreground loss retries immediately');
+    } else {
+      host.hide();
+      await tick(2000);
+      await flushAlerts();
+      assert.equal(starts, before, 'never open a VPN dialog in the background');
+      assert.equal(current, '');
+      assert.equal(pendingRetry, true);
+    }
+    if (outcome === 'disabled') kit.enabled = () => false;
+    if (outcome === 'denied' || outcome === 'timeout') {
+      kit.vpnExtension.startVpnExtensionAbility = () => {
+        starts++;
+        return outcome === 'denied' ? Promise.reject(new Error('denied')) : new Promise(() => {});
+      };
+    }
+    if (outcome === 'cold') {
+      host.close();
+      host = await open();
+    } else {
+      host.show();
+    }
+    await flushAlerts();
+    assert.equal(pendingRetry, false);
+    assert.equal(starts, before + (outcome === 'disabled' ? 0 : 1));
+    if (outcome === 'timeout') await tick(45000);
+    if (outcome === 'unconfirmed') await tick(2000);
+    if (outcome === 'success' || outcome === 'cold' || outcome === 'visible') {
+      receipt = current;
+      answer(query);
+      assert.equal(view.connected, true);
+      await host.stop();
+      await flushAlerts();
+    } else {
+      assert.equal(view.title, '连接已中断，请手动重连');
+    }
+    kit.vpnExtension.startVpnExtensionAbility = launch;
+    kit.enabled = readOption;
+    const completed = starts;
+    host.hide();
+    host.show();
+    host.close();
+    host = await open();
+    assert.equal(starts, completed, 'no repeated attempts after failure, opt-out or manual stop');
+    host.close();
+  }
+  console.log('Harmony one-shot foreground reconnect after a drop passed');
+
   const dropEvents = [];
   const originalManager = kit.notificationManager;
   let notify = true;
-  kit.enabled = (dir, key) => key === kit.Option.NotifyDrop ? notify : readOption(dir, key);
+  kit.enabled = (dir, key) => key === kit.Option.NotifyDrop ? notify : key !== kit.Option.OnDrop && readOption(dir, key);
   kit.notificationManager = { ...originalManager,
     async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
     async cancel(id) { dropEvents.push([id, 'cancel']); }
@@ -1034,6 +1122,15 @@ function testSettings() {
     cold.clear(next);
     assert.equal(loadIntent().interrupted(), false);
     console.log('Harmony manual reconnect marker survives cold launch passed');
+    const retryID = cold.begin();
+    cold.confirm(retryID);
+    cold.interrupt(retryID, true);
+    assert.equal(loadIntent().interrupted(), true);
+    assert.equal(loadIntent().takeRetry(), true);
+    assert.equal(loadIntent().takeRetry(), false);
+    assert.equal(loadIntent().interrupted(), true);
+    cold.clear(cold.begin());
+    assert.equal(loadIntent().interrupted(), false);
     const settings = reload();
     assert.equal(settings.readMode(dir), 'bytes');
     for (const value of ['hidden', 'bits', 'bytes']) {
@@ -1072,6 +1169,10 @@ function testSettings() {
       [true, 'Notifications are off by default and created on the device.']]) {
       assert.ok(dataUse.dataUseSections(english).some(section => section.points.includes(statement)));
     }
+    assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+    prefs.setOption(dir, prefs.Option.OnDrop, false);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.OnDrop), false);
+    assert.equal(prefs.enabled(dir, prefs.Option.OnNetwork), true);
     prefs.setOption(dir, prefs.Option.OnNetwork, false);
     prefs.setOption(dir, prefs.Option.OnOpen, true);
     assert.equal(prefs.takeColdLaunch(dir), true);

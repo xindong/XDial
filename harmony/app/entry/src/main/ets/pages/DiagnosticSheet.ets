@@ -31,6 +31,7 @@ export struct DiagnosticSheet {
       this.tr('对象计数（线路／规则／场景）：', 'Object counts (lines / rules / scenes): ') + counts,
       '',
       this.tr('打开 XDial 后自动连接：', 'Connect when XDial opens: ') + status(Option.OnOpen),
+      this.tr('掉线后自动重连：', 'Reconnect after a drop: ') + status(Option.OnDrop),
       this.tr('换网络后自动连回：', 'Reconnect after network changes: ') + status(Option.OnNetwork),
       '',
       this.tr('环境：', 'Environment: ') + (deviceInfo.osFullName || 'HarmonyOS') + ' · ' + deviceInfo.deviceType
