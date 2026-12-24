@@ -1,6 +1,6 @@
-import { Option, enabled } from '../ConnectionSettings';
 import { rpc } from '@kit.IPCKit';
 import { BIND_ONLY_PARAM } from '../ExtensionBinding';
+import { Option, enabled } from '../ConnectionSettings';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { ScenarioSession } from './ScenarioSession';
 import { Scenarios, Intent, QUERY, REPLY, Request, Snapshot, SwitchReceipt } from '../Session';
@@ -92,21 +92,20 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
 
   private startupStage: string = 'session';
 
-  private stub?: rpc.RemoteObject;
+  private bindingStub?: rpc.RemoteObject;
 
-  onConnect(_want: Want): rpc.RemoteObject {
-    if (!this.stub) this.stub = new rpc.RemoteObject('com.xd.xdial.vpn.bind');
-    return this.stub;
+  onConnect(want: Want): rpc.RemoteObject | null {
+    if (this.closed || !this.session || this.connectedAt < 0 ||
+        want.parameters?.[BIND_ONLY_PARAM] !== true || want.parameters?.['generation'] !== this.session) return null;
+    if (!this.bindingStub) this.bindingStub = new rpc.RemoteObject('com.xd.xdial.vpn.bind');
+    return this.bindingStub;
   }
 
   onCreate(want: Want): void {
+    // A racing bind may cold-start an empty instance. Do not open a TUN or
+    // call stopVpnExtensionAbility, which could stop a newer session.
+    if (want.parameters?.[BIND_ONLY_PARAM] === true) return;
     if (this.want || this.closed) return;
-    // A late bind can cold-start an extension. It must never create a tunnel.
-    if (want.parameters?.[BIND_ONLY_PARAM] === true) {
-      this.closed = true;
-      vpnExtension.stopVpnExtensionAbility(want).catch((): void => {});
-      return;
-    }
     this.want = want;
     this.open(want).catch((error: Error) => this.fail(this.startupStage, error));
   }
@@ -126,8 +125,8 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     await this.connect();
   }
 
-  private changed(): void {
-    const notice: Request = { generation: this.session, request: '' };
+  private changed(progress: boolean = false): void {
+    const notice: Request = { generation: this.session, request: '', progress: progress };
     this.bus?.send(REPLY, JSON.stringify(notice));
   }
 
@@ -293,7 +292,10 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
         this.intent?.confirm(this.session);
         this.connectedAt = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
       }
+      // Reuse the core health check for live-view progress. The UI does
+      // not need a background poll or a second keepalive timer.
       if (state !== this.last) this.changed();
+      else if (event === 'check') this.changed(true);
       if (state !== this.last || event === 'check') {
         record(this.context.filesDir, event, this.handle, result.state.phase, result.state.epoch, net.type);
         this.last = state;
@@ -366,7 +368,9 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     this.scenes.close();
     this.bus?.close();
     try {
-      this.intent?.retire(this.session);
+      // Leave the receipt for the host to distinguish an unexpected exit
+      // from a failed launch, including when the UI is frozen.
+      if (this.intent?.current() !== this.session) this.intent?.retire(this.session);
     } catch {
       hilog.warn(0, 'XDialVPN', 'receipt cleanup failed');
     }

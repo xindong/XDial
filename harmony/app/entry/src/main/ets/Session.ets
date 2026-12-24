@@ -13,6 +13,7 @@ export interface Request {
   automatic?: boolean;
   // A status query may overtake the original selection on the event bus.
   checkingSwitch?: string;
+  progress?: boolean;
   probe?: boolean;
   country?: boolean;
   egress?: string;
@@ -64,6 +65,15 @@ export class Intent {
   current(): string { return this.read('/vpn-intent'); }
   stopping(): string { return this.read('/vpn-stopping'); }
 
+  interrupted(): boolean { return !!this.read('/vpn-interrupted'); }
+
+  interrupt(id: string): void {
+    if (!id || this.current() !== id) throw new Error('session changed');
+    // A cold launch must not override the user's pending manual reconnect.
+    fileIo.renameSync(this.dir + '/vpn-intent', this.dir + '/vpn-interrupted');
+    this.retire(id);
+  }
+
   private read(name: string): string {
     const path = this.dir + name;
     if (!fileIo.accessSync(path)) return '';
@@ -81,6 +91,8 @@ export class Intent {
         if (fileIo.writeSync(f.fd, id) !== id.length) throw new Error('intent write failed');
         fileIo.fsyncSync(f.fd);
       } finally { fileIo.closeSync(f); }
+      const interrupted = this.dir + '/vpn-interrupted';
+      if (fileIo.accessSync(interrupted)) fileIo.unlinkSync(interrupted);
       fileIo.renameSync(tmp, path);
     } finally {
       if (fileIo.accessSync(tmp)) fileIo.unlinkSync(tmp);

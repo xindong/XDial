@@ -1,9 +1,9 @@
+import { ExtensionBinding } from './ExtensionBinding';
 import { SessionNotices } from './Notices';
 import { localize } from './Language';
-import { Option, enabled } from './ConnectionSettings';
-import { ExtensionBinding } from './ExtensionBinding';
 import { SessionKeepAlive, SessionStatus } from './SessionKeepAlive';
-import { appManager } from '@kit.AbilityKit';
+import { process } from '@kit.ArkTS';
+import { appManager, common } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { Diagnostics, trafficTotal, EgressResult, parseEgress } from './Diagnostics';
 import { Scenarios, command, Intent, QUERY, REPLY, Snapshot, Request, SwitchReceipt, vpnWant } from './Session';
@@ -157,13 +157,14 @@ export class SessionHost {
   private bundle: string;
   private intent: Intent;
   private bus: SessionChannel;
+  private binding: ExtensionBinding;
+  private sentAt: number = 0;
   private update: (s: ViewState) => void;
   private generation: string = '';
   private pending: string = '';
   private selection?: Request;
   private suggestion?: SwitchReceipt;
   private approval: string = '';
-  private sentAt: number = 0;
   private visible: boolean = false;
   // Background auto-routing still requires a fresh extension ticket. It cannot
   // confirm a reconnect, start a VPN or dismiss a pending user decision.
@@ -179,13 +180,14 @@ export class SessionHost {
   private epoch: number = -1;
   private stopping: boolean = false;
   private afterStop?: () => void;
-  private restarted: boolean = false;
+  private interrupted: boolean = false;
 
-  constructor(dir: string, bundle: string, update: (s: ViewState) => void) {
+  constructor(dir: string, bundle: string, update: (s: ViewState) => void, ctx?: common.UIAbilityContext) {
     this.dir = dir;
     this.bundle = bundle;
     this.intent = new Intent(dir);
     this.bus = new SessionChannel(bundle);
+    this.binding = new ExtensionBinding(ctx);
     this.update = update;
   }
 
@@ -195,16 +197,17 @@ export class SessionHost {
       this.stopping = !!stopping;
       if (this.stopping) this.notices.stopped();
       this.generation = stopping || this.intent.current();
+      this.interrupted = !this.generation && this.intent.interrupted();
       await this.bus.listen(REPLY, raw => this.receive(raw));
       if (this.disposed) return;
       this.ready = true;
-      if (this.visible) this.show();
+      if (this.visible) this.reconcileVisible(false);
     } catch {
       this.render('无法核对会话', undefined, 'attention');
     }
   }
 
-  private render(title: string, state?: Snapshot, phase: string = 'idle', exited: boolean = false): void {
+  private render(title: string, state?: Snapshot, phase: string = 'idle'): void {
     if (this.disposed) return;
     if (this.ticket && (state?.phase !== 'connected' || state.ticket !== this.ticket ||
       state.epoch !== this.view.diagnostics?.epoch)) this.resetProbe();
@@ -257,55 +260,91 @@ export class SessionHost {
       view.dialPhase = 'connected';
     }
     view.connected = state?.phase === 'connected';
-    view.reconciling = !state && !exited && !!this.generation && !this.stopping;
+    view.reconciling = !state && !!this.generation && !this.stopping;
     view.canStart = this.ready && !this.busy && !this.generation;
     view.canStop = !this.busy && !!this.generation;
     this.view = view;
     this.update(view);
   }
 
+  private renderIdle(): void {
+    if (this.interrupted) this.render('连接已中断，请手动重连', undefined, 'attention');
+    else this.render('未连接');
+  }
+
   show(): void {
     this.visible = true;
+    this.reconcileVisible(true);
+  }
+
+  private reconcileVisible(renew: boolean): void {
     this.invalidate();
     this.render('正在核对会话');
     if (!this.ready || this.busy) return;
     if (!this.generation) {
-      this.render('未连接');
+      this.renderIdle();
       return;
     }
+    // A dynamic subscription may have expired while the UI was frozen.
+    if (renew) this.renewReplies();
     if (this.stopping) this.verifyStop();
     else this.query();
+  }
+
+  private renewReplies(): void {
+    this.bus.listen(REPLY, raw => this.receive(raw)).catch((): void => {
+      // The previous subscriber stays active on failure.
+    });
   }
 
   hide(): void {
     this.visible = false;
     this.afterStop = undefined;
     // Keep the live ticket for automatic network changes while hidden.
-    if (this.automatic && this.view.connected && !this.stopping) return;
+    if (this.automatic && this.view.connected && !this.stopping) {
+      this.watchProgress();
+      return;
+    }
     this.invalidate();
     this.render('正在核对会话');
     if (this.stopping) this.verifyStop();
     else this.query();
   }
 
+  // A killed extension cannot publish a final event. After two missed
+  // progress updates, inspect local process state once. Never ping or redial.
+  private watchProgress(): void {
+    clearTimeout(this.check);
+    if (this.pending || this.busy || !this.generation) return;
+    const id = this.generation;
+    this.check = setTimeout(() => {
+      if (this.visible || this.stopping || this.busy || this.disposed || this.pending ||
+          this.generation !== id) return;
+      this.pending = command(id).request;
+      this.missing(this.pending);
+    }, 75000);
+  }
+
   private releaseBackground(): void {
-    ExtensionBinding.release();
+    this.binding.release();
     SessionKeepAlive.release();
   }
 
   private background(state: Snapshot): void {
     if (state.phase === 'failed' || state.phase === 'closing' || state.phase === 'disconnected' ||
-        !this.intent.confirmed(this.generation) || this.intent.current() !== this.generation) {
+        this.intent.current() !== this.generation) {
       this.releaseBackground();
       return;
     }
-    if (state.phase === 'connected') this.restarted = false;
-    ExtensionBinding.sync(this.generation, this.sentAt);
     const status = new SessionStatus();
+    status.phase = state.phase;
     status.connected = state.phase === 'connected';
     status.up = state.upload;
     status.down = state.download;
     SessionKeepAlive.sync(this.generation, status);
+    if (status.connected && this.intent.confirmed(this.generation)) {
+      this.binding.attach(this.generation, this.sentAt);
+    }
   }
 
   close(): void {
@@ -392,6 +431,10 @@ export class SessionHost {
     }
     // An unsolicited change can only request a fresh read, never set UI state.
     if (state.request === '') {
+      if (state.progress) {
+        if (!this.visible && !this.pending && !this.selection) this.query();
+        return;
+      }
       this.invalidate();
       this.render('正在核对会话');
       this.query();
@@ -438,8 +481,14 @@ export class SessionHost {
       // A platform service failure must not interrupt session reconciliation.
     }
     if (this.visible || this.automatic) this.render(title, state);
+    // Background changes arrive from the extension. Only visible traffic
+    // counters and outstanding transactions need follow-up reads.
+    if (!this.visible && !this.selection && state.phase !== 'closing' && state.phase !== 'failed') {
+      this.watchProgress();
+      return;
+    }
     const fast = state.phase === 'connected' || state.phase === 'closing' || state.phase === 'failed';
-    this.check = setTimeout(() => this.query(), fast ? (this.visible ? 1000 : 5000) : 10000);
+    this.check = setTimeout(() => this.query(), fast ? 1000 : 10000);
   }
 
   private async missing(request: string): Promise<void> {
@@ -450,33 +499,22 @@ export class SessionHost {
     try {
       const list = await appManager.getRunningProcessInformation();
       if (this.pending !== request || this.disposed) return;
-      if (list.some(p => p.processName === this.bundle) &&
-          !list.some(p => p.processName === this.bundle + ':vpn')) {
-        const recover = !this.stopping && this.intent.current() === this.generation &&
-          this.intent.confirmed(this.generation) && !this.restarted && enabled(this.dir, Option.OnDrop);
+      // A process name is not a component identifier. Only a complete
+      // self-only result excludes every independent extension process.
+      if (list.length === 1 && list[0].pid === process.pid) {
+        const lost = !this.stopping && this.intent.confirmed(this.generation);
+        if (lost) this.intent.interrupt(this.generation);
+        else this.intent.clear(this.generation);
         this.releaseBackground();
-        if (!this.stopping) this.notices.lost(this.dir, recover && this.visible, recover);
-        // Never open a permission prompt in the background. Keep the verified
-        // intent for show() to reconcile when the user returns.
-        if (recover && !this.visible) {
-          this.invalidate();
-          // The exit is confirmed. Publish the loss so location monitoring ends now.
-          this.render('连接已中断', undefined, 'attention', true);
-          return;
-        }
-        this.intent.clear(this.generation);
+        if (!this.stopping) this.notices.lost(this.dir, false);
+        this.interrupted = lost;
         this.generation = '';
         this.stopping = false;
         this.invalidate();
-        if (recover) {
-          this.restarted = true;
-          await this.start(true);
-        } else {
-          const confirmed = this.afterStop;
-          this.afterStop = undefined;
-          this.render('未连接');
-          confirmed?.();
-        }
+        const confirmed = this.afterStop;
+        this.afterStop = undefined;
+        this.renderIdle();
+        if (!lost) confirmed?.();
         return;
       }
     } catch {
@@ -493,7 +531,7 @@ export class SessionHost {
       this.check = setTimeout(() => this.verifyStop(), 1500);
     } else {
       this.render('会话状态待确认', undefined, 'attention');
-      this.check = setTimeout(() => this.query(), 5000);
+      if (this.visible || this.selection) this.check = setTimeout(() => this.query(), 5000);
     }
   }
 
@@ -504,19 +542,18 @@ export class SessionHost {
     this.missing(this.pending);
   }
 
-  async start(recover: boolean = false, redialTarget: number = 0): Promise<void> {
+  async start(redialTarget: number = 0): Promise<void> {
     if (this.disposed || !this.ready || this.busy || this.generation) return;
-    if (!recover) {
-      this.notices.reset(redialTarget);
-      this.restarted = false;
-    }
+    this.notices.reset(redialTarget);
     this.busy = true;
     this.invalidate();
     this.epoch = -1;
-    this.render(recover ? '正在恢复连接' : '正在连接', undefined, 'working');
+    this.render('正在连接', undefined, 'working');
     let id = '';
     try {
+      this.renewReplies();
       id = this.intent.begin();
+      this.interrupted = false;
       this.generation = id;
       // A system authorization dialog may never settle its promise. A fresh
       // reply or a durable receipt wins over a late timeout.
@@ -531,7 +568,6 @@ export class SessionHost {
           }
           this.intent.clear(id);
           this.generation = '';
-          if (recover) this.notices.lost(this.dir, false);
           this.render('连接超时，请检查 VPN 授权', undefined, 'attention');
         } catch {
           this.render('会话状态待确认', undefined, 'attention');
@@ -544,7 +580,6 @@ export class SessionHost {
       clearTimeout(this.launchTimer);
       this.busy = false;
       try { this.intent.clear(this.generation); this.generation = ''; } catch {}
-      if (recover) this.notices.lost(this.dir, false);
       this.render('未获得 VPN 授权或启动失败', undefined, 'attention');
       return;
     }

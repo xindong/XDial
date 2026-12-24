@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const ts = require(process.argv[2]);
 const timers = new Map();
 let serial = 0, current = '', receipt = '', reply, query, view;
-let stoppingID = '';
+let stoppingID = '', interrupted = false;
 let processes = ['app'], starts = 0, stops = 0;
 class Intent {
   current() { return current; }
@@ -14,22 +14,24 @@ class Intent {
     stoppingID = id;
     current = '';
   }
-  begin() { return current = String(++serial); }
+  interrupted() { return interrupted; }
+  interrupt(id) { assert.equal(current, id); interrupted = true; current = receipt = ''; }
+  begin() { interrupted = false; return current = String(++serial); }
   clear(id) { assert.equal(id, current || stoppingID); stoppingID = current = receipt = ''; }
   confirmed(id) { return receipt === id; }
 }
 class SessionChannel {
-  async listen(_, fn) { reply = fn; }
+  async listen(_, fn) { this.listens = (this.listens || 0) + 1; reply = fn; }
   send(_, data) { query = JSON.parse(data); }
   close() {}
 }
 const kit = {
   fileIo: { accessSync: () => false },
   hilog: { info() {}, warn() {}, error() {} },
-  Intent, SessionChannel, Scenarios: class { labels = []; selected = 0; },
+  process: { pid: 10 }, Intent, SessionChannel, Scenarios: class { labels = []; selected = 0; },
   command: generation => ({ generation, request: String(++serial) }),
   vpnWant: (_, cmd) => cmd,
-  appManager: { getRunningProcessInformation: async () => processes.map(processName => ({ processName })) },
+  appManager: { getRunningProcessInformation: async () => processes.map((processName, index) => ({ processName, pid: 10 + index })) },
   vpnExtension: {
     async startVpnExtensionAbility(cmd) { assert.equal(cmd.generation, current); starts++; },
     async stopVpnExtensionAbility() { assert.equal(current, ''); stops++; }
@@ -54,7 +56,7 @@ for (const lines of [true, false]) {
     assert.equal(draft.name.trim(), name ?? '');
   }
 }
-for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'ExtensionBinding', 'SessionKeepAlive']) {
+for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'SessionKeepAlive', 'ExtensionBinding']) {
   Object.assign(kit, loadModule(name, kit));
 }
 const source = fs.readFileSync('harmony/app/entry/src/main/ets/SessionHost.ets', 'utf8');
@@ -74,12 +76,93 @@ function tick(expectedDelay) {
 function answer(cmd, epoch = 3) {
   reply(JSON.stringify({ ...cmd, phase: 'connected', epoch, network: 'wifi', upload: 1, download: 2 }));
 }
-async function open() {
-  const host = new api.SessionHost('', 'app', state => view = state);
+async function open(ctx) {
+  const host = new api.SessionHost('', 'app', state => view = state, ctx);
   host.show();
   await host.open();
+  assert.equal(host.bus.listens, 1, 'cold launch must not subscribe again inside open');
   return host;
 }
+function testBinding(debug, sdkApiVersion, eligible) {
+  // Run the real binding adapter with deterministic timers and platform callbacks.
+  const attempts = [], disconnected = [], deadlines = new Map();
+  let counter = 0;
+  const bindModule = {};
+  const bindingSource = fs.readFileSync('harmony/app/entry/src/main/ets/ExtensionBinding.ets', 'utf8');
+  const bindingCode = ts.transpileModule(bindingSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  new Function('exports', 'require', 'setTimeout', 'clearTimeout', bindingCode)(
+    bindModule, () => ({ ...kit, deviceInfo: { sdkApiVersion } }), (fn, ms) => {
+      assert.equal(ms, 3000);
+      deadlines.set(++counter, fn);
+      return counter;
+    }, id => deadlines.delete(id));
+  const ctx = {
+    applicationInfo: {name: 'app', debug},
+    connectServiceExtensionAbility(want, cb) {
+      assert.equal(want.abilityName, 'XDialVpnAbility');
+      assert.equal(want.parameters.bindOnly, true);
+      assert.equal(want.parameters.request, undefined);
+      attempts.push({want, cb});
+      return attempts.length;
+    },
+    async disconnectServiceExtensionAbility(id) { disconnected.push(id); }
+  };
+  const Binding = bindModule.ExtensionBinding;
+  new Binding().attach('no-context', Date.now());
+  const binding = new Binding(ctx);
+  binding.attach('old', Date.now() - 3000);
+  assert.equal(attempts.length, 0);
+  binding.attach('one', Date.now());
+  binding.attach('one', Date.now());
+  if (!eligible) {
+    assert.equal(attempts.length, 0);
+    assert.equal(deadlines.size, 0);
+    return;
+  }
+  assert.equal(attempts.length, 1);
+  attempts[0].cb.onConnect({}, {});
+  assert.equal(deadlines.size, 0);
+  binding.attach('two', Date.now());
+  const expire = [...deadlines.values()][0];
+  attempts[0].cb.onDisconnect({});
+  attempts[0].cb.onFailed(1);
+  attempts[0].cb.onConnect({}, {});
+  assert.equal(deadlines.size, 1);
+  expire();
+  binding.attach('two', Date.now());
+  assert.deepEqual(disconnected, [1, 2]);
+  assert.equal(attempts.length, 2);
+  binding.attach('three', Date.now());
+  attempts[2].cb.onConnect({}, {});
+  expire();
+  binding.release();
+  binding.release();
+  assert.deepEqual(disconnected, [1, 2, 3]);
+  for (const mode of ['reject', 'throw', 'sync', 'noRemote']) {
+    let calls = 0;
+    const fail = new Binding({...ctx, connectServiceExtensionAbility(want, cb) {
+      calls++;
+      if (mode === 'throw') throw Error('unsupported');
+      if (mode === 'sync') cb.onFailed(16000002);
+      if (mode === 'noRemote') cb.onConnect({}, null);
+      return mode === 'reject' ? -1 : 9;
+    }});
+    fail.attach(mode, Date.now());
+    fail.attach(mode, Date.now());
+    assert.equal(calls, 1);
+    assert.equal(deadlines.size, 0);
+  }
+  assert.deepEqual(disconnected.slice(3), [9, 9]);
+  console.log('Harmony binding eligibility, timeout, stale callbacks and rejection passed');
+}
+testBinding(true, 22, true);
+testBinding(true, 26, true);
+testBinding(false, 22, false);
+testBinding(false, 25, false);
+testBinding(false, 26, true);
+testBinding(false, 27, false);
 (async () => {
   const alerts = [];
   const flushAlerts = () => new Promise(resolve => setImmediate(resolve));
@@ -105,7 +188,56 @@ async function open() {
   redial.connected('', 2);
   redial.connected('', 2);
   assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
-  let host = await open();
+  const bindingLog = [];
+  let host = await open({
+    applicationInfo: { name: 'app', debug: true },
+    connectServiceExtensionAbility(want, cb) {
+      bindingLog.push(want.parameters.generation);
+      cb.onConnect({}, {});
+      return 7;
+    },
+    async disconnectServiceExtensionAbility(id) { bindingLog.push(id); }
+  });
+  // A foreground renewal can overtake a suspended registration.
+  const subscriptions = [], delivered = [];
+  const { SessionChannel: RealChannel } = loadModule('SessionChannel', { commonEventManager: {
+    createSubscriberSync() { const sub = {}; subscriptions.push(sub); return sub; },
+    subscribeToEvent(sub, cb) { sub.send = cb; return new Promise((ok, fail) => Object.assign(sub, { ok, fail })); },
+    unsubscribe(sub) { sub.retired = true; }
+  } });
+  const channel = new RealChannel('app');
+  const renew = () => channel.listen('event', value => delivered.push(value));
+  const initial = renew();
+  let resumedInline = false;
+  initial.then(() => { resumedInline = true; });
+  subscriptions[0].ok();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(resumedInline, false, 'subscriber continuation must leave the native callback');
+  await initial;
+  const slowRenewal = renew(), newer = renew();
+  subscriptions[0].send({data: 'before'});
+  subscriptions[2].ok();
+  await newer;
+  subscriptions[1].ok();
+  await slowRenewal;
+  subscriptions[1].send({data: 'stale'});
+  const failedRenewal = renew();
+  subscriptions[3].fail(Error('busy'));
+  await assert.rejects(failedRenewal);
+  subscriptions[2].send({data: 'after'});
+  const closingRenewal = renew();
+  channel.close();
+  subscriptions[4].ok();
+  await closingRenewal;
+  subscriptions[2].send({data: 'closed'});
+  assert.deepEqual(delivered, ['before', 'after']);
+  assert.ok(!subscriptions[4].retired, 'late completion must not retire inline');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(subscriptions.every(sub => sub.retired));
+  console.log('Harmony foreground event subscription races passed');
+
   redial.lost('', false);
   redial.connected('', 2);
   await flushAlerts();
@@ -121,11 +253,18 @@ async function open() {
   host.hide();
   host.show();
   answer(first);
+  assert.deepEqual(bindingLog, [], 'a stale snapshot cannot bind');
   assert.equal(view.title, '正在核对会话');
   answer(query);
   assert.equal(view.title, '已连接');
   assert.equal(view.dialPhase, 'connected');
+  host.hide();
+  answer(query);
+  host.show();
+  answer(query);
+  assert.deepEqual(bindingLog, [current], 'foreground transitions must not rebind');
   host.close();
+  assert.deepEqual(bindingLog, [current, 7], 'closing the owner releases the binding');
   host = await open();
   assert.equal(view.title, '正在核对会话');
   answer(query);
@@ -301,7 +440,7 @@ async function open() {
   assert.deepEqual(alerts, [], 'no duplicate automatic selection alert on foreground');
   host.automatic = false;
   console.log('Harmony background automatic switch and notification deduplication passed');
-  processes.push('app:vpn');
+  processes.push('arbitrary-extension-name');
   await tick();
   answer(query, 2);
   await tick();
@@ -319,7 +458,7 @@ async function open() {
   assert.equal(view.canStop, true);
   await tick(5000);
   answer(query);
-  resolveLookup([{ processName: 'app' }]);
+  resolveLookup([{ processName: 'app', pid: 10 }]);
   await stalled;
   assert.equal(view.title, '已连接');
   assert.equal(starts, 1);
@@ -329,7 +468,7 @@ async function open() {
   const hidden = tick();
   host.hide();
   assert.equal(timers.size, 1); // UI paused, one background ownership poll
-  resolveLookup([{ processName: 'app' }]);
+  resolveLookup([{ processName: 'app', pid: 10 }]);
   await hidden;
   assert.equal(starts, 1);
   kit.appManager.getRunningProcessInformation = enumerate;
@@ -338,20 +477,24 @@ async function open() {
   processes.pop();
   await tick();
   await tick();
+  assert.equal(starts, 1, 'confirmed loss must not redial');
+  assert.equal(view.canStart, true);
+  assert.equal(view.title, '连接已中断，请手动重连');
+  await host.start();
   assert.equal(starts, 2);
   assert.equal(view.scenarios.selected, 0, 'new generation must not inherit a selection');
   answer({ ...query, generation: first.generation });
   assert.equal(view.title, '正在核对会话');
   answer(query);
   await flushAlerts();
-  assert.deepEqual(alerts.splice(0), [[1701, '意外断线，正在重连'], [1701, '已重连']]);
+  assert.deepEqual(alerts.splice(0), [[1701, '连接已中断']]);
   // A manual stop wins even if the process list arrives after it.
   kit.appManager.getRunningProcessInformation = () => new Promise(resolve => { resolveLookup = resolve; });
   await tick();
   const stopping = tick();
   const staleLookup = resolveLookup;
   await Promise.all([host.stop(), host.stop()]);
-  staleLookup([{ processName: 'app' }]);
+  staleLookup([{ processName: 'app', pid: 10 }]);
   await stopping;
   assert.equal(view.title, '正在断开');
   await tick(2000);
@@ -364,7 +507,7 @@ async function open() {
   assert.equal(view.title, '正在断开');
   assert.equal(view.dialPhase, 'working');
   host.close();
-  resolveLookup([{ processName: 'app' }]);
+  resolveLookup([{ processName: 'app', pid: 10 }]);
   processes.push('app:vpn');
   kit.appManager.getRunningProcessInformation = enumerate;
   assert.equal(starts, 2);
@@ -461,58 +604,65 @@ async function open() {
   }
   console.log('Harmony exclusive scenario reconnect confirmation passed');
 
-  // A confirmed session owns its background resources. Losing the process
-  // while hidden must neither launch a permission dialog nor discard intent.
+  // A live session owns its background resources. Losing the process
+  // while hidden must retire intent without launching a permission dialog.
   const held = [];
-  const originalBind = kit.ExtensionBinding.sync;
   const originalTask = kit.SessionKeepAlive.sync;
-  kit.ExtensionBinding.sync = token => held.push('bind:' + token);
-  kit.SessionKeepAlive.sync = token => held.push('task:' + token);
+  kit.SessionKeepAlive.sync = token => {
+    if (!held.includes('task:' + token)) held.push('task:' + token);
+  };
   host = await open();
   await host.start();
   sample(1002, 1, 2);
-  assert.deepEqual(held, [], 'no successful connection receipt');
+  assert.deepEqual(held, ['task:' + current], 'the valid intent is observed while connecting or connected');
   receipt = current;
   const owner = current;
   const priorStarts = starts;
   host.hide();
   sample(1003, 2, 3);
-  assert.deepEqual(held, ['bind:' + owner, 'task:' + owner]);
+  assert.deepEqual(held, ['task:' + owner]);
   assert.equal(view.connected, false);
-  await tick(5000);
+  assert.deepEqual([...timers.values()].map(t => t.delay), [75000]);
+  const watch = [...timers.keys()][0];
+  reply(JSON.stringify({ generation: 'retired', request: '' }));
+  assert.ok(timers.has(watch), 'late event cannot extend the deadline');
+  reply(JSON.stringify({ generation: owner, request: '', progress: true }));
+  sample(1004, 2, 4);
+  assert.ok(!timers.has(watch));
+  const previousQuery = query;
   // Neither a timeout nor a failed lookup proves that the extension exited.
   const lookup = kit.appManager.getRunningProcessInformation;
   kit.appManager.getRunningProcessInformation = async () => { throw new Error('unavailable'); };
-  await tick(2000);
+  await tick(75000);
+  await flushAlerts();
+  assert.equal(query, previousQuery, 'the silence deadline must not wake the extension');
   assert.equal(view.reconciling, true);
   assert.equal(view.title, '会话状态待确认');
   kit.appManager.getRunningProcessInformation = lookup;
-  await tick(5000);
+  assert.equal(timers.size, 0);
+  reply(JSON.stringify({ generation: owner, request: '' }));
   await tick(2000);
-  assert.equal(current, owner);
+  assert.equal(current, '');
   assert.equal(starts, priorStarts);
   assert.equal(timers.size, 0);
-  assert.equal(view.title, '连接已中断');
-  assert.equal(kit.localize(view.title, 'en'), 'Connection lost');
-  assert.equal(view.reconciling, false, 'a confirmed exit is a loss, not a pending check');
-  assert.equal(view.connected, false);
-  assert.equal(view.canStart, false, 'keep the intent for the foreground');
+  assert.equal(view.title, '连接已中断，请手动重连');
+  assert.equal(view.canStart, true);
   host.show();
-  assert.equal(view.reconciling, true);
-  await tick(2000);
-  assert.equal(starts, priorStarts + 1);
+  host.close();
+  host = await open();
+  assert.equal(view.title, '连接已中断，请手动重连');
+  assert.equal(starts, priorStarts);
+  await host.start();
   receipt = current;
   sample(1004, 5, 6);
   assert.notEqual(current, owner);
-  // A later, independent loss can recover after a successful reconnect.
   await tick(1000);
   await tick(2000);
-  assert.equal(starts, priorStarts + 2);
-  await host.stop();
+  assert.equal(starts, priorStarts + 1);
+  assert.equal(view.canStart, true);
   host.close();
-  kit.ExtensionBinding.sync = originalBind;
   kit.SessionKeepAlive.sync = originalTask;
-  console.log('Harmony background ownership and repeated recovery passed');
+  console.log('Harmony background ownership and repeated manual reconnect passed');
 
   const dropEvents = [];
   const originalManager = kit.notificationManager;
@@ -522,7 +672,7 @@ async function open() {
     async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
     async cancel(id) { dropEvents.push([id, 'cancel']); }
   };
-  for (const outcome of ['connected', 'waiting', 'muted', 'failed', 'timeout', 'stop']) {
+  for (const outcome of ['connected', 'waiting', 'muted']) {
     notify = true;
     host = await open();
     await host.start();
@@ -535,45 +685,23 @@ async function open() {
       await flushAlerts();
       assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连']]);
       notify = outcome !== 'muted';
-      await tick(10000);
+      assert.deepEqual([...timers.values()].map(t => t.delay), [75000]);
+      reply(JSON.stringify({ generation: current, request: '' }));
     }
     await tick(2000);
     await flushAlerts();
     assert.equal(starts, before);
     assert.equal(timers.size, 0);
     assert.deepEqual(dropEvents.splice(0), [[1701, notify ? '连接已中断' : 'cancel']]);
-    if (outcome === 'failed') kit.vpnExtension.startVpnExtensionAbility = async () => { throw Error('denied'); };
-    let resume;
-    if (outcome === 'timeout') kit.vpnExtension.startVpnExtensionAbility = () => new Promise(r => { resume = r; });
     host.show();
-    if (outcome === 'stop') {
-      await host.stop();
-    } else {
-      const recovery = tick(2000);
-      if (outcome === 'timeout') {
-        await flushAlerts();
-        await tick(45000);
-        resume();
-      }
-      await recovery;
-      if (outcome === 'failed' || outcome === 'timeout') {
-        assert.equal(view.canStart, true);
-        kit.vpnExtension.startVpnExtensionAbility = launch;
-        await host.start();
-      }
-      receipt = current;
-      sample(1500, 0, 0);
-    }
+    assert.equal(starts, before);
+    assert.equal(view.canStart, true);
+    assert.equal(timers.size, 0);
     await flushAlerts();
-    const expected = outcome === 'stop' ? [[1701, 'cancel']] :
-      ['connected', 'waiting'].includes(outcome) ? [[1701, '已重连']] : [];
-    assert.deepEqual(dropEvents.splice(0), expected, outcome);
-    if (current) await host.stop();
-    await flushAlerts();
-    dropEvents.length = 0;
+    assert.deepEqual(dropEvents.splice(0), []);
     host.close();
   }
-  console.log('Harmony deferred foreground recovery alerts passed');
+  console.log('Harmony manual reconnect after confirmed extension loss passed');
   for (const recovered of [true, false]) {
     for (const muted of [true, false]) {
       notify = true;
@@ -748,15 +876,21 @@ async function open() {
     release: () => new Promise(resolve => { release = resolve; })
   });
   new Function('exports', 'require', code)(api, () => kit);
-  const idle = new api.default();
-  kit.rpc = { RemoteObject: class {} };
-  let bindStops = 0;
-  kit.vpnExtension.stopVpnExtensionAbility = async () => bindStops++;
-  idle.onCreate({ parameters: { bindOnly: true } });
-  assert.equal(idle.onConnect({}), idle.onConnect({}));
-  idle.onDestroy();
-  assert.equal(bindStops, 1);
-  assert.equal(idle.handle, 0);
+  const coldBind = new api.default();
+  const bindWant = {parameters: {bindOnly: true, generation: 'previous'}};
+  const stopCount = stops;
+  coldBind.open = () => { throw Error('binding must never create a tunnel'); };
+  coldBind.onCreate(bindWant);
+  assert.equal(coldBind.onConnect(bindWant), null);
+  assert.equal(stops, stopCount);
+  coldBind.session = 'next';
+  coldBind.connectedAt = 1;
+  assert.equal(coldBind.onConnect(bindWant), null);
+  kit.rpc = {RemoteObject: class {}};
+  assert.ok(coldBind.onConnect({parameters: {bindOnly: true, generation: 'next'}}));
+  coldBind.closed = true;
+  assert.equal(coldBind.onConnect({parameters: {bindOnly: true, generation: 'next'}}), null);
+  console.log('Harmony cold binding cannot create or stop a tunnel passed');
   const vpn = new api.default();
   vpn.context = { filesDir: '' };
   vpn.session = 'active';
@@ -882,6 +1016,24 @@ function testSettings() {
   };
   const reload = () => loadModule('DisplaySettings', { fileIo });
   try {
+    const loadIntent = () => new (loadModule('Session', { fileIo,
+      util: { generateRandomUUID: require('node:crypto').randomUUID } }).Intent)(dir);
+    const original = loadIntent();
+    const id = original.begin();
+    original.confirm(id);
+    original.interrupt(id);
+    const cold = loadIntent();
+    assert.equal(cold.current(), '');
+    assert.equal(cold.interrupted(), true);
+    assert.equal(cold.confirmed(id), false);
+    const next = cold.begin();
+    assert.throws(() => original.interrupt(id));
+    assert.equal(cold.current(), next);
+    assert.equal(cold.interrupted(), false);
+    cold.requestStop(next);
+    cold.clear(next);
+    assert.equal(loadIntent().interrupted(), false);
+    console.log('Harmony manual reconnect marker survives cold launch passed');
     const settings = reload();
     assert.equal(settings.readMode(dir), 'bytes');
     for (const value of ['hidden', 'bits', 'bytes']) {
@@ -900,7 +1052,7 @@ function testSettings() {
       assert.equal(settings.readMode(dir), 'bytes');
     }
     const prefs = loadModule('ConnectionSettings', { fileIo, ...settings });
-    assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+
     assert.equal(prefs.enabled(dir, prefs.Option.Automatic), true);
     assert.equal(prefs.enabled(dir, prefs.Option.LocationScenes), false);
     prefs.setOption(dir, prefs.Option.LocationScenes, true);

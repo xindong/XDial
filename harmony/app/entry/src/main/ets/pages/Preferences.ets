@@ -20,7 +20,6 @@ export struct Preferences {
   @State locationScenes: boolean = false;
   @State locationDenied: boolean = false;
   @State onOpen: boolean = false;
-  @State reconnectDrop: boolean = true;
   @State onNetwork: boolean = true;
   @State notifyDrop: boolean = false;
   @State notifyScene: boolean = false;
@@ -41,7 +40,6 @@ export struct Preferences {
     this.backgroundAllowed = canUseLocation(this.getUIContext().getHostContext() as common.UIAbilityContext, true);
     this.locationScenes = enabled(this.dir, Option.LocationScenes);
     this.onOpen = enabled(this.dir, Option.OnOpen);
-    this.reconnectDrop = enabled(this.dir, Option.OnDrop);
     this.onNetwork = enabled(this.dir, Option.OnNetwork);
   }
 
@@ -113,7 +111,6 @@ export struct Preferences {
     switch (option) {
       case Option.LocationScenes: return this.locationScenes;
       case Option.OnOpen: return this.onOpen;
-      case Option.OnDrop: return this.reconnectDrop;
       case Option.OnNetwork: return this.onNetwork;
       case Option.NotifyDrop: return this.notifyDrop;
       case Option.NotifyScene: return this.notifyScene;
@@ -141,8 +138,6 @@ export struct Preferences {
   connectionCard() {
     Column() {
       this.toggle('打开 XDial 后自动连接', 'Connect when XDial opens', Option.OnOpen)
-      Divider()
-      this.toggle('掉线后自动重连', 'Reconnect after a drop', Option.OnDrop)
       Divider()
       this.toggle('换网络后自动连回', 'Reconnect when the network changes', Option.OnNetwork)
       Divider()

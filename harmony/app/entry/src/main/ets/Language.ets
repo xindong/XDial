@@ -35,6 +35,7 @@ const ENGLISH: Record<string, string> = {
   '正在重试': 'Retrying',
   '正在恢复连接': 'Reconnecting',
   '连接失败': 'Connection failed',
+  '连接已中断，请手动重连': 'Connection lost. Tap to reconnect.',
   '连接已中断': 'Connection lost',
   '等待网络': 'Waiting for network',
   '会话状态待确认': 'Session unconfirmed',
