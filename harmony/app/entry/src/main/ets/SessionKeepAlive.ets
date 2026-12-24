@@ -1,7 +1,6 @@
-// Holds a continuous task for the life of a VPN session so the host process is
-// not suspended in the background: the recovery watcher, the extension binding
-// and the live view all run there. The task's live view is also the
-// ongoing connection notice the platform VPN guidelines ask for.
+// Holds a continuous task only while the UIAbility is in the background for a
+// live VPN intent. The task's live view is also the ongoing connection notice
+// the platform VPN guidelines ask for.
 //
 // HarmonyOS has no VPN task mode. DATA_TRANSFER is the mode that keeps a
 // long-running network session alive; it requires a live view whose progress
@@ -11,14 +10,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { Intent } from './Session';
 
 // Well under the 10-minute progress deadline.
 const REFRESH_MS: number = 30000;
-const RETRY_MS: number = 30000;
 const USER_CANCEL: number = 1;
 const USER_REMOVED_NOTIFICATION: number = 3;
 
 export class SessionStatus {
+  phase: string = 'connecting';
   connected: boolean = false;
   up: number = 0;
   down: number = 0;
@@ -38,11 +38,14 @@ export class SessionKeepAlive {
   private static token: string = '';
   private static task?: backgroundTaskManager.ContinuousTaskNotification;
   private static acquiring: boolean = false;
+  private static backgrounded: boolean = false;
   // Bumped whenever the wanted session changes, so a late acquisition is dropped.
   private static generation: number = 0;
-  // The user stopped the task from the notification; respect that for this session.
-  private static declinedToken: string = '';
-  private static nextAttemptAtMs: number = 0;
+  // A user/system cancellation or failed request blocks silent re-application
+  // until a new VPN generation is created.
+  private static blockedToken: string = '';
+  private static observedToken: string = '';
+  private static observedStatus: SessionStatus = new SessionStatus();
   private static publishedAtMs: number = 0;
   private static publishedTitle: string = '';
   private static listening: boolean = false;
@@ -56,11 +59,9 @@ export class SessionKeepAlive {
     const reason = Number(info.reason);
     // Use the stable cancellation reason available on all supported systems.
     const byUser = reason === USER_CANCEL || reason === USER_REMOVED_NOTIFICATION;
-    if (byUser) {
-      SessionKeepAlive.declinedToken = SessionKeepAlive.token;
-    } else {
-      SessionKeepAlive.nextAttemptAtMs = Date.now() + RETRY_MS;
-    }
+    if (byUser) hilog.info(0, 'XDialSession', 'background task cancelled by user');
+    SessionKeepAlive.blockedToken = SessionKeepAlive.token;
+    SessionKeepAlive.suspended = false;
   };
 
   // With a suspend listener the system suspends the task before cancelling it,
@@ -93,19 +94,58 @@ export class SessionKeepAlive {
     SessionKeepAlive.ctx = ctx;
   }
 
+  // UIAbility lifecycle is the authority for when a background task is useful.
+  // The persisted intent includes a session that is still connecting, while a
+  // stopping transaction must never acquire a task.
+  static enterBackground(dir: string): void {
+    SessionKeepAlive.backgrounded = true;
+    let token = '';
+    try {
+      const intent = new Intent(dir);
+      if (!intent.stopping()) token = intent.current();
+    } catch {
+      token = '';
+    }
+    if (!token || (SessionKeepAlive.observedToken === token &&
+      (SessionKeepAlive.observedStatus.phase === 'failed' ||
+       SessionKeepAlive.observedStatus.phase === 'closing' ||
+       SessionKeepAlive.observedStatus.phase === 'disconnected'))) {
+      SessionKeepAlive.release();
+      return;
+    }
+    const status = SessionKeepAlive.observedToken === token ? SessionKeepAlive.observedStatus : new SessionStatus();
+    SessionKeepAlive.sync(token, status);
+  }
+
+  static canRecover(token: string): boolean {
+    return !!token && SessionKeepAlive.token === token && SessionKeepAlive.backgrounded &&
+      !!SessionKeepAlive.task && !SessionKeepAlive.suspended && SessionKeepAlive.blockedToken !== token;
+  }
+
+  static enterForeground(): void {
+    SessionKeepAlive.backgrounded = false;
+    SessionKeepAlive.release();
+  }
+
   // Only verified replies from the current session can acquire or refresh a task.
   static sync(token: string, status: SessionStatus): void {
+    SessionKeepAlive.observedToken = token;
+    SessionKeepAlive.observedStatus = status;
+    if (status.phase === 'failed' || status.phase === 'closing' || status.phase === 'disconnected') {
+      if (token) SessionKeepAlive.blockedToken = token;
+      SessionKeepAlive.release();
+      return;
+    }
     if (token !== SessionKeepAlive.token) {
       SessionKeepAlive.release();
       SessionKeepAlive.token = token;
     }
-    if (!token) return;
+    if (!token || !SessionKeepAlive.backgrounded) return;
     if (SessionKeepAlive.task) {
       SessionKeepAlive.refresh(status);
       return;
     }
-    if (SessionKeepAlive.acquiring || SessionKeepAlive.declinedToken === token ||
-      Date.now() < SessionKeepAlive.nextAttemptAtMs) {
+    if (SessionKeepAlive.acquiring || SessionKeepAlive.blockedToken === token) {
       return;
     }
     SessionKeepAlive.acquire(status);
@@ -114,13 +154,12 @@ export class SessionKeepAlive {
   static release(): void {
     SessionKeepAlive.generation++;
     SessionKeepAlive.token = '';
-    SessionKeepAlive.nextAttemptAtMs = 0;
     SessionKeepAlive.suspended = false;
     const task = SessionKeepAlive.task;
     SessionKeepAlive.task = undefined;
     const ctx = SessionKeepAlive.ctx;
     if (!task || !ctx) return;
-    SessionKeepAlive.stopTask(ctx, task);
+    void SessionKeepAlive.stopTask(ctx, task);
     hilog.info(0, 'XDialSession', 'background task released');
   }
 
@@ -137,18 +176,19 @@ export class SessionKeepAlive {
     } catch (e) { /* Already unregistered. */ }
   }
 
-  private static stopTask(ctx: common.UIAbilityContext, task: backgroundTaskManager.ContinuousTaskNotification): void {
-    if (task.continuousTaskId === undefined) return;
+  private static stopTask(ctx: common.UIAbilityContext, task: backgroundTaskManager.ContinuousTaskNotification): Promise<void> {
+    if (task.continuousTaskId === undefined) return Promise.resolve();
     // Stop only the task owned by this session.
     try {
-      backgroundTaskManager.stopBackgroundRunning(ctx, task.continuousTaskId).catch((): void => {});
-    } catch { /* The task may already be gone. */ }
+      return backgroundTaskManager.stopBackgroundRunning(ctx, task.continuousTaskId).catch((): void => {});
+    } catch { /* The task may already be gone. */ return Promise.resolve(); }
   }
 
   private static async acquire(status: SessionStatus): Promise<void> {
     const ctx = SessionKeepAlive.ctx;
     if (!ctx) return;
     const generation = SessionKeepAlive.generation;
+    const token = SessionKeepAlive.token;
     SessionKeepAlive.acquiring = true;
     try {
       SessionKeepAlive.listen();
@@ -166,7 +206,7 @@ export class SessionKeepAlive {
       const task = await backgroundTaskManager.startBackgroundRunning(ctx, request);
       if (generation !== SessionKeepAlive.generation) {
         // The session ended while the request was in flight.
-        SessionKeepAlive.stopTask(ctx, task);
+        await SessionKeepAlive.stopTask(ctx, task);
         return;
       }
       SessionKeepAlive.task = task;
@@ -174,11 +214,19 @@ export class SessionKeepAlive {
       SessionKeepAlive.suspended = false;
       SessionKeepAlive.publishedAtMs = 0;
       SessionKeepAlive.publishedTitle = '';
-      SessionKeepAlive.refresh(status);
+      SessionKeepAlive.refresh(SessionKeepAlive.observedToken === token ? SessionKeepAlive.observedStatus : status);
     } catch (e) {
-      if (generation === SessionKeepAlive.generation) SessionKeepAlive.nextAttemptAtMs = Date.now() + RETRY_MS;
+      if (generation === SessionKeepAlive.generation) {
+        SessionKeepAlive.blockedToken = token;
+        hilog.warn(0, 'XDialSession', 'background task request failed');
+      }
     } finally {
       SessionKeepAlive.acquiring = false;
+      // A newer session may have requested a task while the old request was in flight.
+      const current = SessionKeepAlive.token;
+      if (generation !== SessionKeepAlive.generation && SessionKeepAlive.backgrounded && current) {
+        SessionKeepAlive.sync(current, SessionKeepAlive.observedStatus);
+      }
     }
   }
 

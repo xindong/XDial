@@ -266,7 +266,7 @@ struct Index {
     this.dir = ctx.filesDir;
     const intent = new Intent(this.dir);
     try {
-      this.autoStart = takeColdLaunch(this.dir) && !intent.current() && !intent.stopping();
+      this.autoStart = takeColdLaunch(this.dir) && !intent.current() && !intent.stopping() && !intent.interrupted();
     } catch {
       this.autoStart = false;
     }
@@ -277,7 +277,7 @@ struct Index {
     } catch {
       this.notice = this.lang === 'en' ? 'Using the default speed unit' : '无法读取偏好，已使用默认速率单位';
     }
-    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => this.sessionChanged(state));
+    this.host = new SessionHost(this.dir, ctx.applicationInfo.name, state => this.sessionChanged(state), this.context());
     this.host.automatic = this.automatic;
     this.host.onProbe = (result: EgressResult) => { this.egress = result; };
     this.busy = true;
@@ -294,7 +294,10 @@ struct Index {
         this.routing.resetNetwork();
         this.scheduleSurvey();
       }
+      const available = net.index > 0 && (this.error !== '' || this.net.index <= 0 ||
+        net.netId !== this.net.netId || (!this.net.validated && net.validated));
       this.net = net;
+      if (available) this.host?.networkAvailable();
       this.error = '';
       this.tryLaunch();
     }, () => {
@@ -365,7 +368,7 @@ struct Index {
     this.routing.invalidate();
     this.notice = '';
     if (this.session.canStop) this.host?.stop();
-    else this.host?.start(false, redialTarget);
+    else this.host?.start(redialTarget);
   }
 
   private reconnect(index: number, ticket: string): void {

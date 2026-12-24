@@ -13,6 +13,7 @@ export interface Request {
   automatic?: boolean;
   // A status query may overtake the original selection on the event bus.
   checkingSwitch?: string;
+  progress?: boolean;
   probe?: boolean;
   country?: boolean;
   egress?: string;
@@ -64,6 +65,23 @@ export class Intent {
   current(): string { return this.read('/vpn-intent'); }
   stopping(): string { return this.read('/vpn-stopping'); }
 
+  interrupted(): boolean { return !!this.read('/vpn-interrupted') || !!this.read('/vpn-retry'); }
+
+  // Consume the one-shot retry before starting a new authorization transaction.
+  takeRetry(expected: string = ''): boolean {
+    const id = this.read('/vpn-retry');
+    if (!id || (expected && id !== expected) || this.current() || this.stopping()) return false;
+    fileIo.renameSync(this.dir + '/vpn-retry', this.dir + '/vpn-interrupted');
+    return true;
+  }
+
+  interrupt(id: string, retry: boolean = false): void {
+    if (!id || this.current() !== id) throw new Error('session changed');
+    const marker = retry ? '/vpn-retry' : '/vpn-interrupted';
+    fileIo.renameSync(this.dir + '/vpn-intent', this.dir + marker);
+    this.retire(id);
+  }
+
   private read(name: string): string {
     const path = this.dir + name;
     if (!fileIo.accessSync(path)) return '';
@@ -81,6 +99,10 @@ export class Intent {
         if (fileIo.writeSync(f.fd, id) !== id.length) throw new Error('intent write failed');
         fileIo.fsyncSync(f.fd);
       } finally { fileIo.closeSync(f); }
+      const retry = this.dir + '/vpn-retry';
+      if (fileIo.accessSync(retry)) fileIo.unlinkSync(retry);
+      const interrupted = this.dir + '/vpn-interrupted';
+      if (fileIo.accessSync(interrupted)) fileIo.unlinkSync(interrupted);
       fileIo.renameSync(tmp, path);
     } finally {
       if (fileIo.accessSync(tmp)) fileIo.unlinkSync(tmp);
@@ -113,6 +135,14 @@ export class Intent {
   }
 
   retire(id: string): void {
-    if (this.confirmed(id)) fileIo.unlinkSync(this.dir + '/vpn-active-' + id);
+    if (!this.confirmed(id)) return;
+    const path = this.dir + '/vpn-active-' + id;
+    try {
+      fileIo.unlinkSync(path);
+    } catch {
+      // A failed unlink must not authorize a redial. Move only this empty
+      // receipt out of the active namespace, reusing one inert file.
+      if (fileIo.accessSync(path)) fileIo.renameSync(path, this.dir + '/vpn-retired');
+    }
   }
 }

@@ -1,106 +1,101 @@
-// Keeps the host process connected to the running VPN extension.
-//
-// The system VPN service launches XDialVpnAbility, so no app process counts as
-// connected to it and it sits in the first low-memory-kill tier (oom_score_adj
-// 500, observed on ALN-AL00 7.0.0.111). Binding the host process to it moves the
-// extension to the host's tier. connectServiceExtensionAbility is documented for
-// ServiceExtensionAbility only; the vpn extension accepts it on the tested system
-// version, so the bind is best effort and the host still restarts a lost extension.
+// The public service binding contract does not
+// guarantee VPN support. Never use this channel to start or control a tunnel.
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { rpc } from '@kit.IPCKit';
 
-// A bind starts its target when it is not running. Binding only against a
-// heartbeat this recent keeps the host from launching an extension that just died.
-const BIND_MAX_HEARTBEAT_AGE_MS: number = 3000;
-const BIND_RETRY_MS: number = 10000;
 export const BIND_ONLY_PARAM: string = 'bindOnly';
 
+// Set false to restore Debug-only binding without changing tunnel recovery.
+const RELEASE_BINDING_ENABLED: boolean = true;
+
 export class ExtensionBinding {
-  private static ctx?: common.UIAbilityContext;
-  private static token: string = '';
-  private static connectionId: number = -1;
-  private static generation: number = 0;
-  private static nextBindAtMs: number = 0;
-  // After a lost or refused bind, only a heartbeat written later proves a live extension.
-  private static needsHeartbeatAfterMs: number = 0;
+  private ctx?: common.UIAbilityContext;
+  private attempted: string = '';
+  private revision: number = 0;
+  private id: number = -1;
+  private timeout: number = -1;
 
-  static attach(ctx: common.UIAbilityContext): void {
-    ExtensionBinding.ctx = ctx;
+  private disconnected?: (session: string) => void;
+
+  constructor(ctx?: common.UIAbilityContext, disconnected?: (session: string) => void) {
+    this.disconnected = disconnected;
+    if (!ctx) return;
+    if (ctx.applicationInfo.debug || (RELEASE_BINDING_ENABLED && deviceInfo.sdkApiVersion === 26)) {
+      this.ctx = ctx;
+    }
   }
 
-  static detach(): void {
-    ExtensionBinding.release();
-    ExtensionBinding.ctx = undefined;
-  }
-
-  // A new request must have left the host after the last disconnection.
-  static sync(token: string, heartbeatAtMs: number): void {
-    const ctx = ExtensionBinding.ctx;
-    if (!ctx || !token) return;
-    if (token !== ExtensionBinding.token) {
-      ExtensionBinding.release();
-      ExtensionBinding.token = token;
-    }
-    const now = Date.now();
-    if (ExtensionBinding.connectionId >= 0 || now < ExtensionBinding.nextBindAtMs ||
-      heartbeatAtMs <= 0 || heartbeatAtMs <= ExtensionBinding.needsHeartbeatAfterMs ||
-      heartbeatAtMs > now || now - heartbeatAtMs > BIND_MAX_HEARTBEAT_AGE_MS) {
-      return;
-    }
-    const generation = ++ExtensionBinding.generation;
+  // One attempt per confirmed session. An old reply must not wake a dead VPN.
+  attach(session: string, sentAt: number): void {
+    const ctx = this.ctx;
+    const age = Date.now() - sentAt;
+    if (!ctx || !session || this.attempted === session || sentAt <= 0 || age < 0 || age > 2000) return;
+    this.release();
+    this.attempted = session;
+    const revision = ++this.revision;
+    let bound = false;
     const options: common.ConnectOptions = {
-      onConnect: (_element: bundleManager.ElementName, _remote: rpc.IRemoteObject): void => {
-        if (generation === ExtensionBinding.generation) hilog.info(0, 'XDialSession', 'VPN extension bound');
+      onConnect: (_element: bundleManager.ElementName, remote: rpc.IRemoteObject): void => {
+        if (revision !== this.revision) return;
+        if (!remote) {
+          this.release();
+          return;
+        }
+        bound = true;
+        clearTimeout(this.timeout);
+        hilog.info(0, 'XDialSession', 'VPN extension bound');
       },
       onDisconnect: (_element: bundleManager.ElementName): void => {
-        if (generation !== ExtensionBinding.generation) return;
-        // The extension process ended: stopped, or reclaimed by the system.
-        ExtensionBinding.drop(false);
+        if (revision !== this.revision) return;
+        this.id = -1;
+        this.release();
+        if (bound) this.disconnected?.(session);
       },
-      onFailed: (_code: number): void => {
-        if (generation !== ExtensionBinding.generation) return;
-        ExtensionBinding.drop(true);
+      onFailed: (code: number): void => {
+        if (revision !== this.revision) return;
+        hilog.warn(0, 'XDialSession', 'VPN binding unavailable %{public}d', code);
+        this.release();
       }
     };
     const parameters: Record<string, Object> = {};
     parameters[BIND_ONLY_PARAM] = true;
+    parameters['generation'] = session;
     const want: Want = { bundleName: ctx.applicationInfo.name, abilityName: 'XDialVpnAbility', parameters: parameters };
+    this.timeout = setTimeout(() => {
+      if (revision !== this.revision) return;
+      hilog.warn(0, 'XDialSession', 'VPN binding timed out');
+      this.release();
+    }, 3000);
     try {
       const id = ctx.connectServiceExtensionAbility(want, options);
-      if (generation !== ExtensionBinding.generation) {
-        // A callback already ended this attempt; do not keep a stray connection.
-        if (id >= 0) ctx.disconnectServiceExtensionAbility(id).catch((): void => {});
-        return;
+      if (revision !== this.revision) {
+        if (id >= 0) this.disconnect(id);
+      } else if (id < 0) {
+        this.release();
+      } else {
+        this.id = id;
       }
-      if (id < 0) {
-        ExtensionBinding.drop(true);
-        return;
-      }
-      ExtensionBinding.connectionId = id;
-    } catch (e) {
-      if (generation === ExtensionBinding.generation) ExtensionBinding.drop(true);
+    } catch {
+      if (revision === this.revision) this.release();
+      hilog.warn(0, 'XDialSession', 'VPN binding unsupported');
     }
   }
 
-  // Releases the binding before a stop and whenever no session owns the extension.
-  static release(): void {
-    ExtensionBinding.token = '';
-    const id = ExtensionBinding.connectionId;
-    if (id < 0) return;
-    ExtensionBinding.drop(false);
-    ExtensionBinding.nextBindAtMs = 0;
+  release(): void {
+    ++this.revision;
+    clearTimeout(this.timeout);
+    const id = this.id;
+    this.id = -1;
+    if (id >= 0) this.disconnect(id);
+  }
+
+  private disconnect(id: number): void {
     try {
-      ExtensionBinding.ctx?.disconnectServiceExtensionAbility(id).catch((): void => {});
-    } catch (e) {
-      // The system drops the connection when either process exits.
+      this.ctx?.disconnectServiceExtensionAbility(id).catch((): void => {});
+    } catch {
+      // Either process may already have exited.
     }
-  }
-
-  private static drop(retryLater: boolean): void {
-    ExtensionBinding.generation++;
-    ExtensionBinding.connectionId = -1;
-    ExtensionBinding.needsHeartbeatAfterMs = Date.now();
-    if (retryLater) ExtensionBinding.nextBindAtMs = Date.now() + BIND_RETRY_MS;
   }
 }

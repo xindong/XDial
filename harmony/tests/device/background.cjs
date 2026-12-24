@@ -1,92 +1,228 @@
-// Drive the production binding and task callbacks without an OS scheduler.
+// Drive the production background-task lifecycle without an OS scheduler.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require(process.argv[2]);
-const events = {}, stopped = [], views = [], binds = [], unbound = [];
-let now = 100000, next = 0;
-const kit = {
-  deviceInfo: { sdkApiVersion: 26 }, hilog: { info() {} },
-  wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async opts => opts },
-  notificationManager: { SlotType: {}, ContentType: {}, publish: async r => views.push(r) },
-  backgroundTaskManager: {
-    ContinuousTaskRequest: class {}, BackgroundTaskMode: {}, BackgroundTaskSubmode: {},
-    on: (k, fn) => events[k] = fn, off: k => delete events[k],
-    startBackgroundRunning: async (ctx, request) => {
-      assert.equal(request.wantAgent.wants[0].abilityName, 'EntryAbility');
-      return { continuousTaskId: ++next, notificationId: next + 10 };
-    },
-    stopBackgroundRunning: async (_, id) => stopped.push(id)
-  }
-};
-const ctx = {
-  applicationInfo: { name: 'test' },
-  connectServiceExtensionAbility: (want, callbacks) => {
-    assert.equal(want.parameters.bindOnly, true);
-    return binds.push(callbacks);
-  },
-  disconnectServiceExtensionAbility: async id => unbound.push(id)
-};
-function load(name) {
+
+function load(name, kit) {
   const source = fs.readFileSync('harmony/app/entry/src/main/ets/' + name + '.ets', 'utf8');
-  const js = ts.transpileModule(source, {compilerOptions: {
+  const js = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020
   }}).outputText;
   const api = {};
-  new Function('exports', 'require', 'Date', js)(api, () => kit, { now: () => now });
+  new Function('exports', 'require', 'Date', js)(api, () => kit, { now: () => 100000 });
   return api[name];
 }
-const binding = load('ExtensionBinding');
-binding.attach(ctx);
-binding.sync('A', now - 3001);
-assert.equal(binds.length, 0);
-binding.sync('A', now);
-binding.sync('A', now);
-assert.equal(binds.length, 1);
-binds[0].onFailed(1);
-now += 9999;
-binding.sync('A', now);
-assert.equal(binds.length, 1);
-now++;
-binding.sync('A', now);
-binds[1].onDisconnect();
-binding.sync('A', now);
-assert.equal(binds.length, 2);
-binding.sync('A', ++now);
-binds[1].onDisconnect(); // stale disconnect cannot invalidate a new binding
-binding.detach();
-assert.deepEqual(unbound, [3]);
 
-const task = load('SessionKeepAlive');
-const flush = () => new Promise(resolve => setImmediate(resolve));
-const sync = (id = 'A') => task.sync(id, {connected: true, up: 1500, down: 3});
-(async () => {
+async function exercise(sdkApiVersion) {
+  const events = {}, stopped = [], views = [], requests = [], active = new Set(), stopResolvers = new Map();
+  let taskId = 0;
+  let current = 'A';
+  let stopping = '';
+  let fail = false;
+  let deferredResolve;
+  let asyncStop = false;
+  const kit = {
+    deviceInfo: { sdkApiVersion }, hilog: { info() {}, warn() {} },
+    fileIo: {
+      accessSync(path) { return path.endsWith('/vpn-intent') ? !!current : path.endsWith('/vpn-stopping') && !!stopping; },
+      readTextSync(path) { return path.endsWith('/vpn-intent') ? current : stopping; }
+    },
+    Intent: class {
+      current() { return current; }
+      stopping() { return stopping; }
+    },
+    wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 },
+      getWantAgent: async options => options },
+    notificationManager: {
+      SlotType: { LIVE_VIEW: 1 }, ContentType: { NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW: 1 },
+      publish: async request => views.push(request)
+    },
+    backgroundTaskManager: {
+      ContinuousTaskRequest: class {},
+      BackgroundTaskMode: { MODE_DATA_TRANSFER: 1 },
+      BackgroundTaskSubmode: { SUBMODE_LIVE_VIEW_NOTIFICATION: 3 },
+      on: (name, callback) => { events[name] = callback; },
+      off: name => { delete events[name]; },
+      startBackgroundRunning: async (_, request) => {
+        assert.deepEqual(request.backgroundTaskModes, [1]);
+        assert.deepEqual(request.backgroundTaskSubmodes, [3]);
+        requests.push(request);
+        if (deferredResolve) return new Promise(resolve => { deferredResolve = () => {
+          const task = { continuousTaskId: ++taskId, notificationId: taskId + 10 };
+          active.add(task.continuousTaskId);
+          resolve(task);
+        }; });
+        if (fail) throw new Error('request failed');
+        const task = { continuousTaskId: ++taskId, notificationId: taskId + 10 };
+        active.add(task.continuousTaskId);
+        return task;
+      },
+      stopBackgroundRunning: async (_, id) => {
+        stopped.push(id);
+        if (asyncStop) {
+          return new Promise(resolve => stopResolvers.set(id, () => {
+            active.delete(id);
+            resolve();
+          }));
+        }
+        active.delete(id);
+      }
+    }
+  };
+  const ctx = { applicationInfo: { name: 'test' } };
+  const task = load('SessionKeepAlive', kit);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const status = (phase = 'connected') => ({ phase, connected: phase === 'connected', up: 1500, down: 3 });
+
   task.attach(ctx);
-  sync(); sync(); await flush();
-  assert.equal(next, 1);
-  assert.equal(views[0].id, 11);
-  assert.match(views[0].content.systemLiveView.text, /1.5 KB.*3 B/);
-  now += 29999; sync(); assert.equal(views.length, 1);
-  now++; sync(); assert.equal(views.length, 2);
-  events.continuousTaskSuspend({continuousTaskId: 1, suspendState: true});
-  now += 31000; sync(); assert.equal(views.length, 2);
-  events.continuousTaskActive({id: 1}); sync(); assert.equal(views.length, 3);
-  events.continuousTaskCancel({id: 99, reason: 1});
-  events.continuousTaskCancel({id: 1, reason: 0});
-  now += 29999; sync(); await flush(); assert.equal(next, 1);
-  now++; sync(); await flush(); assert.equal(next, 2);
-  events.continuousTaskCancel({id: 2, reason: 1});
-  now += 60000; sync(); await flush(); assert.equal(next, 2);
-  sync('B'); await flush(); assert.equal(next, 3);
-  sync('C'); await Promise.resolve(); task.detach(); await flush();
-  assert.deepEqual(stopped, [3, 4]);
-  assert.deepEqual(events, {});
-  task.attach(ctx);
-  sync('D'); await flush();
-  events.continuousTaskCancel({id: 5, reason: 3});
-  now += 60000; sync('D'); await flush();
-  assert.equal(next, 5, 'removing the notice must not restart the task');
-  sync('E'); task.release(); await flush();
-  assert.equal(next, 5, 'stop before want agent resolution must not create a task');
+  task.sync('A', status());
+  await flush();
+  assert.equal(requests.length, 0, 'API ' + sdkApiVersion + ' must not acquire while foreground');
+
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 1, 'API ' + sdkApiVersion + ' acquires on onBackground');
+  assert.equal(task.canRecover('A'), true);
+  assert.equal(task.canRecover('stale'), false);
+  events.continuousTaskSuspend({ continuousTaskId: 1, suspendState: true });
+  assert.equal(task.canRecover('A'), false);
+  events.continuousTaskActive({ id: 1 });
+  assert.equal(task.canRecover('A'), true);
+  task.sync('A', status());
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 1, 'duplicate lifecycle/state callbacks do not duplicate acquisition');
+
+  task.enterForeground();
+  await flush();
+  assert.equal(task.canRecover('A'), false);
+  assert.deepEqual(stopped, [1], 'onForeground releases the task but leaves the intent alone');
+
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 2, 'a foreground/background cycle can acquire the same live session');
+  active.delete(2);
+  events.continuousTaskCancel({ id: 2, reason: 1 });
+  events.continuousTaskCancel({ id: 2, reason: 1 });
+  task.sync('A', status());
+  await flush();
+  assert.equal(task.canRecover('A'), false);
+  assert.equal(requests.length, 2, 'user cancellation blocks silent re-application for the session');
+  task.enterForeground();
+
+  current = 'B';
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 3, 'a new VPN generation clears the prior cancellation block');
+  task.sync('B', status('disconnected'));
+  await flush();
+  assert.deepEqual(stopped.slice(-1), [3], 'disconnect releases the task');
+  task.enterForeground();
+
+  current = 'C';
+  fail = true;
+  task.enterBackground('/files');
+  await flush();
+  fail = false;
+  task.sync('C', status());
+  await flush();
+  assert.equal(requests.length, 4, 'the failed request is recorded once');
+  task.sync('C', status());
+  await flush();
+  assert.equal(requests.length, 4, 'a failed request does not silently retry');
+  task.enterForeground();
+
+  current = 'STOPPING';
+  stopping = current;
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 4, 'a stopping transaction never acquires a background task');
+  stopping = '';
+
+  current = 'D';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 5, 'the first API request is in flight');
+  task.enterForeground();
+  task.enterBackground('/files');
+  assert.equal(requests.length, 5, 're-entry waits for the first request instead of creating a second task');
+  const resolveFirstRequest = deferredResolve;
+  resolveFirstRequest();
+  deferredResolve = undefined;
+  await flush();
+  await flush();
+  await flush();
+  assert.deepEqual(stopped.slice(-1), [4], 'late acquisition after release is cleaned up');
+  assert.equal(requests.length, 6, 'the same background session acquires exactly one replacement task');
+  assert.deepEqual([...active], [5], 'only the replacement task remains valid after the late result');
+  asyncStop = true;
+  task.enterForeground();
+  task.enterBackground('/files');
+  await flush();
+  assert.equal(requests.length, 7, 're-entry does not wait on an unrelated asynchronous stop');
+  assert.deepEqual([...active], [5, 6], 'the old stop is pending while the new task is already tracked');
+  stopResolvers.get(5)?.();
+  await flush();
+  assert.deepEqual([...active], [6], 'the old asynchronous stop cannot stop the new task');
+  task.enterForeground();
+  stopResolvers.get(6)?.();
+  await flush();
+  assert.deepEqual([...active], [], 'the next foreground transition leaves no valid task');
+  // Startup failed while the OS was still granting the task.
+  asyncStop = false;
+  current = 'E';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.release();
+  current = '';
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.deepEqual([...active], [], 'a failed launch cannot keep its late task');
+  assert.equal(requests.length, 8, 'no retry after the intent is cleared');
+
+  // A new session must not wait for another progress update after the old task settles.
+  current = 'F';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.release();
+  current = 'G';
+  task.enterBackground('/files');
+  assert.equal(requests.length, 9);
+  asyncStop = true;
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.equal(requests.length, 9, 'wait until the stale task is stopped');
+  stopResolvers.get(8)();
+  await flush();
+  assert.equal(requests.length, 10, 'the latest session acquires immediately after cleanup');
+  assert.deepEqual([...active], [9]);
+  asyncStop = false;
+  task.enterForeground();
+  await flush();
+  assert.deepEqual([...active], []);
+  current = 'H';
+  deferredResolve = () => {};
+  task.enterBackground('/files');
+  await flush();
+  task.sync(current, status());
+  deferredResolve();
+  deferredResolve = undefined;
+  await flush();
+  assert.equal(views.at(-1).content.systemLiveView.title, 'XDial 已连接', 'publish fresh live status after acquisition');
+  task.enterForeground();
+  await flush();
+  assert.deepEqual([...active], []);
   task.detach();
-  console.log('Harmony extension binding, live view and continuous task lifecycle passed');
-})().catch(err => { console.error(err); process.exitCode = 1; });
+  assert.deepEqual(events, {});
+}
+
+(async () => {
+  await exercise(22);
+  await exercise(26);
+  console.log('Harmony background lifecycle passed for API 22 and API 26');
+})().catch(error => { console.error(error); process.exitCode = 1; });
