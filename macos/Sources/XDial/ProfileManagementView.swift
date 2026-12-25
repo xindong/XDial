@@ -444,12 +444,24 @@ struct ProfileManagementSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if !profile.importWarnings.isEmpty {
-            Text("以下 \(profile.importWarnings.count) 条 USER-AGENT 规则无法执行。原始条目会保留；其他域名、IP 和进程规则照常导入。")
-                .font(.caption).foregroundStyle(XDialPalette.danger)
+            let nodeWarnings = profile.importWarnings.filter { $0.type == "UNSUPPORTED-NODE" }
+            let ruleWarnings = profile.importWarnings.filter { $0.type != "UNSUPPORTED-NODE" }
+            if !nodeWarnings.isEmpty {
+                Text("以下 \(nodeWarnings.count) 个订阅节点未导入。原始条目会保留，其他支持的节点照常导入。")
+                    .font(.caption).foregroundStyle(XDialPalette.danger)
+            }
+            if !ruleWarnings.isEmpty {
+                Text("以下 \(ruleWarnings.count) 条订阅规则无法执行。原始条目会保留；其他域名、IP 和进程规则照常导入。")
+                    .font(.caption).foregroundStyle(XDialPalette.danger)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(profile.importWarnings.enumerated()), id: \.offset) { _, rule in
-                        Text("\(rule.type), \(rule.value) → \(rule.group)")
+                        if rule.type == "UNSUPPORTED-NODE" {
+                            Text("节点 \(rule.value)（\(rule.options)）未导入")
+                        } else {
+                            Text("\(rule.type), \(rule.value) → \(rule.group)")
+                        }
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
