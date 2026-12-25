@@ -1745,7 +1745,11 @@ func activeNERuleSetCachePaths(profile *config.Profile, basePath string, configJ
 	if json.Unmarshal(configJSON, &document) == nil {
 		for _, ruleSet := range document.Route.RuleSet {
 			if ruleSet.Type == "local" {
-				add(ruleSet.Path)
+				if strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.Path != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
+					add(neRuleSetCachePath(ruleDir, "generated-local", ruleSet.Tag, "file://"+ruleSet.Path, ruleSet.Format, ruleSet.Format))
+				} else {
+					add(ruleSet.Path)
+				}
 			} else if ruleSet.Type == "remote" && strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.URL != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
 				add(neRuleSetCachePath(ruleDir, "generated", ruleSet.Tag, ruleSet.URL, ruleSet.Format, ruleSet.Format))
 			}

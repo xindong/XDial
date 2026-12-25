@@ -89,6 +89,32 @@ func TestWriteNERuleSetCacheWithQuotaIgnoresOldURLCopies(t *testing.T) {
 	}
 }
 
+func TestActiveNERuleSetCachePathsIncludesGeneratedLocalGeoIP(t *testing.T) {
+	basePath := t.TempDir()
+	sourcePath := filepath.Join(t.TempDir(), "geoip.db")
+	profile := &config.Profile{
+		RuleSets: []config.RuleSet{{
+			ID: "rules", Type: config.RuleSetTypeURL, Enabled: true,
+			URL: "https://example.invalid/rules.json",
+		}},
+		Scenarios:        []config.Scenario{{ID: "scenario", Bindings: []config.RuleBinding{{RuleSetID: "rules"}}}},
+		ActiveScenarioID: "scenario",
+	}
+	configJSON := []byte(fmt.Sprintf(`{"route":{"rule_set":[{"type":"local","tag":"sub-geoip-rules","path":%q,"format":"source"}]}}`, sourcePath))
+	paths := activeNERuleSetCachePaths(profile, basePath, configJSON)
+	want := neRuleSetCachePath(filepath.Join(basePath, "xdial-rule-sets"), "generated-local", "sub-geoip-rules", "file://"+sourcePath, "source", "source")
+	found := false
+	for _, path := range paths {
+		if path == want {
+			found = true
+			break
+		}
+	}
+	if len(paths) != 2 || !found {
+		t.Fatalf("active paths = %v, want generated local path %q", paths, want)
+	}
+}
+
 func TestGenerateNEConfigIncludesTailscaleEndpointWithMobileDNSDispatcher(t *testing.T) {
 	basePath := t.TempDir()
 	profile := config.Profile{
