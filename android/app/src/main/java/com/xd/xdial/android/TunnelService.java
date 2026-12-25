@@ -268,9 +268,10 @@ public final class TunnelService extends VpnService {
   if(underlay==null || links==null || capabilities==null)return;
   boolean usable=!blocked && links.getInterfaceName()!=null && !links.getLinkAddresses().isEmpty() && !links.getDnsServers().isEmpty()
    && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-  // LinkProperties equality includes DNS, addresses and routes; identity stays
-  // process-local and is never emitted to logs or sent as product telemetry.
-  updatePath(usable?underlay.toString()+":"+links.toString():"",becameValidated);
+  // Keep only stable network facts. LinkProperties.toString() also includes
+  // mutable transport tuning such as TCP buffers, which must not force a
+  // connection rebuild during an otherwise unchanged mobile-network handover.
+  updatePath(usable?NetworkFingerprint.from(links):"",becameValidated);
  }
  private void updatePath(String path,boolean becameValidated){
   if(stopRequested||destroyed||!active)return;
