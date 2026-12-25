@@ -307,7 +307,7 @@ func TestPrepareRuleSetsReusesFreshCache(t *testing.T) {
 	}
 }
 
-// 绑在订阅/代理线路上的规则集由 sing-box 自己下（download_detour 那条路是通的），
+// 绑在代理线路上的规则集由 sing-box 自己下（download_detour 那条路是通的），
 // daemon 不插手。
 func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 	var hits atomic.Int32
@@ -322,11 +322,6 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 		line    config.Line
 		binding config.RuleBinding
 	}{
-		{
-			name:    "subscription",
-			line:    directRuleSetLine(),
-			binding: config.RuleBinding{SubscriptionID: "sub"},
-		},
 		{
 			name:    "shadowsocks line",
 			line:    config.Line{ID: "ss", Type: config.LineTypeShadowsocks, Enabled: true},
@@ -352,6 +347,54 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("hits = %d, want 0", hits.Load())
+	}
+}
+
+func TestPrepareRuleSetsDoesNotSkipSubscriptionBindingWithDirectFetch(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{SubscriptionID: "sub"},
+	)
+	prepared, problems := prepareForTest(t, profile, t.TempDir())
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v", problems)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("direct fetch hits = %d, want 1", hits.Load())
+	}
+	if !strings.HasPrefix(prepared.RuleSets[0].URL, "file://") {
+		t.Fatalf("rule set was not materialized: %s", prepared.RuleSets[0].URL)
+	}
+}
+
+func TestPrepareRuleSetsNeverFallsBackToDirectForTailscaleFetch(t *testing.T) {
+	var directHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		config.Line{ID: "ts", Type: config.LineTypeTailscale, Enabled: true},
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "ts"
+	_, _, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil {
+		t.Fatal("expected unsupported Tailscale acquisition to fail closed")
+	}
+	if directHits.Load() != 0 {
+		t.Fatalf("direct fetch hits = %d, want 0", directHits.Load())
 	}
 }
 

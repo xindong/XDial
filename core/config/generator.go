@@ -436,6 +436,9 @@ func generateSingBox(
 		return nil, fmt.Errorf("transparent proxy session username is too long for application rules")
 	}
 	activeLineIDs, activeSubscriptionIDs := effectiveActiveTargetIDs(profile, scenario)
+	for lineID := range effectiveRuleSetFetchProxyLineIDs(profile, scenario) {
+		activeLineIDs[lineID] = true
+	}
 	expandGroupLineIDs(profile, activeLineIDs)
 	activeVPNIDs := effectiveActiveVPNLineIDs(profile, scenario)
 	activeTailscaleIDs := effectiveActiveTailscaleLineIDs(profile, scenario)
@@ -935,20 +938,33 @@ func effectiveActiveTargetIDs(profile *Profile, scenario *Scenario) (map[string]
 			continue
 		}
 		addTarget(binding.LineID, binding.SubscriptionID)
-		// A proxy used only to fetch a URL RuleSet is an acquisition outbound,
-		// not a user-traffic binding. Keep it available for sing-box's
-		// download_detour without activating VPN or Tailscale identities here.
-		if ruleSet.Type == RuleSetTypeURL {
-			fetchLine := profile.FindLine(ruleSet.EffectiveFetchLineID())
-			if fetchLine != nil && fetchLine.Enabled {
-				switch fetchLine.Type {
-				case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
-					addTarget(fetchLine.ID, "")
-				}
-			}
-		}
 	}
 	return lineIDs, subscriptionIDs
+}
+
+// effectiveRuleSetFetchProxyLineIDs returns only proxy lines needed as
+// sing-box acquisition outbounds. They are deliberately kept separate from
+// effectiveActiveTargetIDs because a fetch-only line must not affect user
+// traffic or Wi-Fi VPN DirectOnly decisions.
+func effectiveRuleSetFetchProxyLineIDs(profile *Profile, scenario *Scenario) map[string]bool {
+	ids := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, binding := range scenario.Bindings {
+		ruleSet := profile.FindRuleSet(binding.RuleSetID)
+		if ruleSet == nil || !ruleSet.Enabled || ruleSet.Type != RuleSetTypeURL || seen[ruleSet.ID] {
+			continue
+		}
+		seen[ruleSet.ID] = true
+		line := profile.FindLine(ruleSet.EffectiveFetchLineID())
+		if line == nil || !line.Enabled {
+			continue
+		}
+		switch line.Type {
+		case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
+			ids[line.ID] = true
+		}
+	}
+	return ids
 }
 
 // activeApplicationRuleSetSelectors returns only process selectors that are

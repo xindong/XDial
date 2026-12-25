@@ -137,11 +137,6 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		}
 		seen[ruleSet.ID] = true
 
-		// 订阅（节点或策略组）是 sing-box 启动前就绪的 outbound，download_detour
-		// 能用，让它自己下——那条路径本来就是通的，代抓反而少一条可用出口。
-		if binding.SubscriptionID != "" {
-			continue
-		}
 		// 规则匹配到哪条线路与规则资源从哪条线路获取是两个独立的选择。
 		// 预取必须遵守 fetch_line_id，不能沿用承载用户流量的 binding.LineID。
 		line := profile.FindLine(ruleSet.EffectiveFetchLineID())
@@ -280,6 +275,9 @@ func (f *ruleSetFetcher) materialize(
 }
 
 func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool, fetchLineID string) ([]byte, error) {
+	if !viaVPN && fetchLineID != "direct" {
+		return nil, fmt.Errorf("规则指定获取线路 %q 不支持启动前下载", fetchLineID)
+	}
 	client := f.direct
 	if viaVPN {
 		if f.vpn == nil {
