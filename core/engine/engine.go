@@ -388,8 +388,17 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	}
 
 	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
+	// Register cleanup before the first sing-box spawn. Any failure after this
+	// point, including initial rule refresh or cancellation, must stop the local
+	// process and bridge while they are still local variables.
+	resourcesCommitted := false
+	defer func() {
+		if !resourcesCommitted {
+			singbox.Stop()
+			releasePartial()
+		}
+	}()
 	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
-		releasePartial()
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
 	// A proxy-managed rule set without a usable cache is a startup dependency.
@@ -418,7 +427,6 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		singbox.Stop()
 		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
 		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
-			releasePartial()
 			return fmt.Errorf("sing-box 启动失败: %w", err)
 		}
 	}
@@ -431,13 +439,6 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// 这段等待发生在资源正式提交到 Engine 之前，所以任何失败/用户取消都必须同时
 	// 停掉刚 spawn 的 sing-box。否则 Stop 看不到局部变量里的进程，会留下一个仍在
 	// 接管 TUN 的孤儿数据面。
-	resourcesCommitted := false
-	defer func() {
-		if !resourcesCommitted {
-			singbox.Stop()
-			releasePartial()
-		}
-	}()
 	if err := waitForActiveTailscaleEgress(ctx, prepared); err != nil {
 		return err
 	}
