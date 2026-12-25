@@ -36,6 +36,25 @@ async function check(dir: string): Promise<void> {
       try { await importProfile(dir, source); } catch { rejected = true; }
       if (!rejected || await loadProfile(dir) !== full) throw new Error('invalid replacement');
     }
+    if ((await loadSessionProfile(dir)).selection !== 1) throw new Error('lost selection on failed import');
+    write(source, full);
+    stage = 'interrupted replacement';
+    const choice = dir + '/scenario.v1.gcm';
+    const staged = path + '.replace';
+    const previous = choice + '.previous';
+    write(staged, 'unfinished');
+    fs.renameSync(choice, previous);
+    if ((await loadSessionProfile(dir)).selection !== 1) throw new Error('pending choice lost');
+    await importProfile(dir, source);
+    if ((await loadSessionProfile(dir)).selection !== 0) throw new Error('pending choice reused');
+    // A leftover after the commit must be ignored even when unreadable.
+    write(previous, 'truncated');
+    if (await loadProfile(dir) !== full) throw new Error('committed choice reused');
+    stage = 'corrupt choice';
+    write(dir + '/scenario.v1.gcm', 'truncated');
+    let blocked = false;
+    try { await loadSessionProfile(dir); } catch { blocked = true; }
+    if (!blocked) throw new Error('corrupt choice must not silently switch routes');
     write(source, fixture);
     stage = 'import';
     await importProfile(dir, source);

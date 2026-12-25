@@ -29,3 +29,4 @@ DYLD_LIBRARY_PATH="$out" "$node/bin/node" harmony/tests/device/bridge.cjs "$out/
 "$node/bin/node" harmony/tests/device/session.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
 "$node/bin/node" harmony/tests/device/background.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
 "$node/bin/node" harmony/tests/device/automatic.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
+"$node/bin/node" harmony/tests/device/profile.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"

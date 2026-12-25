@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { ENTERPRISE } from './PackageMode';
-import { clearProfile, hasProfile, storeProfile } from './Profile';
+import { clearProfile, hasProfile, replaceProfile } from './Profile';
 
 interface Seed {
   format: string;
@@ -26,7 +26,7 @@ export async function initializeSeed(ctx: common.UIAbilityContext, reset: boolea
     }
     if (seed.region_scenarios) seed.profile['region_scenarios'] = seed.region_scenarios;
     const profile = JSON.stringify(seed.profile);
-    if (reset || !hasProfile(ctx.filesDir)) await storeProfile(ctx.filesDir, profile);
+    if (reset || !hasProfile(ctx.filesDir)) await replaceProfile(ctx.filesDir, profile);
   } finally {
     bytes.fill(0);
   }
