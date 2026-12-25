@@ -127,6 +127,13 @@ enum OnDemandStartEnvelopeFailurePolicy {
             return false
         }
     }
+
+    static func shouldClearPendingEnvelopeAfterAsyncFailure(
+        hasPendingEnvelope: Bool,
+        startupStage: String?
+    ) -> Bool {
+        hasPendingEnvelope && !isTransient(stage: startupStage)
+    }
 }
 
 /// Records in the shared App Group when iOS/tvOS terminated an active tunnel

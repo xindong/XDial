@@ -851,6 +851,33 @@ enum ProbeFailureReconnectPolicy {
 }
 
 enum SystemOnDemandReconnectPolicy {
+    static func shouldPreserveCurrentConnectionIntent(for status: NEVPNStatus) -> Bool {
+        switch status {
+        case .connected, .connecting, .reasserting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func shouldRevokeSuspendedIntent(for status: NEVPNStatus) -> Bool {
+        switch status {
+        case .disconnecting, .disconnected, .invalid:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Restoring while disconnected is valid only for an explicitly retained
+    /// intent. A package left behind by a completed connection is not enough.
+    static func shouldRestoreSuspendedIntent(
+        hasPendingEnvelope: Bool,
+        hasRecoveryIntent: Bool
+    ) -> Bool {
+        hasPendingEnvelope && hasRecoveryIntent
+    }
+
     /// 隧道未连接时，只能恢复这次设置之前确实处于接管状态的连接意图。
     static func shouldArm(
         userEnabled: Bool,
@@ -859,6 +886,15 @@ enum SystemOnDemandReconnectPolicy {
         restoringSuspendedIntent: Bool = false
     ) -> Bool {
         userEnabled && (tunnelReady || restoringSuspendedIntent) && hasStartEnvelope
+    }
+
+    /// Keep the package only for a saved start that failed because the network
+    /// was unavailable. Other failures terminate the start intent.
+    static func shouldClearPendingEnvelopeAfterStartFailure(
+        savedForNetworkRecovery: Bool,
+        noNetworkAvailable: Bool
+    ) -> Bool {
+        !(savedForNetworkRecovery && noNetworkAvailable)
     }
 
     #if os(iOS)
@@ -1217,6 +1253,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var restoreOnDemandAfterSetup = false
     private var onDemandSaveID: UUID?
     private var pendingOnDemandEnvelope: OnDemandStartEnvelope?
+    /// Whether the pending package still belongs to an explicitly suspended
+    /// connection intent. A package retained by a connected session is not
+    /// enough to restore after the system Settings switch disconnects it.
+    private var pendingOnDemandEnvelopeHasRecoveryIntent = false
     private var activeStartAllowsSystemOnDemand = true
     private var startWatchdogTask: Task<Void, Never>?
     /// Shared app/extension connection timeline (see ConnectionTimeline).
@@ -1524,6 +1564,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         #endif
         onDemandSaveID = nil
         pendingOnDemandEnvelope = nil
+        pendingOnDemandEnvelopeHasRecoveryIntent = false
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         _ = OnDemandStartEnvelopeStore.clear()
@@ -1810,10 +1851,42 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             if !systemOnDemandActive {
                 systemOnDemandState = .pending
             }
-            armSystemOnDemandIfReady()
+            armSystemOnDemandIfReady(restoringSuspendedIntent:
+                SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+                    hasPendingEnvelope: pendingOnDemandEnvelope?.isValid == true,
+                    hasRecoveryIntent: pendingOnDemandEnvelopeHasRecoveryIntent
+                )
+            )
+            #if os(iOS)
+            let storedStartEnvelopeAvailable: Bool = {
+                if case .available(let envelope) = OnDemandStartEnvelopeStore.load() {
+                    return envelope.isValid
+                }
+                return false
+            }()
+            if systemOnDemandPreferencesLoaded,
+               !systemOnDemandActive,
+               pendingOnDemandEnvelope?.isValid != true,
+               !storedStartEnvelopeAvailable,
+               !startOperationState.hasPendingOperation {
+                let message = "本次连接无法补回自动重连启动包，将在下次连接时生效"
+                systemOnDemandState = .failed(message)
+                engine?.lastError = message
+                recordTimeline("on_demand.reenable_deferred", result: .failed)
+            }
+            #endif
         } else {
             systemOnDemandState = .disabled
+            #if os(iOS)
+            let preserveCurrentConnectionIntent = startOperationState.hasPendingOperation
+                || SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+                    for: manager?.connection.status ?? .invalid
+                )
+            suspendSystemOnDemand(clearEnvelope: true,
+                                  preservePendingEnvelope: preserveCurrentConnectionIntent) {}
+            #else
             suspendSystemOnDemand(clearEnvelope: true) {}
+            #endif
         }
     }
 
@@ -2139,12 +2212,16 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     private func suspendSystemOnDemand(
         clearEnvelope: Bool,
+        preservePendingEnvelope: Bool = false,
         completion: @escaping @MainActor () -> Void
     ) {
         onDemandSaveID = nil
         if clearEnvelope {
             restoreOnDemandAfterSetup = false
-            pendingOnDemandEnvelope = nil
+            if !preservePendingEnvelope {
+                pendingOnDemandEnvelope = nil
+            }
+            pendingOnDemandEnvelopeHasRecoveryIntent = preservePendingEnvelope
             _ = OnDemandStartEnvelopeStore.clear()
         }
         systemOnDemandActive = false
@@ -2319,6 +2396,14 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             resetDegradedRecheck()
             engine?.applySystemStatus("connecting")
         case .disconnecting:
+            #if os(iOS)
+            // A system Settings disconnect has its own intermediate state.
+            // Revoke the retained package as soon as that session starts
+            // ending, instead of waiting for a particular final transition.
+            if SystemOnDemandReconnectPolicy.shouldRevokeSuspendedIntent(for: connection.status) {
+                pendingOnDemandEnvelopeHasRecoveryIntent = false
+            }
+            #endif
             cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
@@ -2337,6 +2422,14 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             if connection.status == .disconnected,
                previousStatus == .connected || previousStatus == .reasserting || previousStatus == .disconnecting {
                 observeProviderFailure(for: connection)
+                if previousStatus == .connected,
+                   !startOperationState.hasPendingOperation,
+                   activeStartAttemptID == nil {
+                    // A disconnect from iOS Settings bypasses stopTunnel().
+                    // Once the connected session is gone, its retained package
+                    // no longer represents a live intent that may be restored.
+                    pendingOnDemandEnvelopeHasRecoveryIntent = false
+                }
             }
             noticeStopRequested = false
             noticeStopRequestedAt = nil
@@ -3239,13 +3332,29 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         startWatchdogTask?.cancel()
         startWatchdogTask = nil
         let snapshot = TunnelDiagnosticFormatter.persistedSnapshot(matchingAttemptID: attemptID)
-        if !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: snapshot?["stage"] as? String) {
+        let startupStage = snapshot?["stage"] as? String
+        if !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: startupStage) {
             engine?.suppressNextAutomaticReconnect()
+        }
+        if OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: pendingOnDemandEnvelope?.isValid == true,
+            startupStage: startupStage
+        ) {
+            clearPendingStartEnvelope()
         }
         let diagnostics = snapshot.flatMap { TunnelDiagnosticFormatter.summary($0) }
         let message = "连接启动失败"
         engine?.lastError = diagnostics.map { "\(message)\n诊断：\($0)" } ?? message
         appLog("TunnelManager.start: asynchronous failure diagnostics=\(diagnostics ?? "unavailable")")
+    }
+
+    private func clearPendingStartEnvelope() {
+        pendingOnDemandEnvelope = nil
+        pendingOnDemandEnvelopeHasRecoveryIntent = false
+        _ = OnDemandStartEnvelopeStore.clear()
+        #if os(iOS)
+        pendingSystemSettingsStart.clear()
+        #endif
     }
 
     // MARK: - Start / Stop (TunnelManaging)
@@ -3387,6 +3496,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 case .failure(let error):
                     manager.recordTimeline("config_generated", result: .failed, ms: generationMS,
                                            detail: error.localizedDescription)
+                    manager.clearPendingStartEnvelope()
                     manager.engine?.applySystemStatus("disconnected")
                     manager.finishStartOperation(operationID, result: .failure(error))
                 case .success(let session):
@@ -3581,6 +3691,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             )
         }
         pendingOnDemandEnvelope = allowSystemOnDemand ? startEnvelope : nil
+        pendingOnDemandEnvelopeHasRecoveryIntent = false
         #if os(iOS)
         // 发出连接时绑定 attemptID，这次连接被接受后才写进钥匙串（见 retainSystemSettingsStartIfReady）。
         pendingSystemSettingsStart.prepare(startEnvelope)
@@ -3598,6 +3709,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 guard self.isCurrentStartOperation(operationID) else { return }
                 switch result {
                 case .failure(let error):
+                    self.clearPendingStartEnvelope()
                     self.engine?.applySystemStatus("disconnected")
                     self.finishStartOperation(operationID, result: .failure(error))
                 case .success:
@@ -3696,13 +3808,24 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     } catch {
                         guard self.isCurrentStartOperation(operationID) else { return }
                         let cause = error as NSError
-                        if savedForNetworkRecovery, let manager = self.manager,
-                           cause.domain == NEVPNConnectionErrorDomain,
-                           cause.code == NEVPNConnectionError.noNetworkAvailable.rawValue {
+                        let noNetworkAvailable = cause.domain == NEVPNConnectionErrorDomain
+                            && cause.code == NEVPNConnectionError.noNetworkAvailable.rawValue
+                        if savedForNetworkRecovery, let manager = self.manager, noNetworkAvailable {
                             self.engine?.suppressNextAutomaticReconnect()
                             self.enableSystemOnDemand(manager)
                         } else {
                             _ = OnDemandStartEnvelopeStore.clear()
+                            if SystemOnDemandReconnectPolicy.shouldClearPendingEnvelopeAfterStartFailure(
+                                savedForNetworkRecovery: savedForNetworkRecovery,
+                                noNetworkAvailable: noNetworkAvailable
+                            ) {
+                                // A terminal start failure must not leave an in-memory
+                                // package that a later toggle could arm again.
+                                self.pendingOnDemandEnvelope = nil
+                                self.pendingOnDemandEnvelopeHasRecoveryIntent = false
+                            } else {
+                                self.pendingOnDemandEnvelopeHasRecoveryIntent = true
+                            }
                         }
                         self.activeStartAttemptID = nil
                         #if os(iOS)
@@ -3977,6 +4100,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         if onDemand {
             guard OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
             pendingOnDemandEnvelope = envelope
+            pendingOnDemandEnvelopeHasRecoveryIntent = false
         }
         let systemSettings = holdsSystemSettingsStartPackage && refreshSystemSettingsStart(with: envelope)
         guard onDemand || systemSettings else { return false }
