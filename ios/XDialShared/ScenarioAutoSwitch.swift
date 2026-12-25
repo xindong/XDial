@@ -11,6 +11,7 @@ struct ScenarioSwitchDeadline: Sendable {
     static let requestKey = "scenario_deadline_uptime"
     static let operationSeconds: TimeInterval = 60
     static let replySeconds: TimeInterval = 90
+    static let replyReserveSeconds: TimeInterval = 5
     static let networkSettingsAttemptSeconds: TimeInterval = 15
     let uptime: TimeInterval
 
@@ -35,7 +36,7 @@ struct ScenarioSwitchDeadline: Sendable {
         recovery: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) throws -> Int {
-        let recoveryWindow = Self.replySeconds - Self.operationSeconds
+        let recoveryWindow = Self.replySeconds - Self.operationSeconds - Self.replyReserveSeconds
         let end = uptime + (recovery ? max(0, recoveryWindow) : 0)
         let remaining = min(Self.networkSettingsAttemptSeconds, end - now)
         guard remaining >= 0.001 else {

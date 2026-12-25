@@ -2917,12 +2917,6 @@ extension PacketTunnelProvider {
         for attempt in 1...3 {
             let result = OneShotNetworkSettingsResult()
             let done = DispatchSemaphore(value: 0)
-            let timeoutMS: Int
-            do {
-                timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
-            } catch {
-                return error
-            }
             networkSettingsSubmissionLock.lock()
             lifecycleLock.lock()
             guard activeGeneration == generation, attemptPhase == .running else {
@@ -2931,6 +2925,17 @@ extension PacketTunnelProvider {
                 return scenarioError("连接已结束")
             }
             networkSettingsOperationQueue.async {
+                let timeoutMS: Int
+                do {
+                    // Check the same absolute deadline after this job reaches
+                    // the serial queue. Time spent waiting behind an earlier
+                    // settings callback must consume the remaining budget.
+                    timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
+                } catch {
+                    _ = result.finish(error)
+                    done.signal()
+                    return
+                }
                 guard self.phase(for: generation) == .running else {
                     _ = result.finish(self.scenarioError("连接已结束"))
                     done.signal()
