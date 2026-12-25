@@ -324,11 +324,15 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// 启动阶段直接 FATAL，而 vpn / direct 这几类绑定需要在它启动前完成下载
 	// （详见 prepareRuleSets）。
 	prefetchCtx, cancelPrefetch := context.WithTimeout(ctx, ruleSetPrepareBudget)
+	fetcher := newRuleSetFetcher(bridge, enterpriseDNS)
+	if vpnLine != nil {
+		fetcher.vpnLineID = vpnLine.ID
+	}
 	prepared, ruleSetProblems := prepareRuleSets(
 		prefetchCtx,
 		profile,
 		ruleSetCacheDirectory(e.statePath),
-		newRuleSetFetcher(bridge, enterpriseDNS),
+		fetcher,
 	)
 	cancelPrefetch()
 	if ctx.Err() != nil {

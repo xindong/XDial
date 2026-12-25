@@ -90,7 +90,7 @@ func prepareRuleSets(
 		if ruleSet == nil {
 			continue
 		}
-		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN)
+		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN, target.fetchLineID)
 		if err != nil {
 			ruleSet.Enabled = false
 			problems = append(problems, fmt.Sprintf("规则「%s」获取失败（%v），这部分流量已退回默认出口", ruleSet.Name, err))
@@ -113,7 +113,8 @@ func cloneProfileRuleSets(profile *config.Profile) *config.Profile {
 }
 
 type ruleSetPrefetchTarget struct {
-	ruleSetID string
+	ruleSetID   string
+	fetchLineID string
 	// viaVPN 表示该规则集的 fetch_line_id 指向 AnyConnect 线路，下载要经隧道走。
 	viaVPN bool
 }
@@ -153,8 +154,9 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 			}
 		}
 		targets = append(targets, ruleSetPrefetchTarget{
-			ruleSetID: ruleSet.ID,
-			viaVPN:    line != nil && line.Enabled && line.Type == config.LineTypeVPN,
+			ruleSetID:   ruleSet.ID,
+			fetchLineID: ruleSet.EffectiveFetchLineID(),
+			viaVPN:      line != nil && line.Enabled && line.Type == config.LineTypeVPN,
 		})
 	}
 	return targets
@@ -165,6 +167,8 @@ type ruleSetFetcher struct {
 	direct *http.Client
 	// vpn 为 nil 表示本次连接没有 AnyConnect 隧道可用。
 	vpn *http.Client
+	// vpnLineID 标识 vpn 客户端实际承载的线路，避免 fetch-only VPN 误借另一条隧道。
+	vpnLineID string
 }
 
 // tunnelDialer 是"经 AnyConnect 隧道拨一个 IP:端口"，实现就是 VPNBridge.DialTCP。
@@ -248,6 +252,7 @@ func (f *ruleSetFetcher) materialize(
 	cacheDir string,
 	ruleSet *config.RuleSet,
 	viaVPN bool,
+	fetchLineID string,
 ) (string, string, error) {
 	format := ruleSetFormat(ruleSet)
 	localPath := ruleSetCachePath(cacheDir, ruleSet, format)
@@ -257,7 +262,7 @@ func (f *ruleSetFetcher) materialize(
 		}
 	}
 
-	content, err := f.download(ctx, ruleSet.URL, viaVPN)
+	content, err := f.download(ctx, ruleSet.URL, viaVPN, fetchLineID)
 	if err == nil {
 		err = validateRuleSetContent(content, format)
 	}
@@ -276,11 +281,14 @@ func (f *ruleSetFetcher) materialize(
 	return localPath, format, nil
 }
 
-func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool) ([]byte, error) {
+func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool, fetchLineID string) ([]byte, error) {
 	client := f.direct
 	if viaVPN {
 		if f.vpn == nil {
 			return nil, fmt.Errorf("AnyConnect 隧道不可用")
+		}
+		if f.vpnLineID == "" || f.vpnLineID != fetchLineID {
+			return nil, fmt.Errorf("AnyConnect 隧道与规则指定线路不匹配")
 		}
 		client = f.vpn
 	}

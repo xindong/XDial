@@ -128,6 +128,37 @@ func TestPrepareRuleSetsUsesFetchLineInsteadOfTrafficBinding(t *testing.T) {
 	}
 }
 
+func TestGeneratedConfigIncludesProxyFetchLineOutbound(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "proxy"
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+
+	data, err := config.GenerateSingBoxDesktop(profile, 0, "", t.TempDir(), nil, "en0")
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	var generated struct {
+		Outbounds []map[string]interface{} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	for _, outbound := range generated.Outbounds {
+		if outbound["type"] == "trojan" {
+			return
+		}
+	}
+	t.Fatalf("fetch-only proxy outbound missing from generated config: %s", data)
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
@@ -366,7 +397,8 @@ func TestPrepareRuleSetsFetchesVPNBoundSetThroughTunnel(t *testing.T) {
 				return nil, errors.New("VPN 绑定的规则集不该走直连路径")
 			},
 		}},
-		vpn: &http.Client{Transport: newTunnelTransport(dial, dnsAddr)},
+		vpn:       &http.Client{Transport: newTunnelTransport(dial, dnsAddr)},
+		vpnLineID: "vpn",
 	}
 
 	profile := remotePolicyProfile(

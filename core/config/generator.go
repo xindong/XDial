@@ -935,6 +935,18 @@ func effectiveActiveTargetIDs(profile *Profile, scenario *Scenario) (map[string]
 			continue
 		}
 		addTarget(binding.LineID, binding.SubscriptionID)
+		// A proxy used only to fetch a URL RuleSet is an acquisition outbound,
+		// not a user-traffic binding. Keep it available for sing-box's
+		// download_detour without activating VPN or Tailscale identities here.
+		if ruleSet.Type == RuleSetTypeURL {
+			fetchLine := profile.FindLine(ruleSet.EffectiveFetchLineID())
+			if fetchLine != nil && fetchLine.Enabled {
+				switch fetchLine.Type {
+				case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
+					addTarget(fetchLine.ID, "")
+				}
+			}
+		}
 	}
 	return lineIDs, subscriptionIDs
 }
