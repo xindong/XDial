@@ -104,6 +104,32 @@ proxies:
 	}
 }
 
+func TestParseClashOutOfRangeQuotedPortSkipsProxy(t *testing.T) {
+	content := `
+proxies:
+  - name: out-of-range
+    type: ss
+    server: invalid.example.com
+    port: "65536"
+    cipher: aes-256-gcm
+    password: secret
+  - name: valid
+    type: ss
+    server: valid.example.com
+    port: "8388"
+    cipher: aes-256-gcm
+    password: secret
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatalf("Parse clash: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one valid line, got %d", len(r.Lines))
+	}
+	assertLine(t, r.Lines[0], "valid", config.LineTypeShadowsocks, "valid.example.com", 8388)
+}
+
 func TestParseSurge(t *testing.T) {
 	content := `
 [General]
