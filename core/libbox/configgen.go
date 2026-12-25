@@ -1762,6 +1762,26 @@ func writeNERuleSetCache(localPath string, content []byte) error {
 	return storeNERuleSetCache(localPath, content, false)
 }
 
+// ruleSetCacheDirectoryTotal counts the published rule-set files in one
+// scenario cache directory. Temporary files are ignored so a failed write
+// never consumes quota.
+func ruleSetCacheDirectoryTotal(localPath string) int64 {
+	entries, err := os.ReadDir(localPath)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".xdial-rule-set-") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // Serialize publication with the final bundled-copy check. A concurrent
 // refresh or user import always wins, regardless of which write began first.
 var ruleCachePublish sync.Mutex
