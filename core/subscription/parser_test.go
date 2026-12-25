@@ -136,6 +136,39 @@ func TestParseBase64(t *testing.T) {
 	assertLine(t, r.Lines[0], "JP-SS", config.LineTypeShadowsocks, "jp.example.com", 8388)
 }
 
+func TestParseSSURLDecodesPaddedSS2022Key(t *testing.T) {
+	account := base64.RawStdEncoding.EncodeToString([]byte("2022-blake3-aes-128-gcm:secret-key=")) + "%3D"
+	line, ok := parseSS("ss://" + account + "@ss.example.com:443#ss2022")
+	if !ok {
+		t.Fatal("SS2022 URI was not parsed")
+	}
+	if line.SSMethod != "2022-blake3-aes-128-gcm" || line.SSPass != "secret-key=" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSURLDecodesPaddedBase64Account(t *testing.T) {
+	account := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:password"))
+	line, ok := parseSS("ss://" + strings.TrimSuffix(account, "=") + "%3D@ss.example.com:8388")
+	if !ok {
+		t.Fatal("padded SS account URI was not parsed")
+	}
+	if line.SSMethod != "aes-256-gcm" || line.SSPass != "password" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSIPv6SIP002(t *testing.T) {
+	account := base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:password"))
+	line, ok := parseSS("ss://" + account + "@[2001:db8::1]:8388#ipv6")
+	if !ok {
+		t.Fatal("IPv6 SS URI was not parsed")
+	}
+	if line.SSServer != "2001:db8::1" || line.SSPort != 8388 {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
 func TestParseBase64VMess(t *testing.T) {
 	vmessJSON := `{"v":"2","ps":"US-VMess","add":"us.example.com","port":"443","id":"a1b2c3d4","aid":"0","net":"tcp","type":"none"}`
 	vmessURI := "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessJSON))
