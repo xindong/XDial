@@ -605,8 +605,14 @@ func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
 	})
 	profile.RuleSets[0].FetchLineID = "group"
 	targets := ruleSetPrefetchTargets(profile, profile.ActiveScenario())
-	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "group" {
-		t.Fatalf("selector fetch target = %+v, want sing-box managed group", targets)
+	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "proxy" {
+		t.Fatalf("selector fetch target = %+v, want selected proxy member", targets)
+	}
+	profile.FindLine("group").GroupDefault = "direct"
+	profile.Lines = append(profile.Lines, directRuleSetLine())
+	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "direct" {
+		t.Fatalf("direct-selected fetch target = %+v, want direct prefetch", targets)
 	}
 }
 

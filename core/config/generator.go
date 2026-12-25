@@ -1021,12 +1021,12 @@ func effectiveRuleSetFetchProxyLineIDs(profile *Profile, scenario *Scenario) map
 			continue
 		}
 		seen[ruleSet.ID] = true
-		line := profile.FindLine(ruleSet.EffectiveFetchLineID())
+		line := ResolveSelectedLine(profile, ruleSet.EffectiveFetchLineID())
 		if line == nil || !line.Enabled {
 			continue
 		}
 		switch line.Type {
-		case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS, LineTypeSelector, LineTypeURLTest:
+		case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
 			ids[line.ID] = true
 		}
 	}

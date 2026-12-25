@@ -196,13 +196,17 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 
 		// 规则匹配到哪条线路与规则资源从哪条线路获取是两个独立的选择。
 		// 预取必须遵守 fetch_line_id，不能沿用承载用户流量的 binding.LineID。
-		line := profile.FindLine(ruleSet.EffectiveFetchLineID())
+		fetchLineID := ruleSet.EffectiveFetchLineID()
+		line := config.ResolveSelectedLine(profile, fetchLineID)
+		if line != nil {
+			fetchLineID = line.ID
+		}
 		if line != nil && line.Enabled {
 			switch line.Type {
 			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS, config.LineTypeSelector, config.LineTypeURLTest:
 				targets = append(targets, ruleSetPrefetchTarget{
 					ruleSetID:      ruleSet.ID,
-					fetchLineID:    ruleSet.EffectiveFetchLineID(),
+					fetchLineID:    fetchLineID,
 					singBoxManaged: true,
 				})
 				continue
@@ -210,7 +214,7 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		}
 		targets = append(targets, ruleSetPrefetchTarget{
 			ruleSetID:   ruleSet.ID,
-			fetchLineID: ruleSet.EffectiveFetchLineID(),
+			fetchLineID: fetchLineID,
 			viaVPN:      line != nil && line.Enabled && line.Type == config.LineTypeVPN,
 		})
 	}
