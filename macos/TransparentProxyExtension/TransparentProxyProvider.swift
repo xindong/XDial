@@ -412,10 +412,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 self.logger.notice(
                     "application-attribution active-selectors=\(session.applicationProcessCredentials.count, privacy: .public) bundle-identifiers=\(session.applicationProcessCredentials.filter { $0.selector.kind == .bundleIdentifier }.count, privacy: .public)"
                 )
-                if let fatalFailure = cancellation.fatalFailure {
+                let cancellationSnapshot = cancellation.snapshot
+                if let fatalFailure = cancellationSnapshot.fatalFailure {
                     throw fatalFailure
                 }
-                guard !cancellation.isCancelled else {
+                guard !cancellationSnapshot.isCancelled else {
                     throw ProviderError.cancelledBeforeCommit
                 }
 #if DEBUG
@@ -538,7 +539,8 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                             return
                         }
                         self.settingsCommitted = true
-                        if let fatalFailure = cancellation.fatalFailure {
+                        let cancellationSnapshot = cancellation.snapshot
+                        if let fatalFailure = cancellationSnapshot.fatalFailure {
                             self.session = nil
                             self.rollback(
                                 runtime: runtime,
@@ -546,11 +548,13 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                                 error: fatalFailure,
                                 code: fatalFailure.code,
                                 finalState: .failed,
-                                networkSettings: .removeExplicitly
+                                networkSettings: .removeExplicitly,
+                                relayDrain: pendingAbort?.relayDrain
                             ) {
                                 self.finishStart(
                                     Self.providerNSError(fatalFailure)
                                 )
+                                self.finishPendingCommitAbort(pendingAbort)
                             }
                             return
                         }
@@ -578,7 +582,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                             }
                             return
                         }
-                        if cancellation.isCancelled ||
+                        if cancellationSnapshot.isCancelled ||
                             self.rollbackInProgress {
                             self.session = nil
                             let cancelled =
@@ -2966,7 +2970,6 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     private func handleFatalError(_ error: Error) {
         cancelActiveScenarioSwitch(force: true)
         outboundProbeGate.invalidate()
-        let relayDrain = relayRegistry.deactivateCurrent()
         engineQueue.async { [weak self] in
             guard
                 let self,
@@ -2975,6 +2978,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             else {
                 return
             }
+            let relayDrain = self.relayRegistry.deactivateCurrent()
             let failure =
                 error as? ConnectionRuntimeFailure ??
                 ConnectionRuntimeFailure(

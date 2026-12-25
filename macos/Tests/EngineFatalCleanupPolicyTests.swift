@@ -28,5 +28,7 @@ final class EngineFatalCleanupPolicyTests: XCTestCase {
         XCTAssertTrue(cancellation.isCancelled)
         XCTAssertEqual(cancellation.fatalFailure?.code, failure.code)
         XCTAssertEqual(cancellation.fatalFailure?.message, failure.message)
+        XCTAssertEqual(cancellation.snapshot.fatalFailure?.code, failure.code)
+        XCTAssertTrue(cancellation.snapshot.isCancelled)
     }
 }

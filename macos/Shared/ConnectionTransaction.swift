@@ -2,6 +2,11 @@ import Darwin
 import Foundation
 
 final class ConnectionCancellation {
+    struct Snapshot {
+        let isCancelled: Bool
+        let fatalFailure: ConnectionRuntimeFailure?
+    }
+
     private let lock = NSLock()
     private var cancelled = false
     private var storedFatalFailure: ConnectionRuntimeFailure?
@@ -16,6 +21,16 @@ final class ConnectionCancellation {
     var fatalFailure: ConnectionRuntimeFailure? {
         lock.lock()
         let value = storedFatalFailure
+        lock.unlock()
+        return value
+    }
+
+    var snapshot: Snapshot {
+        lock.lock()
+        let value = Snapshot(
+            isCancelled: cancelled,
+            fatalFailure: storedFatalFailure
+        )
         lock.unlock()
         return value
     }
