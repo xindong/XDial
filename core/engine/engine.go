@@ -425,9 +425,14 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		}
 		singbox.Stop()
 		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
+		if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
+			return err
+		}
 		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
 			return fmt.Errorf("sing-box 启动失败: %w", err)
 		}
+	} else if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
+		return err
 	} else if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
@@ -472,14 +477,23 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	e.mu.Unlock()
 	if len(backgroundRefreshTasks) > 0 {
 		go func() {
-			if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, backgroundRefreshTasks, refreshCreds); err != nil {
-				slog.Warn("rule set refresh failed, retaining previous cache", "category", ruleSetRefreshErrorCategory(err))
-			}
+			e.refreshBackgroundRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds)
 		}()
 	}
 
 	if closeCh != nil {
 		go e.monitorVPN(closeCh)
+	}
+	return nil
+}
+
+func (e *Engine) verifyDataPlaneUnderlay(ctx context.Context, expected string) error {
+	current, err := e.snapshotDataPlaneUnderlay(ctx)
+	if err != nil {
+		return fmt.Errorf("Underlay 不兼容: %w", err)
+	}
+	if current != expected {
+		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", expected, current)
 	}
 	return nil
 }
@@ -568,6 +582,14 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		case <-deadline.C:
 			return fmt.Errorf("规则刷新失败: %s", ruleSetRefreshErrorCategory(lastErr))
 		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (e *Engine) refreshBackgroundRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) {
+	for _, task := range tasks {
+		if err := e.refreshRuleSetsWithRetry(ctx, port, []ruleSetRefreshTask{task}, credentials); err != nil {
+			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "category", ruleSetRefreshErrorCategory(err))
 		}
 	}
 }

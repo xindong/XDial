@@ -6,6 +6,7 @@ import (
 	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -461,14 +462,41 @@ func lookupRuleSetHostThroughProxy(ctx context.Context, dialer proxy.Dialer, hos
 	for _, qtype := range []uint16{mdns.TypeA, mdns.TypeAAAA} {
 		msg := new(mdns.Msg)
 		msg.SetQuestion(mdns.Fqdn(host), qtype)
-		conn, err := dialProxyContext(ctx, dialer, "tcp", "1.1.1.1:53")
+		wire, err := msg.Pack()
 		if err != nil {
 			return nil, err
 		}
-		response, _, exchangeErr := (&mdns.Client{}).ExchangeWithConnContext(ctx, msg, &mdns.Conn{Conn: conn})
-		_ = conn.Close()
-		if exchangeErr != nil {
-			return nil, exchangeErr
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://1.1.1.1/dns-query", bytes.NewReader(wire))
+		if err != nil {
+			return nil, err
+		}
+		request.Host = "cloudflare-dns.com"
+		request.Header.Set("Content-Type", "application/dns-message")
+		request.Header.Set("Accept", "application/dns-message")
+		client := &http.Client{Transport: &http.Transport{
+			Proxy:           nil,
+			TLSClientConfig: &tls.Config{ServerName: "cloudflare-dns.com", MinVersion: tls.VersionTLS12},
+			DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				return dialProxyContext(dialCtx, dialer, network, "1.1.1.1:443")
+			},
+		}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return fmt.Errorf("DNS over HTTPS redirect rejected")
+		}}
+		responseHTTP, err := client.Do(request)
+		if err != nil {
+			return nil, err
+		}
+		body, readErr := io.ReadAll(io.LimitReader(responseHTTP.Body, 64<<10))
+		_ = responseHTTP.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if responseHTTP.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("DNS over HTTPS failed")
+		}
+		response := new(mdns.Msg)
+		if err := response.Unpack(body); err != nil {
+			return nil, err
 		}
 		for _, answer := range response.Answer {
 			switch record := answer.(type) {
