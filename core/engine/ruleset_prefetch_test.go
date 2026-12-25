@@ -29,7 +29,7 @@ func remotePolicyProfile(url string, line config.Line, binding config.RuleBindin
 	return &config.Profile{
 		Lines: []config.Line{line},
 		RuleSets: []config.RuleSet{{
-			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true, URL: url,
+			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true, URL: url, FetchLineID: binding.LineID,
 		}},
 		Scenarios: []config.Scenario{{
 			ID: "m", Bindings: []config.RuleBinding{binding}, DefaultLineID: "direct",
