@@ -1,6 +1,24 @@
 import XCTest
+import UserNotifications
 
 final class ConnectionNoticeTests: XCTestCase {
+    func testSyncedEnabledPreferenceRequestsUndecidedNotificationPermission() {
+        XCTAssertTrue(ConnectionNoticeAuthorization.shouldRequestPermission(
+            status: .notDetermined,
+            hasEnabledPreference: true
+        ))
+        XCTAssertFalse(ConnectionNoticeAuthorization.shouldRequestPermission(
+            status: .authorized,
+            hasEnabledPreference: true
+        ))
+        XCTAssertFalse(ConnectionNoticeAuthorization.shouldRequestPermission(
+            status: .notDetermined,
+            hasEnabledPreference: false
+        ))
+        XCTAssertTrue(ConnectionNoticeAuthorization.isDenied(.denied))
+        XCTAssertFalse(ConnectionNoticeAuthorization.isDenied(.notDetermined))
+    }
+
     func testDisconnectPayloadIncludesReconnectingHintOnlyWhenRetrying() {
         XCTAssertEqual(
             ConnectionNotice.disconnect(reconnecting: true).payload(chinese: true),
