@@ -2,6 +2,26 @@ import Foundation
 import XCTest
 
 final class ConfigurationDataDeletionTests: XCTestCase {
+    func testSystemDeletionIncludesCurrentExtensionStateDirectory() {
+        let expected = "/private/var/root/Library/Group Containers/"
+            + XDialBuildIdentity.appGroupIdentifier + "/NetworkExtension"
+        XCTAssertTrue(SystemDataDeletion.paths.contains(expected))
+    }
+
+    func testSystemDeletionStopsWhenAdministratorAuthorizationFails() {
+        var command: String?
+        XCTAssertThrowsError(try SystemDataDeletion.run { shell in
+            command = shell
+            return false
+        }) { error in
+            XCTAssertEqual(
+                (error as NSError).localizedDescription,
+                "删除 XDial 配置、密码和扩展状态失败（用户取消授权或权限不足），已停止卸载"
+            )
+        }
+        XCTAssertTrue(command?.contains("NetworkExtension") == true)
+    }
+
     func testCheckboxControlsRemovalOfCurrentAndAllLegacyConfiguration() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

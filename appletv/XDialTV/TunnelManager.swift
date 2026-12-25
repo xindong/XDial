@@ -1207,6 +1207,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var startWiFiProbe: (operationID: UUID, task: Task<String?, Never>)?
     /// 「允许从系统设置连接」。关闭时撤销系统设置启动包，之后也不再保存。
     private(set) var systemSettingsStartAllowed = true
+    /// 冷启动时先记录偏好，等 `loadFromPreferences` 读到真实 VPN 状态后再清理目录。
+    private(set) var systemSettingsStatusLoaded = false
     /// 本次在 App 里发起的连接对应的启动包，绑定这次连接的 attemptID；连接被接受
     /// （自检通过或保留连接）后写进钥匙串，供「设置 › VPN」开关使用。
     private var pendingSystemSettingsStart = PendingSystemSettingsStart()
@@ -1479,6 +1481,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 self.isProfileInstalled = (mine != nil)
                 self.applyLoadedSystemOnDemandState(mine?.isOnDemandEnabled == true)
                 #if os(iOS)
+                self.systemSettingsStatusLoaded = true
+                if !self.systemSettingsStartAllowed {
+                    self.revokeSystemSettingsStart(reason: "disabled", clearingCatalog: true)
+                }
                 self.restoreAcceptancePlanFromSystemSettingsStartIfNeeded(status: mine?.connection.status)
                 #endif
                 let envelopeStatus = self.restoreAcceptancePlanIfNeeded(
@@ -1592,6 +1598,20 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
     }
 
+    static func shouldClearSystemSettingsCatalog(
+        preferencesLoaded: Bool,
+        tunnelStatus: NEVPNStatus?,
+        systemOnDemandActive: Bool
+    ) -> Bool {
+        guard preferencesLoaded, !systemOnDemandActive else { return false }
+        switch tunnelStatus {
+        case .connected?, .connecting?, .reasserting?, .disconnecting?:
+            return false
+        default:
+            return true
+        }
+    }
+
     /// 隧道没在运行、也没有手动连接在进行时，系统设置开关会用到保存的包，App 要让它跟上当前配置。
     var holdsSystemSettingsStartPackage: Bool {
         guard systemSettingsStartAllowed, !startOperationState.hasPendingOperation,
@@ -1635,7 +1655,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             hadPackage = true
         }
         _ = OnDemandStartEnvelopeStore.clear(.systemSettings)
-        if clearingCatalog, !systemOnDemandActive, onDemandSaveID == nil {
+        if clearingCatalog,
+           onDemandSaveID == nil,
+           Self.shouldClearSystemSettingsCatalog(
+               preferencesLoaded: systemSettingsStatusLoaded,
+               tunnelStatus: manager?.connection.status,
+               systemOnDemandActive: systemOnDemandActive
+           ) {
             scenarioCatalogBuildState.clear()
             ScenarioSwitchCatalogStore.clear()
             completeCatalogRevision = nil

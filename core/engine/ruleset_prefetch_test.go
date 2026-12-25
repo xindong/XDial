@@ -89,6 +89,17 @@ func prepareForTest(t *testing.T, profile *config.Profile, dir string) (*config.
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	prepared, problems, err := prepareRuleSets(ctx, profile, dir, newRuleSetFetcher(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared, problems
+}
+
+func prepareForTestResult(t *testing.T, profile *config.Profile, dir string) (*config.Profile, []string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	return prepareRuleSets(ctx, profile, dir, newRuleSetFetcher(nil, nil))
 }
 
@@ -164,31 +175,26 @@ func TestPreparedRuleSetGeneratesLocalResource(t *testing.T) {
 	}
 }
 
-// 抓不到且没有旧缓存：停用该规则并回报，连接照常，而不是让 sing-box 崩。
-func TestPrepareRuleSetsDisablesUnavailableSet(t *testing.T) {
+// 抓不到且没有旧缓存：中止连接，避免规则流量退回默认出口。
+func TestPrepareRuleSetsFailsClosedWithoutCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer server.Close()
 
 	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
-	prepared, problems := prepareForTest(t, profile, t.TempDir())
-	if len(problems) != 1 {
-		t.Fatalf("problems = %v, want 1", problems)
+	prepared, problems, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil {
+		t.Fatal("expected startup failure when remote rule set has no cache")
 	}
-	if prepared.RuleSets[0].Enabled {
-		t.Fatalf("unavailable rule set should be disabled")
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v, want no soft failures", problems)
+	}
+	if !prepared.RuleSets[0].Enabled {
+		t.Fatalf("failed rule set must remain enabled in the caller-facing preparation result")
 	}
 	if !profile.RuleSets[0].Enabled {
 		t.Fatalf("caller profile was mutated")
-	}
-
-	data, err := config.GenerateSingBoxDesktop(prepared, 0, "", t.TempDir(), nil, "en0")
-	if err != nil {
-		t.Fatalf("generate: %v", err)
-	}
-	if strings.Contains(string(data), "rule_set") {
-		t.Fatalf("disabled rule set still referenced: %s", data)
 	}
 }
 
@@ -202,9 +208,9 @@ func TestPrepareRuleSetsRejectsNonRuleSetContent(t *testing.T) {
 
 	dir := t.TempDir()
 	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
-	prepared, problems := prepareForTest(t, profile, dir)
-	if len(problems) != 1 || prepared.RuleSets[0].Enabled {
-		t.Fatalf("garbage content should be rejected, problems=%v", problems)
+	_, problems, err := prepareForTestResult(t, profile, dir)
+	if err == nil {
+		t.Fatalf("garbage content should abort startup, problems=%v", problems)
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 0 {
@@ -386,9 +392,12 @@ func TestPrepareRuleSetsVPNBoundRequiresBridge(t *testing.T) {
 		config.Line{ID: "vpn", Type: config.LineTypeVPN, Enabled: true, VPNServer: "vpn.example.com"},
 		config.RuleBinding{LineID: "vpn"},
 	)
-	prepared, problems := prepareForTest(t, profile, t.TempDir())
-	if len(problems) != 1 || prepared.RuleSets[0].Enabled {
-		t.Fatalf("problems = %v, enabled = %v", problems, prepared.RuleSets[0].Enabled)
+	_, problems, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil {
+		t.Fatalf("expected startup failure when VPN-bound rule set has no tunnel")
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v, want no soft failures", problems)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("hits = %d, want 0 (must not fall back to the direct path)", hits.Load())
@@ -433,7 +442,10 @@ func TestPrepareRuleSetsFetchesVPNBoundSetThroughTunnel(t *testing.T) {
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	prepared, problems := prepareRuleSets(ctx, profile, t.TempDir(), fetcher)
+	prepared, problems, err := prepareRuleSets(ctx, profile, t.TempDir(), fetcher)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
 	if len(problems) != 0 {
 		t.Fatalf("problems = %v", problems)
 	}
