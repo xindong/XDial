@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,10 +19,51 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/sagernet/sing-box/common/srs"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/option"
 )
 
 func srsPayload() []byte {
-	return append(append([]byte{}, srsMagic...), 0x01, 0x02, 0x03)
+	var compat option.PlainRuleSetCompat
+	if err := json.Unmarshal([]byte(`{"version":1,"rules":[{"domain_suffix":["example.com"]}]}`), &compat); err != nil {
+		panic(err)
+	}
+	plain, err := compat.Upgrade()
+	if err != nil {
+		panic(err)
+	}
+	var output bytes.Buffer
+	if err := srs.Write(&output, plain, C.RuleSetVersionCurrent); err != nil {
+		panic(err)
+	}
+	return output.Bytes()
+}
+
+func jsonRuleSetPayload() []byte {
+	return []byte(`{"version":1,"rules":[{"domain_suffix":["example.com"]}]}`)
+}
+
+func oversizedSRSRuleCountPayload(t *testing.T) []byte {
+	t.Helper()
+	var output bytes.Buffer
+	output.Write([]byte{'S', 'R', 'S', C.RuleSetVersionCurrent})
+	compressWriter := zlib.NewWriter(&output)
+	// WriteUvarint is deliberately avoided here so the malformed count is
+	// explicit and cannot depend on the parser's integer width.
+	var payload bytes.Buffer
+	payload.WriteByte(0x80)
+	for i := 0; i < 8; i++ {
+		payload.WriteByte(0xff)
+	}
+	payload.WriteByte(0x01)
+	if _, err := compressWriter.Write(payload.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return output.Bytes()
 }
 
 // remotePolicyProfile 构造 URL 远程策略规则绑定到指定线路的场景。
@@ -172,6 +215,74 @@ func TestPrepareRuleSetsRejectsNonRuleSetContent(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 0 {
 		t.Fatalf("garbage must not be cached: %v", entries)
+	}
+}
+
+func TestPrepareRuleSetsKeepsGoodCacheWhenDownloadedContentIsInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		body []byte
+	}{
+		{name: "rate limited JSON", path: "/remote-policy.json", body: []byte(`{"error":"rate limited"}`)},
+		{name: "truncated SRS", path: "/remote-policy.srs", body: append([]byte(nil), srsPayload()[:6]...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(tc.body)
+			}))
+			defer server.Close()
+
+			dir := t.TempDir()
+			profile := remotePolicyProfile(server.URL+tc.path, directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+			cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], ruleSetFormat(&profile.RuleSets[0]))
+			good := srsPayload()
+			if strings.HasSuffix(tc.path, ".json") {
+				good = jsonRuleSetPayload()
+			}
+			if err := os.WriteFile(cachePath, good, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-72 * time.Hour)
+			if err := os.Chtimes(cachePath, old, old); err != nil {
+				t.Fatal(err)
+			}
+
+			prepared, problems := prepareForTest(t, profile, dir)
+			if len(problems) != 0 {
+				t.Fatalf("invalid download should use stale cache: %v", problems)
+			}
+			got, err := os.ReadFile(strings.TrimPrefix(prepared.RuleSets[0].URL, "file://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, good) {
+				t.Fatal("invalid downloaded content replaced the good cache")
+			}
+		})
+	}
+}
+
+func TestPrepareRuleSetsRejectsOversizedBinaryRuleCount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(oversizedSRSRuleCountPayload(t))
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+	prepared, problems, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "规则数量超过") {
+		t.Fatalf("oversized binary rule count should abort startup, err=%v", err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v, want no soft failures", problems)
+	}
+	if !prepared.RuleSets[0].Enabled {
+		t.Fatal("failed rule set must remain enabled in the preparation result")
+	}
+	if !profile.RuleSets[0].Enabled {
+		t.Fatal("caller profile was mutated")
 	}
 }
 
