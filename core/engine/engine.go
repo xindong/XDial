@@ -36,6 +36,7 @@ const dnsSelfHealInterval = 5 * time.Minute
 
 type Engine struct {
 	mu      sync.Mutex
+	socksMu sync.RWMutex
 	status  Status
 	vpn     *VPNClient
 	bridge  *VPNBridge
@@ -310,10 +311,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 
 	// releasePartial 回收"隧道已建、sing-box 还没起"这半程持有的资源。
 	releasePartial := func() {
-		if e.socksLn != nil {
-			e.socksLn.Close()
-			e.socksLn = nil
-		}
+		e.closeSOCKSListener()
 		if bridge != nil {
 			bridge.Close()
 			e.vpn.Disconnect()
@@ -481,8 +479,10 @@ func (e *Engine) startSOCKS(bridge *VPNBridge) (string, error) {
 		return "", err
 	}
 
+	e.socksMu.Lock()
 	e.socks = srv
 	e.socksLn = ln
+	e.socksMu.Unlock()
 
 	go srv.Serve(ln)
 
@@ -490,12 +490,25 @@ func (e *Engine) startSOCKS(bridge *VPNBridge) (string, error) {
 }
 
 func (e *Engine) SOCKSAddr() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.socksMu.RLock()
+	defer e.socksMu.RUnlock()
 	if e.socksLn != nil {
 		return e.socksLn.Addr().String()
 	}
 	return ""
+}
+
+// closeSOCKSListener atomically detaches the local proxy listener before closing it.
+// The connection setup path does not hold e.mu, so the listener has its own lock.
+func (e *Engine) closeSOCKSListener() {
+	e.socksMu.Lock()
+	ln := e.socksLn
+	e.socksLn = nil
+	e.socks = nil
+	e.socksMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 func (e *Engine) Stop() error {
@@ -536,10 +549,7 @@ func (e *Engine) cleanupLocked() {
 		e.singbox.Stop()
 		e.singbox = nil
 	}
-	if e.socksLn != nil {
-		e.socksLn.Close()
-		e.socksLn = nil
-	}
+	e.closeSOCKSListener()
 	if e.bridge != nil {
 		e.bridge.Close()
 		e.bridge = nil

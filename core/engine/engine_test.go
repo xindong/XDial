@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -70,4 +71,27 @@ func TestHumanizeVPNErrorClassifiesAnyConnect401Accurately(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSOCKSAddrConcurrentWithListenerLifecycle(t *testing.T) {
+	e := New(t.TempDir(), t.TempDir(), nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if _, err := e.startSOCKS(nil); err != nil {
+					t.Errorf("start SOCKS: %v", err)
+					return
+				}
+				e.SOCKSAddr()
+				e.closeSOCKSListener()
+			}
+		}()
+	}
+	for i := 0; i < 1000; i++ {
+		e.SOCKSAddr()
+	}
+	wg.Wait()
 }
