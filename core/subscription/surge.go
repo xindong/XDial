@@ -303,6 +303,9 @@ func splitSurgeFields(value string) []string {
 	start := 0
 	var quote rune
 	escaped := false
+	fieldStarted := false
+	seenEquals := false
+	valueStarted := false
 	for i, r := range value {
 		if escaped {
 			escaped = false
@@ -313,8 +316,13 @@ func splitSurgeFields(value string) []string {
 			continue
 		}
 		if r == '\'' || r == '"' {
-			if quote == 0 && surgeQuoteStartsAt(value, start, i) {
+			if quote == 0 && (!fieldStarted || (seenEquals && !valueStarted)) {
 				quote = r
+				if seenEquals {
+					valueStarted = true
+				} else {
+					fieldStarted = true
+				}
 			} else if quote == r {
 				quote = 0
 			}
@@ -323,22 +331,23 @@ func splitSurgeFields(value string) []string {
 		if r == ',' && quote == 0 {
 			fields = append(fields, value[start:i])
 			start = i + 1
+			fieldStarted = false
+			seenEquals = false
+			valueStarted = false
+			continue
+		}
+		if r == '=' && quote == 0 && !seenEquals {
+			seenEquals = true
+			continue
+		}
+		if r != ' ' {
+			fieldStarted = true
+			if seenEquals {
+				valueStarted = true
+			}
 		}
 	}
 	return append(fields, value[start:])
-}
-
-func surgeQuoteStartsAt(value string, fieldStart, index int) bool {
-	field := value[fieldStart:index]
-	trimmed := strings.TrimLeft(field, " ")
-	if trimmed == "" {
-		return true
-	}
-	separator := strings.IndexByte(trimmed, '=')
-	if separator < 0 {
-		return false
-	}
-	return strings.TrimLeft(trimmed[separator+1:], " ") == ""
 }
 
 func surgeFieldValue(value string) string {

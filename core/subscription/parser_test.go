@@ -216,6 +216,27 @@ func TestParseSurgeUnquotedEqualsAndApostrophe(t *testing.T) {
 	}
 }
 
+func TestParseSurgeLongProxyGroupMemberWithApostrophes(t *testing.T) {
+	member := strings.Repeat("node'", 2048)
+	content := "[Proxy]\n" +
+		"A = trojan, a.example.com, 443, password=fixture\n" +
+		"[Proxy Group]\n" +
+		"Auto = select, " + member + ", B\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.ProxyGroups) != 1 || len(r.ProxyGroups[0].Proxies) != 2 {
+		t.Fatalf("proxy groups = %+v, want two members", r.ProxyGroups)
+	}
+	if got := r.ProxyGroups[0].Proxies[0]; got != member {
+		t.Fatalf("first member length = %d, want %d", len(got), len(member))
+	}
+	if got := r.ProxyGroups[0].Proxies[1]; got != "B" {
+		t.Fatalf("second member = %q, want B", got)
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"
