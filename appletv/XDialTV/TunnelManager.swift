@@ -1784,10 +1784,34 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             if !systemOnDemandActive {
                 systemOnDemandState = .pending
             }
-            armSystemOnDemandIfReady()
+            armSystemOnDemandIfReady(restoringSuspendedIntent: true)
+            #if os(iOS)
+            let storedStartEnvelopeAvailable: Bool = {
+                if case .available(let envelope) = OnDemandStartEnvelopeStore.load() {
+                    return envelope.isValid
+                }
+                return false
+            }()
+            if systemOnDemandPreferencesLoaded,
+               !systemOnDemandActive,
+               pendingOnDemandEnvelope?.isValid != true,
+               !storedStartEnvelopeAvailable,
+               !startOperationState.hasPendingOperation {
+                let message = "本次连接无法补回自动重连启动包，将在下次连接时生效"
+                systemOnDemandState = .failed(message)
+                engine?.lastError = message
+                recordTimeline("on_demand.reenable_deferred", result: .failed)
+            }
+            #endif
         } else {
             systemOnDemandState = .disabled
+            #if os(iOS)
+            let preserveCurrentConnectionIntent = startOperationState.hasPendingOperation || isTunnelActiveOrStarting
+            suspendSystemOnDemand(clearEnvelope: true,
+                                  preservePendingEnvelope: preserveCurrentConnectionIntent) {}
+            #else
             suspendSystemOnDemand(clearEnvelope: true) {}
+            #endif
         }
     }
 
@@ -2113,12 +2137,15 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     private func suspendSystemOnDemand(
         clearEnvelope: Bool,
+        preservePendingEnvelope: Bool = false,
         completion: @escaping @MainActor () -> Void
     ) {
         onDemandSaveID = nil
         if clearEnvelope {
             restoreOnDemandAfterSetup = false
-            pendingOnDemandEnvelope = nil
+            if !preservePendingEnvelope {
+                pendingOnDemandEnvelope = nil
+            }
             _ = OnDemandStartEnvelopeStore.clear()
         }
         systemOnDemandActive = false

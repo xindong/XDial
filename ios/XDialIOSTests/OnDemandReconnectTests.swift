@@ -324,6 +324,18 @@ final class OnDemandReconnectTests: XCTestCase {
         ))
     }
 
+    func testReenabledAutoReconnectCanRestoreAStartPackageDuringConnection() {
+        // The switch can be toggled while the tunnel is still connecting. A
+        // retained in-memory package lets this same connection become eligible
+        // for system recovery instead of remaining in a permanent pending state.
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: true,
+            restoringSuspendedIntent: true
+        ))
+    }
+
     func testSavedOnDemandRulesAreRewrittenOnlyWhenTheyDifferFromTheWiFiPolicy() {
         let office = TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"])
 
