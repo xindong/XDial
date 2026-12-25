@@ -2841,35 +2841,44 @@ extension PacketTunnelProvider {
         _ settings: NEPacketTunnelNetworkSettings,
         generation: UInt64
     ) -> Error? {
-        let result = OneShotNetworkSettingsResult()
-        let done = DispatchSemaphore(value: 0)
         let settingsBox = UncheckedSendableBox(settings)
         networkSettingsSubmissionLock.lock()
-        lifecycleLock.lock()
-        guard activeGeneration == generation, attemptPhase == .running else {
-            lifecycleLock.unlock()
-            networkSettingsSubmissionLock.unlock()
-            return scenarioError("连接已结束")
-        }
-        networkSettingsOperationQueue.async {
-            guard self.phase(for: generation) == .running else {
-                _ = result.finish(self.scenarioError("连接已结束"))
+        defer { networkSettingsSubmissionLock.unlock() }
+        for attempt in 1...3 {
+            let result = OneShotNetworkSettingsResult()
+            let done = DispatchSemaphore(value: 0)
+            lifecycleLock.lock()
+            guard activeGeneration == generation, attemptPhase == .running else {
+                lifecycleLock.unlock()
+                return scenarioError("连接已结束")
+            }
+            networkSettingsOperationQueue.async {
+                guard self.phase(for: generation) == .running else {
+                    _ = result.finish(self.scenarioError("连接已结束"))
+                    done.signal()
+                    return
+                }
+                let finished = DispatchSemaphore(value: 0)
+                self.setTunnelNetworkSettings(settingsBox.value) { error in
+                    if result.finish(error) { finished.signal() }
+                }
+                if finished.wait(timeout: .now() + 15) == .timedOut {
+                    _ = result.finish(self.providerError(31, "应用系统网络设置超时"))
+                }
                 done.signal()
-                return
             }
-            let finished = DispatchSemaphore(value: 0)
-            self.setTunnelNetworkSettings(settingsBox.value) { error in
-                if result.finish(error) { finished.signal() }
+            lifecycleLock.unlock()
+            done.wait()
+            if let error = result.snapshot().error {
+                if attempt < 3 {
+                    recordDiagnostic("network_settings_retry", detail: "attempt=\(attempt + 1)")
+                    continue
+                }
+                return error
             }
-            if finished.wait(timeout: .now() + 15) == .timedOut {
-                _ = result.finish(self.providerError(31, "应用系统网络设置超时"))
-            }
-            done.signal()
+            return nil
         }
-        lifecycleLock.unlock()
-        networkSettingsSubmissionLock.unlock()
-        done.wait()
-        return result.snapshot().error
+        return scenarioError("应用系统网络设置失败")
     }
 
     // MARK: 后台判断
