@@ -450,4 +450,27 @@ final class SystemSettingsStartTests: XCTestCase {
         XCTAssertTrue(manager.systemSettingsStartAllowed)
         XCTAssertFalse(manager.holdsSystemSettingsStartPackage)
     }
+
+    func testColdStartDefersCatalogCleanupUntilVPNStatusIsLoaded() {
+        XCTAssertFalse(TunnelManager.shouldClearSystemSettingsCatalog(
+            preferencesLoaded: false,
+            tunnelStatus: nil,
+            systemOnDemandActive: false
+        ))
+        XCTAssertFalse(TunnelManager.shouldClearSystemSettingsCatalog(
+            preferencesLoaded: true,
+            tunnelStatus: .connected,
+            systemOnDemandActive: false
+        ))
+        XCTAssertFalse(TunnelManager.shouldClearSystemSettingsCatalog(
+            preferencesLoaded: true,
+            tunnelStatus: .disconnected,
+            systemOnDemandActive: true
+        ))
+        XCTAssertTrue(TunnelManager.shouldClearSystemSettingsCatalog(
+            preferencesLoaded: true,
+            tunnelStatus: .disconnected,
+            systemOnDemandActive: false
+        ))
+    }
 }

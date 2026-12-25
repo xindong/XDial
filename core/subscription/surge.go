@@ -210,7 +210,8 @@ func surgeLineToLine(line string) (config.Line, bool) {
 			base.VMessAltID = 0
 		}
 		base.TFO = kvs["tfo"] == "true"
-		base.UDP = kvs["udp-relay"] == "true"
+		// Surge's udp-relay enables UDP for the node. It is not sing-box's
+		// udp_over_tcp transport and must not be translated to that option.
 		return base, true
 
 	case "trojan":
@@ -224,7 +225,6 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		}
 		base.TrojanSNI = sni
 		base.TFO = kvs["tfo"] == "true"
-		base.UDP = kvs["udp-relay"] == "true"
 		return base, true
 
 	case "anytls":

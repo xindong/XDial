@@ -219,7 +219,8 @@ test: public-content-gate $(PATCHED_WORKFILE) test-patched-tailscale test-patche
 # 鸿蒙宿主经 cgo 直接调用共享核心，Android 和 gomobile 构建发现不了接口变化。
 # 只需要 Go，不需要鸿蒙 SDK、设备或签名。
 .PHONY: test-harmony-core
-test-harmony-core: $(PATCHED_WORKFILE)
+test-harmony-core: export GOTOOLCHAIN = go$(shell awk '$$1 == "go" {print $$2; exit}' go.mod)
+test-harmony-core: sing-box-test-validator
 	bash scripts/check-harmony-core.sh
 
 test-release-contract:

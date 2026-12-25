@@ -152,12 +152,16 @@ final class MobileIntentHost: XDialIntentHosting {
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        // 关闭针对连接意图。即使系统正在断开隧道，也要取消已启用或正在保存的接管。
-        if app.hasFormalTunnel || app.systemOnDemandState == .active || app.isArmingOnDemand
-            || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
+        let hasFormalConnection = app.hasFormalTunnel || app.systemOnDemandState == .active
+            || app.isArmingOnDemand || app.engine.status == "connecting"
+            || app.engine.status == "reconnecting" || app.hasPendingAutomaticReconnect
+        if hasFormalConnection || app.tailscaleSetupLineID == nil {
+            // Always use the manual disconnect transaction when a formal tunnel
+            // is active, and when no setup is running. This also clears a retry
+            // queued while the engine already reports disconnected.
             app.disconnect()
             _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
-        } else if app.tailscaleSetupLineID != nil {
+        } else {
             await withCheckedContinuation { continuation in
                 app.finishTailscaleSetup { continuation.resume() }
             }

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -81,8 +82,15 @@ func parseSS(uri string) (config.Line, bool) {
 	var port int
 
 	if i := strings.Index(uri, "@"); i >= 0 {
-		userInfo := tryBase64Decode(uri[:i])
-		hostPort := uri[i+1:]
+		userInfoEncoded, err := url.PathUnescape(uri[:i])
+		if err != nil {
+			return config.Line{}, false
+		}
+		userInfo := decodeSSUserInfo(userInfoEncoded)
+		hostPort, err := url.PathUnescape(uri[i+1:])
+		if err != nil {
+			return config.Line{}, false
+		}
 		parts := strings.SplitN(userInfo, ":", 2)
 		if len(parts) != 2 {
 			return config.Line{}, false
@@ -91,7 +99,11 @@ func parseSS(uri string) (config.Line, bool) {
 		password = parts[1]
 		server, port = parseHostPort(hostPort)
 	} else {
-		decoded := tryBase64Decode(uri)
+		encoded, err := url.PathUnescape(uri)
+		if err != nil {
+			return config.Line{}, false
+		}
+		decoded := decodeSSUserInfo(encoded)
 		if i := strings.Index(decoded, "@"); i >= 0 {
 			parts := strings.SplitN(decoded[:i], ":", 2)
 			if len(parts) != 2 {
@@ -122,6 +134,13 @@ func parseSS(uri string) (config.Line, bool) {
 		SSMethod: method,
 		SSPass:   password,
 	}, true
+}
+
+func decodeSSUserInfo(encoded string) string {
+	if strings.Contains(encoded, ":") {
+		return encoded
+	}
+	return tryBase64Decode(encoded)
 }
 
 // vmess://base64(json)
@@ -345,10 +364,17 @@ func anyTLSQueryALPN(values url.Values) ([]string, bool) {
 }
 
 func parseHostPort(s string) (string, int) {
+	if host, port, err := net.SplitHostPort(s); err == nil {
+		n, _ := strconv.Atoi(port)
+		return strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), n
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		return strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"), 0
+	}
 	if i := strings.LastIndex(s, ":"); i >= 0 {
 		host := s[:i]
 		port, _ := strconv.Atoi(s[i+1:])
-		return host, port
+		return strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), port
 	}
 	return s, 0
 }
