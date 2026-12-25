@@ -138,6 +138,9 @@ Trojan = trojan, trojan.example.com, 443, password=secret, udp-relay=true
 			t.Fatalf("udp-relay must not set UDP-over-TCP: %+v", line)
 		}
 		outbound := config.LineOutbound(&line)
+		if outbound == nil {
+			t.Fatalf("line did not produce an outbound: %+v", line)
+		}
 		if _, exists := outbound["udp_over_tcp"]; exists {
 			t.Fatalf("unexpected udp_over_tcp: %+v", outbound)
 		}
