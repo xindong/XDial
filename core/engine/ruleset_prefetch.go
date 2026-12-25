@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/sagernet/sing-box/common/srs"
+	"github.com/sagernet/sing-box/option"
 )
 
 const (
@@ -32,11 +35,6 @@ const (
 	// ruleSetMaxBytes 单个规则集大小上限，挡住填错 URL 时把磁盘写满。
 	ruleSetMaxBytes = 20 << 20
 )
-
-// srsMagic 是 sing-box 二进制规则集的文件头（common/srs.MagicBytes）。校验它是
-// 为了挡住"HTTP 200 但内容是登录门户/错误页"——那种垃圾一旦落盘，sing-box 解析
-// 本地规则集失败同样是启动期硬失败，等于把远程下载的坑原样搬到本地。
-var srsMagic = []byte{0x53, 0x52, 0x53}
 
 // prepareRuleSets 在 sing-box 启动前，把「sing-box 自己下载不了」的远程规则集
 // 抓成本地文件，返回改写后的 Profile 副本；调用方持有的 profile 不被修改。
@@ -311,14 +309,30 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 }
 
 func validateRuleSetContent(content []byte, format string) error {
-	if format == "source" {
-		if !json.Valid(content) {
-			return fmt.Errorf("内容不是合法 JSON")
-		}
-		return nil
+	var compat option.PlainRuleSetCompat
+	var err error
+	switch format {
+	case "source":
+		err = json.Unmarshal(content, &compat)
+	case "binary":
+		compat, err = srs.Read(bytes.NewReader(content), false)
+	default:
+		return fmt.Errorf("不支持的规则集格式 %q", format)
 	}
-	if len(content) < len(srsMagic) || string(content[:len(srsMagic)]) != string(srsMagic) {
-		return fmt.Errorf("内容不是 sing-box 二进制规则集")
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	plain, err := compat.Upgrade()
+	if err != nil {
+		return fmt.Errorf("规则集语义无效: %w", err)
+	}
+	if len(plain.Rules) == 0 {
+		return fmt.Errorf("规则集语义无效: 没有规则")
+	}
+	for _, rule := range plain.Rules {
+		if !rule.IsValid() {
+			return fmt.Errorf("规则集语义无效: 包含空规则")
+		}
 	}
 	return nil
 }
