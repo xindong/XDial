@@ -3,6 +3,7 @@
 package libbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -75,6 +76,37 @@ func TestAndroidRefreshPreservesCacheWhenScenarioTotalExceedsQuota(t *testing.T)
 	}
 	if result.Updated != 0 || result.Failed != 1 || string(stored) != string(old) {
 		t.Fatalf("quota failure overwrote cache: result=%+v size=%d", result, len(stored))
+	}
+}
+
+func TestAndroidRefreshFailureDoesNotReleaseQuotaForLaterItem(t *testing.T) {
+	root := t.TempDir()
+	firstPath := filepath.Join(root, "first.json")
+	secondPath := filepath.Join(root, "second.json")
+	old := bytes.Repeat([]byte{'o'}, 450_000)
+	for _, path := range []string{firstPath, secondPath} {
+		if err := writeNERuleSetCache(path, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newContent := bytes.Repeat([]byte{'n'}, 700_000)
+	result := refreshAndroidRuleCopiesWithBudgetAndPaths(
+		context.Background(),
+		[]pendingNERuleSetRefresh{{LocalPath: firstPath}, {LocalPath: secondPath}},
+		func(item pendingNERuleSetRefresh) ([]byte, error) {
+			if item.LocalPath == firstPath {
+				return nil, errors.New("simulated write-path failure")
+			}
+			return newContent, nil
+		},
+		func() bool { return true },
+		900_000,
+		[]string{firstPath, secondPath},
+	)
+	first, firstErr := os.ReadFile(firstPath)
+	second, secondErr := os.ReadFile(secondPath)
+	if result.Updated != 0 || result.Failed != 2 || firstErr != nil || secondErr != nil || !bytes.Equal(first, old) || !bytes.Equal(second, old) {
+		t.Fatalf("failed refresh released quota or overwrote cache: result=%+v first=%v second=%v", result, firstErr, secondErr)
 	}
 }
 

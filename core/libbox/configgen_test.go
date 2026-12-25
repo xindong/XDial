@@ -74,6 +74,21 @@ func TestWriteNERuleSetCacheWithQuotaSerializesReplacementBudget(t *testing.T) {
 	}
 }
 
+func TestWriteNERuleSetCacheWithQuotaIgnoresOldURLCopies(t *testing.T) {
+	root := t.TempDir()
+	oldPath := filepath.Join(root, "old.json")
+	activePath := filepath.Join(root, "active.json")
+	if err := writeNERuleSetCache(oldPath, bytes.Repeat([]byte{'o'}, 600_000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuotaAndPaths(activePath, bytes.Repeat([]byte{'n'}, 500_000), 1_000_000, []string{activePath}); err != nil {
+		t.Fatalf("old URL copy blocked active refresh: %v", err)
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("old URL copy was removed: %v", err)
+	}
+}
+
 func TestGenerateNEConfigIncludesTailscaleEndpointWithMobileDNSDispatcher(t *testing.T) {
 	basePath := t.TempDir()
 	profile := config.Profile{

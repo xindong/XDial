@@ -1174,7 +1174,7 @@ func (l *Libbox) refreshRuleSet(refreshJSON string, expectedGeneration uint64) e
 	if !l.probeGenerationIsCurrent(generation) {
 		return fmt.Errorf("connection changed during rule-set refresh")
 	}
-	if err := writeNERuleSetCacheWithQuota(cleanPath, content, maxNERuleSetBytes); err != nil {
+	if err := writeNERuleSetCacheWithQuotaAndPaths(cleanPath, content, maxNERuleSetBytes, refresh.ActivePaths); err != nil {
 		return err
 	}
 	refreshSucceeded = true
