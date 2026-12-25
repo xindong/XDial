@@ -287,9 +287,12 @@ func TestPrepareRuleSetsVPNBoundRequiresBridge(t *testing.T) {
 		config.Line{ID: "vpn", Type: config.LineTypeVPN, Enabled: true, VPNServer: "vpn.example.com"},
 		config.RuleBinding{LineID: "vpn"},
 	)
-	prepared, problems := prepareForTest(t, profile, t.TempDir())
-	if len(problems) != 1 || prepared.RuleSets[0].Enabled {
-		t.Fatalf("problems = %v, enabled = %v", problems, prepared.RuleSets[0].Enabled)
+	_, problems, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil {
+		t.Fatalf("expected startup failure when VPN-bound rule set has no tunnel")
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v, want no soft failures", problems)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("hits = %d, want 0 (must not fall back to the direct path)", hits.Load())
