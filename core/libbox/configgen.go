@@ -1748,6 +1748,23 @@ func writeNERuleSetCache(localPath string, content []byte) error {
 	return storeNERuleSetCache(localPath, content, false)
 }
 
+func ruleSetCacheDirectoryTotal(localPath string) int64 {
+	entries, err := os.ReadDir(filepath.Dir(localPath))
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // Serialize publication with the final bundled-copy check. A concurrent
 // refresh or user import always wins, regardless of which write began first.
 var ruleCachePublish sync.Mutex
