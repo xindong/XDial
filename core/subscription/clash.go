@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -241,6 +242,11 @@ func getInt(m map[string]interface{}, key string) int {
 		return int(n)
 	case int64:
 		return int(n)
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(n))
+		if err == nil {
+			return parsed
+		}
 	}
 	return 0
 }
