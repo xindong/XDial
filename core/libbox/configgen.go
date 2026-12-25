@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -153,13 +154,15 @@ type transparentProxySession struct {
 }
 
 type transparentProxyRuleSetRefresh struct {
-	RuleSetID    string `json:"rule_set_id"`
-	URL          string `json:"url"`
-	LocalPath    string `json:"local_path"`
-	InputFormat  string `json:"input_format"`
-	StoredFormat string `json:"stored_format"`
-	OutboundTag  string `json:"outbound_tag"`
-	ResolverTag  string `json:"resolver_tag"`
+	RuleSetID    string   `json:"rule_set_id"`
+	URL          string   `json:"url"`
+	LocalPath    string   `json:"local_path"`
+	InputFormat  string   `json:"input_format"`
+	StoredFormat string   `json:"stored_format"`
+	OutboundTag  string   `json:"outbound_tag"`
+	ResolverTag  string   `json:"resolver_tag"`
+	TotalBytes   int64    `json:"total_bytes,omitempty"`
+	ActivePaths  []string `json:"active_paths,omitempty"`
 }
 
 type pendingNERuleSetRefresh struct {
@@ -461,6 +464,19 @@ func GenerateTransparentProxyRuleSetBootstrapWithCapabilities(
 	if err := json.Unmarshal([]byte(systemDNSJSON), &systemDNS); err != nil {
 		return "", fmt.Errorf("decode system DNS snapshot: %w", err)
 	}
+	var activeGeneratedConfig []byte
+	if generated, generateErr := config.GenerateSingBoxTransparentProxyWithCapabilities(
+		profile,
+		listenPort,
+		socksUsername,
+		socksPassword,
+		basePath,
+		underlayInterface,
+		systemDNS,
+		directIPv6Available,
+	); generateErr == nil {
+		activeGeneratedConfig = generated
+	}
 
 	groups := make(map[string]*transparentProxyRuleSetBootstrapGroup)
 	var groupOrder []string
@@ -564,7 +580,11 @@ func GenerateTransparentProxyRuleSetBootstrapWithCapabilities(
 		if outboundTag == "" {
 			return "", fmt.Errorf("RuleSet bootstrap Line has no runtime outbound")
 		}
-		refreshes, err := transparentProxyRuleSetRefreshes(group.Refreshes, lineOutbounds)
+		activePaths := mergeActiveNERuleSetCachePaths(
+			activeNERuleSetCachePaths(profile, basePath, activeGeneratedConfig),
+			activeNERuleSetCachePaths(profile, basePath, data),
+		)
+		refreshes, err := transparentProxyRuleSetRefreshes(group.Refreshes, lineOutbounds, activeNERuleSetCacheTotal(activePaths), activePaths)
 		if err != nil {
 			return "", err
 		}
@@ -1037,6 +1057,8 @@ func opaqueLineRuntimeIdentity(material interface{}) (string, error) {
 func transparentProxyRuleSetRefreshes(
 	pending []pendingNERuleSetRefresh,
 	lineOutbounds map[string]string,
+	totalBytes int64,
+	activePaths []string,
 ) ([]transparentProxyRuleSetRefresh, error) {
 	refreshes := make([]transparentProxyRuleSetRefresh, 0, len(pending))
 	for _, item := range pending {
@@ -1059,6 +1081,8 @@ func transparentProxyRuleSetRefreshes(
 			StoredFormat: item.StoredFormat,
 			OutboundTag:  outboundTag,
 			ResolverTag:  resolverTag,
+			TotalBytes:   totalBytes,
+			ActivePaths:  activePaths,
 		})
 	}
 	return refreshes, nil
@@ -1216,7 +1240,7 @@ func generateNESession(profileJSON, vpnServerIP, basePath string, allowDownload 
 	session := neSession{
 		ConfigJSON:            string(data),
 		LineRuntimeIdentities: identities,
-		RuleSetRefreshes:      neRuleSetRefreshes(profile, pendingRefreshes, lineOutbounds),
+		RuleSetRefreshes:      neRuleSetRefreshes(profile, pendingRefreshes, lineOutbounds, data),
 	}
 	lineFor := func(lineID string) (*neSessionLine, error) {
 		identity := identities[lineID]
@@ -1329,6 +1353,7 @@ func neRuleSetRefreshes(
 	profile *config.Profile,
 	pending []pendingNERuleSetRefresh,
 	lineOutbounds map[string]string,
+	configJSON []byte,
 ) []transparentProxyRuleSetRefresh {
 	if len(pending) == 0 {
 		return nil
@@ -1343,6 +1368,11 @@ func neRuleSetRefreshes(
 			continue
 		}
 		resolverTag, _ := config.NEResolverForOutbound(profile, outboundTag, config.MobileDirectDNSTag)
+		activePaths := finalNERuleSetCachePaths(filepath.Dir(filepath.Dir(item.LocalPath)), configJSON)
+		activePathsForRequest := activePaths
+		if len(refreshes) > 0 {
+			activePathsForRequest = nil
+		}
 		refreshes = append(refreshes, transparentProxyRuleSetRefresh{
 			RuleSetID:    item.RuleSetID,
 			URL:          item.URL,
@@ -1351,6 +1381,8 @@ func neRuleSetRefreshes(
 			StoredFormat: item.StoredFormat,
 			OutboundTag:  outboundTag,
 			ResolverTag:  resolverTag,
+			TotalBytes:   activeNERuleSetCacheTotal(activePaths),
+			ActivePaths:  activePathsForRequest,
 		})
 	}
 	if len(refreshes) == 0 {
@@ -1670,6 +1702,127 @@ func materializeNERuleSetsWithFetchForRule(profile *config.Profile, basePath str
 	return pendingRefreshes, nil
 }
 
+// activeNERuleSetCachePaths returns only the cache files referenced by the
+// active profile and generated data-plane config. Old URL copies remain on
+// disk for offline recovery but do not consume this Scenario's refresh quota.
+func activeNERuleSetCachePaths(profile *config.Profile, basePath string, configJSON []byte) []string {
+	if profile == nil || profile.ActiveScenario() == nil {
+		return nil
+	}
+	ruleDir := filepath.Join(basePath, "xdial-rule-sets")
+	paths := make(map[string]bool)
+	add := func(path string) {
+		if path == "" || !filepath.IsAbs(path) || filepath.Dir(path) != ruleDir {
+			return
+		}
+		paths[path] = true
+	}
+	seenRules := make(map[string]bool)
+	for _, binding := range profile.ActiveScenario().Bindings {
+		rule := profile.FindRuleSet(binding.RuleSetID)
+		if rule == nil || !rule.Enabled || rule.Type != config.RuleSetTypeURL || seenRules[rule.ID] {
+			continue
+		}
+		seenRules[rule.ID] = true
+		inputFormat := neRuleSetFormat(rule)
+		storedFormat := inputFormat
+		if storedFormat == "text" {
+			storedFormat = "source"
+		}
+		add(neRuleSetCachePath(ruleDir, "profile", rule.ID, rule.URL, inputFormat, storedFormat))
+	}
+	var document struct {
+		Route struct {
+			RuleSet []struct {
+				Type   string `json:"type"`
+				Tag    string `json:"tag"`
+				Path   string `json:"path"`
+				URL    string `json:"url"`
+				Format string `json:"format"`
+			} `json:"rule_set"`
+		} `json:"route"`
+	}
+	if json.Unmarshal(configJSON, &document) == nil {
+		for _, ruleSet := range document.Route.RuleSet {
+			if ruleSet.Type == "local" {
+				if strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.Path != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
+					add(neRuleSetCachePath(ruleDir, "generated-local", ruleSet.Tag, "file://"+ruleSet.Path, ruleSet.Format, ruleSet.Format))
+				} else {
+					add(ruleSet.Path)
+				}
+			} else if ruleSet.Type == "remote" && strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.URL != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
+				add(neRuleSetCachePath(ruleDir, "generated", ruleSet.Tag, ruleSet.URL, ruleSet.Format, ruleSet.Format))
+			}
+		}
+	}
+	result := make([]string, 0, len(paths))
+	for path := range paths {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
+}
+
+// finalNERuleSetCachePaths extracts the paths from a configuration after all
+// generated local rule sets have been materialized. At this stage a local
+// GEOIP path is already the managed cache path and must not be hashed again.
+func finalNERuleSetCachePaths(basePath string, configJSON []byte) []string {
+	ruleDir := filepath.Join(basePath, "xdial-rule-sets")
+	paths := make(map[string]bool)
+	add := func(path string) {
+		if path == "" || !filepath.IsAbs(path) || filepath.Dir(path) != ruleDir {
+			return
+		}
+		paths[path] = true
+	}
+	var document struct {
+		Route struct {
+			RuleSet []struct {
+				Type string `json:"type"`
+				Path string `json:"path"`
+			} `json:"rule_set"`
+		} `json:"route"`
+	}
+	if json.Unmarshal(configJSON, &document) == nil {
+		for _, ruleSet := range document.Route.RuleSet {
+			if ruleSet.Type == "local" {
+				add(ruleSet.Path)
+			}
+		}
+	}
+	result := make([]string, 0, len(paths))
+	for path := range paths {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func mergeActiveNERuleSetCachePaths(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	for _, group := range groups {
+		for _, path := range group {
+			seen[path] = true
+		}
+	}
+	result := make([]string, 0, len(seen))
+	for path := range seen {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func activeNERuleSetCacheTotal(paths []string) int64 {
+	var total int64
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // loadOrFetchNERuleSet is the cold-cache primitive. Warm-cache startup is handled
 // before this function so even an expired validated copy never blocks connection.
 func loadOrFetchNERuleSet(
@@ -1745,17 +1898,28 @@ func validateNERuleSet(
 }
 
 func writeNERuleSetCache(localPath string, content []byte) error {
-	return storeNERuleSetCache(localPath, content, false)
+	return storeNERuleSetCacheWithQuota(localPath, content, false, 0)
 }
 
+func writeNERuleSetCacheWithQuota(localPath string, content []byte, quota int64) error {
+	return storeNERuleSetCacheWithQuotaAndPaths(localPath, content, false, quota, nil)
+}
+
+func writeNERuleSetCacheWithQuotaAndPaths(localPath string, content []byte, quota int64, activePaths []string) error {
+	return storeNERuleSetCacheWithQuotaAndPaths(localPath, content, false, quota, activePaths)
+}
+
+// ruleSetCacheDirectoryTotal counts the published rule-set files in one
+// scenario cache directory. Temporary files are ignored so a failed write
+// never consumes quota.
 func ruleSetCacheDirectoryTotal(localPath string) int64 {
-	entries, err := os.ReadDir(filepath.Dir(localPath))
+	entries, err := os.ReadDir(localPath)
 	if err != nil {
 		return 0
 	}
 	var total int64
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".xdial-rule-set-") {
 			continue
 		}
 		if info, err := entry.Info(); err == nil {
@@ -1770,6 +1934,14 @@ func ruleSetCacheDirectoryTotal(localPath string) int64 {
 var ruleCachePublish sync.Mutex
 
 func storeNERuleSetCache(localPath string, content []byte, bundled bool) error {
+	return storeNERuleSetCacheWithQuota(localPath, content, bundled, 0)
+}
+
+func storeNERuleSetCacheWithQuota(localPath string, content []byte, bundled bool, quota int64) error {
+	return storeNERuleSetCacheWithQuotaAndPaths(localPath, content, bundled, quota, nil)
+}
+
+func storeNERuleSetCacheWithQuotaAndPaths(localPath string, content []byte, bundled bool, quota int64, activePaths []string) error {
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return fmt.Errorf("prepare local rule-set directory: %w", err)
 	}
@@ -1804,6 +1976,19 @@ func storeNERuleSetCache(localPath string, content []byte, bundled bool) error {
 	defer ruleCachePublish.Unlock()
 	if bundled && !emptyRuleCache(localPath) {
 		return nil
+	}
+	if quota > 0 {
+		total := ruleSetCacheDirectoryTotal(filepath.Dir(localPath))
+		if activePaths != nil {
+			total = activeNERuleSetCacheTotal(activePaths)
+		}
+		oldSize := int64(0)
+		if info, statErr := os.Stat(localPath); statErr == nil {
+			oldSize = info.Size()
+		}
+		if total-oldSize+int64(len(content)) > quota {
+			return fmt.Errorf("remote rule sets exceed the total size limit")
+		}
 	}
 	if err := os.Rename(tempPath, localPath); err != nil {
 		return fmt.Errorf("store local rule set: %w", err)

@@ -220,6 +220,21 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertTrue(decoded.isValid)
     }
 
+    func testAsyncFailureClearsPendingPackageOnlyForTerminalStages() {
+        XCTAssertTrue(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: true,
+            startupStage: "engine_failed"
+        ))
+        XCTAssertFalse(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: true,
+            startupStage: "engine_network_unavailable"
+        ))
+        XCTAssertFalse(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: false,
+            startupStage: "engine_failed"
+        ))
+    }
+
     func testNonemptySystemOptionsDoNotMasqueradeAsManualStart() {
         XCTAssertFalse(OnDemandManualStartContract.isComplete(
             configJSON: nil,
@@ -322,6 +337,69 @@ final class OnDemandReconnectTests: XCTestCase {
             hasStartEnvelope: false,
             restoringSuspendedIntent: true
         ))
+    }
+
+    func testReenabledAutoReconnectRestoresOnlyAnInFlightStartPackage() {
+        // The switch can be toggled while the tunnel is still connecting. A
+        // retained package keeps this same connection eligible for recovery.
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: true,
+            restoringSuspendedIntent: true
+        ))
+    }
+
+    func testSystemSettingsDisconnectRevokesSuspendedRestoreIntent() {
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+            for: .connected
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+            for: .disconnecting
+        ))
+
+        var hasRecoveryIntent = true
+        for status in [NEVPNStatus.connected, .disconnecting, .disconnected] {
+            if !SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(for: status)
+                || SystemOnDemandReconnectPolicy.shouldRevokeSuspendedIntent(for: status) {
+                hasRecoveryIntent = false
+            }
+        }
+        XCTAssertFalse(hasRecoveryIntent)
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+            hasPendingEnvelope: true, hasRecoveryIntent: false
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+            hasPendingEnvelope: false, hasRecoveryIntent: true
+        ))
+    }
+
+    func testFailedStartClearsItsPackageBeforeAutoReconnectCanBeReenabled() {
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldClearPendingEnvelopeAfterStartFailure(
+            savedForNetworkRecovery: false,
+            noNetworkAvailable: false
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: false,
+            restoringSuspendedIntent: true
+        ))
+    }
+
+    func testReenableWithoutAStartPackageExplainsThatTheNextConnectionWillApplyIt() {
+        _ = OnDemandStartEnvelopeStore.clear()
+        defer { _ = OnDemandStartEnvelopeStore.clear() }
+        let manager = TunnelManager()
+        manager.applyLoadedSystemOnDemandState(false)
+
+        manager.setSystemOnDemandEnabled(false)
+        manager.setSystemOnDemandEnabled(true)
+
+        XCTAssertEqual(
+            manager.systemOnDemandState,
+            .failed("本次连接无法补回自动重连启动包，将在下次连接时生效")
+        )
     }
 
     func testSavedOnDemandRulesAreRewrittenOnlyWhenTheyDifferFromTheWiFiPolicy() {

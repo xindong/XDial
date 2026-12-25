@@ -22,7 +22,12 @@ struct OnDemandStartEnvelope: Codable, Equatable, Sendable {
               !items.isEmpty else {
             return []
         }
-        return items.compactMap { item in
+        let sharedPaths = items.compactMap { $0["active_paths"] as? [String] }.first
+        return items.compactMap { source in
+            var item = source
+            if item["active_paths"] == nil, let sharedPaths {
+                item["active_paths"] = sharedPaths
+            }
             guard JSONSerialization.isValidJSONObject(item),
                   let encoded = try? JSONSerialization.data(withJSONObject: item),
                   let text = String(data: encoded, encoding: .utf8) else {
@@ -126,6 +131,13 @@ enum OnDemandStartEnvelopeFailurePolicy {
         default:
             return false
         }
+    }
+
+    static func shouldClearPendingEnvelopeAfterAsyncFailure(
+        hasPendingEnvelope: Bool,
+        startupStage: String?
+    ) -> Bool {
+        hasPendingEnvelope && !isTransient(stage: startupStage)
     }
 }
 
