@@ -91,12 +91,21 @@ func runPacket(ctx context.Context, raw string, peer netip.Addr, name string, a 
 	if e != nil || id == a.id {
 		return nil, errPacketRules
 	}
-	if a.plan.proxy && len(a.plan.servers) == 0 {
-		// A direct session has no tunnel disconnect signal. TEST-NET stays
-		// outside capture, so this lookup still sees the physical route.
+	if a.plan.proxy {
+		// Proxy and all-direct sessions have no tunnel disconnect signal.
+		// Keep checking the physical binding even when a proxy endpoint stays
+		// in the same subnet. DHCP renewal and interface replacement must
+		// enter the normal reconnect path instead of leaving a dead capture
+		// session marked as connected.
 		binding := physicalBinding(nic, src)
-		read := gatewayPath(directPeer, 0)
-		a.checkDirect = func() error { return binding.checkDirect(uint64(id), read()) }
+		if len(a.plan.servers) == 0 {
+			// TEST-NET stays outside capture, so this lookup still sees the
+			// physical route for an all-direct session.
+			read := gatewayPath(directPeer, 0)
+			a.checkDirect = func() error { return binding.checkDirect(uint64(id), read()) }
+		} else {
+			a.checkDirect = binding.check
+		}
 	}
 	servers, e := id.DNS()
 	if e != nil {

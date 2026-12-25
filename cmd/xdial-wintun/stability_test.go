@@ -100,3 +100,19 @@ func TestDirectBindingSameSubnet(t *testing.T) {
 		t.Fatal("replaced or missing physical route accepted")
 	}
 }
+
+func TestProxyBindingSameSubnet(t *testing.T) {
+	// A proxy session has no gateway path to compare. Its physical binding
+	// still must reject a DHCP renewal on the same subnet so the owner can
+	// enter the automatic reconnect flow.
+	source := netip.MustParseAddr("192.168.1.20")
+	current := source
+	binding := uplinkBinding{source: source, read: func() (netip.Addr, error) { return current, nil }}
+	if binding.check() != nil {
+		t.Fatal("proxy binding rejected its original address")
+	}
+	current = netip.MustParseAddr("192.168.1.21")
+	if binding.check() != errOffline {
+		t.Fatal("proxy binding accepted a same-subnet address change")
+	}
+}
