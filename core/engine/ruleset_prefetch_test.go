@@ -285,6 +285,39 @@ func TestPrepareRuleSetsFallsBackToStaleCache(t *testing.T) {
 	}
 }
 
+func TestPrepareRuleSetsSeedsCacheWhenProxyFetchLineChanges(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		t.Run(map[bool]string{true: "fresh", false: "stale"}[fresh], func(t *testing.T) {
+			dir := t.TempDir()
+			profile := remotePolicyProfile(
+				"https://offline.example.invalid/rules.srs",
+				config.Line{ID: "proxy", Type: config.LineTypeTrojan, Enabled: true},
+				config.RuleBinding{LineID: "proxy"},
+			)
+			cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], "binary")
+			if err := os.WriteFile(cachePath, srsPayload(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !fresh {
+				old := time.Now().Add(-72 * time.Hour)
+				if err := os.Chtimes(cachePath, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prepared, problems, err := prepareForTestResult(t, profile, dir)
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			if len(problems) != 0 {
+				t.Fatalf("problems = %v", problems)
+			}
+			if prepared.RuleSets[0].URL != "file://"+cachePath {
+				t.Fatalf("cached rule set was discarded: %s", prepared.RuleSets[0].URL)
+			}
+		})
+	}
+}
+
 // 缓存够新时一个网络请求都不该发：连接路径上不做无谓等待。
 func TestPrepareRuleSetsReusesFreshCache(t *testing.T) {
 	var hits atomic.Int32
@@ -485,6 +518,22 @@ func TestPrepareRuleSetsFetchesVPNBoundSetThroughTunnel(t *testing.T) {
 		if dialed[i] != want[i] {
 			t.Fatalf("tunnel dials = %v, want %v", dialed, want)
 		}
+	}
+}
+
+func TestTunnelTransportRejectsHostnameWithoutTunnelDNS(t *testing.T) {
+	var dialed atomic.Int32
+	transport := newTunnelTransport(func(context.Context, string) (net.Conn, error) {
+		dialed.Add(1)
+		return nil, errors.New("unexpected tunnel dial")
+	}, "")
+	conn, err := transport.DialContext(context.Background(), "tcp", "rules.example:443")
+	if err == nil {
+		conn.Close()
+		t.Fatal("expected hostname resolution to fail without tunnel DNS")
+	}
+	if dialed.Load() != 0 {
+		t.Fatalf("tunnel dial count = %d, want 0", dialed.Load())
 	}
 }
 

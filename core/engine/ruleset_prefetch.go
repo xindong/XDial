@@ -90,6 +90,15 @@ func prepareRuleSets(
 		if ruleSet == nil {
 			continue
 		}
+		if target.singBoxManaged {
+			format := ruleSetFormat(ruleSet)
+			localPath := ruleSetCachePath(cacheDir, ruleSet, format)
+			if cachedRuleSetIsUsable(localPath, format) {
+				ruleSet.Format = format
+				ruleSet.URL = "file://" + localPath
+			}
+			continue
+		}
 		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN, target.fetchLineID)
 		if err != nil {
 			return prepared, problems, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
@@ -115,6 +124,9 @@ type ruleSetPrefetchTarget struct {
 	fetchLineID string
 	// viaVPN 表示该规则集的 fetch_line_id 指向 AnyConnect 线路，下载要经隧道走。
 	viaVPN bool
+	// singBoxManaged 表示代理类线路由 sing-box 下载。daemon 仍可 seed
+	// an existing validated cache so a line-only edit does not break offline startup.
+	singBoxManaged bool
 }
 
 // ruleSetPrefetchTargets 挑出必须由 daemon 代抓的 URL 规则集。
@@ -143,6 +155,11 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		if line != nil && line.Enabled {
 			switch line.Type {
 			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
+				targets = append(targets, ruleSetPrefetchTarget{
+					ruleSetID:      ruleSet.ID,
+					fetchLineID:    ruleSet.EffectiveFetchLineID(),
+					singBoxManaged: true,
+				})
 				continue
 			}
 		}
@@ -153,6 +170,14 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		})
 	}
 	return targets
+}
+
+func cachedRuleSetIsUsable(localPath, format string) bool {
+	content, err := os.ReadFile(localPath)
+	if err != nil || len(content) == 0 || len(content) > ruleSetMaxBytes {
+		return false
+	}
+	return validateRuleSetContent(content, format) == nil
 }
 
 // ruleSetFetcher 持有两条下载路径：启动前 Underlay，以及经 AnyConnect 隧道。
@@ -196,10 +221,10 @@ func tunnelDNSServer(enterpriseDNS []string) string {
 // （TCP 53——桥只实现了 TCP，UDP 拨不出去），再拿解析出的 IPv4 走 dial。
 // 这两步正是 sing-box 的 vpn outbound 做不到的部分（见 prepareRuleSets 注释）。
 //
-// dnsServer 为空（服务端没下发 DNS）时退回本机解析器：应答可能非权威或被篡改，
-// 但连接仍然经隧道出去，比整条规则不可用好。
+// dnsServer 为空时不允许退回本机解析器。把指定线路的域名交给 Underlay
+// 会让解析脱离隧道，违反获取线路与解析线路一致的约束。
 func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
-	resolver := &net.Resolver{PreferGo: true}
+	var resolver *net.Resolver
 	if dnsServer != "" {
 		resolver = &net.Resolver{
 			PreferGo: true,
@@ -218,6 +243,9 @@ func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
 			}
 			if net.ParseIP(host) != nil {
 				return dial(ctx, addr)
+			}
+			if resolver == nil {
+				return nil, fmt.Errorf("经隧道获取规则时没有可用的隧道内 DNS")
 			}
 			// 只要 IPv4：桥是纯 IPv4 的 gVisor 栈，AAAA 结果拨不出去。
 			ips, err := resolver.LookupIP(ctx, "ip4", host)

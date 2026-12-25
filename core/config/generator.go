@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path"
 	"strings"
 	"unicode"
@@ -2898,7 +2899,10 @@ func sbResolveRuleSetFormat(c *RuleSet) string {
 			return "source"
 		}
 	}
-	ext := strings.ToLower(path.Ext(c.URL))
+	ext := ""
+	if parsed, err := url.Parse(c.URL); err == nil {
+		ext = strings.ToLower(path.Ext(parsed.Path))
+	}
 	switch ext {
 	case ".srs":
 		return "binary"
