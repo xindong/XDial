@@ -324,14 +324,26 @@ final class OnDemandReconnectTests: XCTestCase {
         ))
     }
 
-    func testReenabledAutoReconnectCanRestoreAStartPackageDuringConnection() {
+    func testReenabledAutoReconnectRestoresOnlyAnInFlightStartPackage() {
         // The switch can be toggled while the tunnel is still connecting. A
-        // retained in-memory package lets this same connection become eligible
-        // for system recovery instead of remaining in a permanent pending state.
+        // retained package keeps this same connection eligible for recovery.
         XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: true,
             tunnelReady: false,
             hasStartEnvelope: true,
+            restoringSuspendedIntent: true
+        ))
+    }
+
+    func testFailedStartClearsItsPackageBeforeAutoReconnectCanBeReenabled() {
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldClearPendingEnvelopeAfterStartFailure(
+            savedForNetworkRecovery: false,
+            noNetworkAvailable: false
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true,
+            tunnelReady: false,
+            hasStartEnvelope: false,
             restoringSuspendedIntent: true
         ))
     }

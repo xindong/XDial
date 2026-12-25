@@ -861,6 +861,15 @@ enum SystemOnDemandReconnectPolicy {
         userEnabled && (tunnelReady || restoringSuspendedIntent) && hasStartEnvelope
     }
 
+    /// Keep the package only for a saved start that failed because the network
+    /// was unavailable. Other failures terminate the start intent.
+    static func shouldClearPendingEnvelopeAfterStartFailure(
+        savedForNetworkRecovery: Bool,
+        noNetworkAvailable: Bool
+    ) -> Bool {
+        !(savedForNetworkRecovery && noNetworkAvailable)
+    }
+
     #if os(iOS)
     /// A retained Settings package is not itself a request to reconnect. Only an
     /// observed, running Settings start can supply a missing on-demand package.
@@ -3697,16 +3706,21 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     } catch {
                         guard self.isCurrentStartOperation(operationID) else { return }
                         let cause = error as NSError
-                        if savedForNetworkRecovery, let manager = self.manager,
-                           cause.domain == NEVPNConnectionErrorDomain,
-                           cause.code == NEVPNConnectionError.noNetworkAvailable.rawValue {
+                        let noNetworkAvailable = cause.domain == NEVPNConnectionErrorDomain
+                            && cause.code == NEVPNConnectionError.noNetworkAvailable.rawValue
+                        if savedForNetworkRecovery, let manager = self.manager, noNetworkAvailable {
                             self.engine?.suppressNextAutomaticReconnect()
                             self.enableSystemOnDemand(manager)
                         } else {
                             _ = OnDemandStartEnvelopeStore.clear()
-                            // A terminal start failure must not leave an in-memory
-                            // package that a later toggle could arm again.
-                            self.pendingOnDemandEnvelope = nil
+                            if SystemOnDemandReconnectPolicy.shouldClearPendingEnvelopeAfterStartFailure(
+                                savedForNetworkRecovery: savedForNetworkRecovery,
+                                noNetworkAvailable: noNetworkAvailable
+                            ) {
+                                // A terminal start failure must not leave an in-memory
+                                // package that a later toggle could arm again.
+                                self.pendingOnDemandEnvelope = nil
+                            }
                         }
                         self.activeStartAttemptID = nil
                         #if os(iOS)
