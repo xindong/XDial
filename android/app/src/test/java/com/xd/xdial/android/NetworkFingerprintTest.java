@@ -2,6 +2,8 @@ package com.xd.xdial.android;
 
 import android.net.LinkAddress;
 import android.net.LinkProperties;
+import android.net.IpPrefix;
+import android.net.RouteInfo;
 import java.net.InetAddress;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
@@ -30,5 +32,15 @@ public final class NetworkFingerprintTest {
   String original=NetworkFingerprint.from(links("rmnet0","192.0.2.10","192.0.2.53"));
   assertNotEquals(original,NetworkFingerprint.from(links("rmnet1","192.0.2.10","192.0.2.53")));
   assertNotEquals(original,NetworkFingerprint.from(links("rmnet0","192.0.2.11","192.0.2.53")));
+ }
+
+ @Test public void includesRoutesInTheIdentity() throws Exception {
+  LinkProperties first=links("rmnet0","192.0.2.10","192.0.2.53");
+  LinkProperties second=links("rmnet0","192.0.2.10","192.0.2.53");
+  first.addRoute(new RouteInfo(new IpPrefix(InetAddress.getByName("0.0.0.0"),0),
+   InetAddress.getByName("192.0.2.1"),"rmnet0"));
+  second.addRoute(new RouteInfo(new IpPrefix(InetAddress.getByName("0.0.0.0"),0),
+   InetAddress.getByName("192.0.2.254"),"rmnet0"));
+  assertNotEquals(NetworkFingerprint.from(first),NetworkFingerprint.from(second));
  }
 }
