@@ -2047,13 +2047,24 @@ final class EmbeddedSingBoxRuntime {
                         guard let instance = self.currentEngine() else {
                             return
                         }
+                        let boxGeneration = instance.ruleSetRefreshGeneration()
                         for (refreshIndex, refresh) in
                             session.refreshes.enumerated()
                         {
+                            guard self.currentEngine() === instance,
+                                  RuleSetRefreshGenerationPolicy.accepts(
+                                      expected: boxGeneration,
+                                      current: instance.ruleSetRefreshGeneration()
+                                  ) else {
+                                return
+                            }
                             do {
                                 let request = try
                                     self.encodedRuleSetRefreshRequest(refresh)
-                                try instance.refreshRuleSet(request)
+                                try instance.refreshRuleSet(
+                                    forGeneration: request,
+                                    generation: boxGeneration
+                                )
                                 self.logger.notice(
                                     "rule-set-refresh-ready phase=active session=\(sessionIndex, privacy: .public) index=\(refreshIndex, privacy: .public)"
                                 )
