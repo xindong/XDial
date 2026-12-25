@@ -414,7 +414,7 @@ func (s *Service) apply(ctx context.Context, operation string, profile json.RawM
 			}
 			return failureCode
 		}
-		s.underlay = identity
+		s.recordCommittedUnderlay(identity)
 		s.controller.CompleteAttempt(epoch, true, false, 0)
 		s.observeResolverLease()
 		return "ok"
@@ -448,6 +448,7 @@ func (s *Service) apply(ctx context.Context, operation string, profile json.RawM
 		s.core.AbortPreparedSwitch()
 		return "switch_failed"
 	}
+	s.recordCommittedUnderlay(identity)
 	s.profile = profile
 	s.revision++
 	committedCore, committedRevision := s.core, s.revision
@@ -464,6 +465,11 @@ func (s *Service) apply(ctx context.Context, operation string, profile json.RawM
 	})
 	return "ok"
 }
+
+func (s *Service) recordCommittedUnderlay(identity string) {
+	s.underlay = identity
+}
+
 func (s *Service) stopCore() {
 	if s.core != nil {
 		s.core.Stop()

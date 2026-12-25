@@ -36,6 +36,7 @@ const dnsSelfHealInterval = 5 * time.Minute
 
 type Engine struct {
 	mu      sync.Mutex
+	socksMu sync.RWMutex
 	status  Status
 	vpn     *VPNClient
 	bridge  *VPNBridge
@@ -244,8 +245,23 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		return fmt.Errorf("Underlay 不兼容: %w", err)
 	}
 	slog.Info("captured system Underlay", "interface", underlayInterface)
+	effectiveProfile, err := config.ExpandRuleSetGroups(profile)
+	if err != nil {
+		return err
+	}
+	plan, err := config.BuildConnectionPlan(effectiveProfile)
+	if err != nil {
+		return err
+	}
 
-	vpnLine := profile.ActiveVPNLine()
+	vpnLine := effectiveProfile.ActiveVPNLine()
+	planVPNID, planErr := config.ActiveVPNLineID(plan)
+	if planErr != nil {
+		return planErr
+	}
+	if (vpnLine == nil) != (planVPNID == "") || (vpnLine != nil && vpnLine.ID != planVPNID) {
+		return fmt.Errorf("active AnyConnect line does not match connection plan: profile=%q plan=%q", engineLineID(vpnLine), planVPNID)
+	}
 	var bridge *VPNBridge
 	var socksAddr string
 	var vpnServerIP string
@@ -310,10 +326,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 
 	// releasePartial 回收"隧道已建、sing-box 还没起"这半程持有的资源。
 	releasePartial := func() {
-		if e.socksLn != nil {
-			e.socksLn.Close()
-			e.socksLn = nil
-		}
+		e.closeSOCKSListener()
 		if bridge != nil {
 			bridge.Close()
 			e.vpn.Disconnect()
@@ -324,13 +337,17 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// 启动阶段直接 FATAL，而 vpn / direct 这几类绑定需要在它启动前完成下载
 	// （详见 prepareRuleSets）。
 	prefetchCtx, cancelPrefetch := context.WithTimeout(ctx, ruleSetPrepareBudget)
-	prepared, ruleSetProblems := prepareRuleSets(
+	prepared, ruleSetProblems, err := prepareRuleSets(
 		prefetchCtx,
 		profile,
 		ruleSetCacheDirectory(e.statePath),
 		newRuleSetFetcher(bridge, enterpriseDNS),
 	)
 	cancelPrefetch()
+	if err != nil {
+		releasePartial()
+		return err
+	}
 	if ctx.Err() != nil {
 		// 用户在预取期间点了断开：ruleSetProblems 只是被取消的副产物，不必上报。
 		releasePartial()
@@ -414,6 +431,13 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	return nil
 }
 
+func engineLineID(line *config.Line) string {
+	if line == nil {
+		return ""
+	}
+	return line.ID
+}
+
 func (e *Engine) snapshotDataPlaneUnderlay(ctx context.Context) (string, error) {
 	detect := e.detectDataPlaneUnderlay
 	if detect == nil {
@@ -481,8 +505,10 @@ func (e *Engine) startSOCKS(bridge *VPNBridge) (string, error) {
 		return "", err
 	}
 
+	e.socksMu.Lock()
 	e.socks = srv
 	e.socksLn = ln
+	e.socksMu.Unlock()
 
 	go srv.Serve(ln)
 
@@ -490,12 +516,25 @@ func (e *Engine) startSOCKS(bridge *VPNBridge) (string, error) {
 }
 
 func (e *Engine) SOCKSAddr() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.socksMu.RLock()
+	defer e.socksMu.RUnlock()
 	if e.socksLn != nil {
 		return e.socksLn.Addr().String()
 	}
 	return ""
+}
+
+// closeSOCKSListener atomically detaches the local proxy listener before closing it.
+// The connection setup path does not hold e.mu, so the listener has its own lock.
+func (e *Engine) closeSOCKSListener() {
+	e.socksMu.Lock()
+	ln := e.socksLn
+	e.socksLn = nil
+	e.socks = nil
+	e.socksMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 func (e *Engine) Stop() error {
@@ -536,10 +575,7 @@ func (e *Engine) cleanupLocked() {
 		e.singbox.Stop()
 		e.singbox = nil
 	}
-	if e.socksLn != nil {
-		e.socksLn.Close()
-		e.socksLn = nil
-	}
+	e.closeSOCKSListener()
 	if e.bridge != nil {
 		e.bridge.Close()
 		e.bridge = nil
