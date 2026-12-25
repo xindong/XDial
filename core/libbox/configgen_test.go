@@ -115,6 +115,39 @@ func TestActiveNERuleSetCachePathsIncludesGeneratedLocalGeoIP(t *testing.T) {
 	}
 }
 
+func TestNeRuleSetRefreshesUsesMaterializedLocalPath(t *testing.T) {
+	basePath := t.TempDir()
+	ruleDir := filepath.Join(basePath, "xdial-rule-sets")
+	materializedPath := filepath.Join(ruleDir, "generated-local-geoip.db")
+	if err := os.MkdirAll(ruleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(materializedPath, bytes.Repeat([]byte{'g'}, 64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := &config.Profile{
+		Lines: []config.Line{{ID: "direct", Type: config.LineTypeDirect, Enabled: true}},
+		Scenarios: []config.Scenario{{
+			ID: "scenario", DefaultLineID: "direct",
+		}},
+		ActiveScenarioID: "scenario",
+	}
+	configJSON := []byte(fmt.Sprintf(`{"route":{"rule_set":[{"type":"local","tag":"sub-geoip-rules","path":%q,"format":"source"}]}}`, materializedPath))
+	refreshes := neRuleSetRefreshes(profile, []pendingNERuleSetRefresh{{
+		RuleSetID: "rules", URL: "https://example.invalid/rules.json", LocalPath: filepath.Join(ruleDir, "pending.json"),
+		InputFormat: "source", StoredFormat: "source", FetchLineID: "direct",
+	}}, map[string]string{"direct": "direct"}, configJSON)
+	if len(refreshes) != 1 {
+		t.Fatalf("refreshes = %v, want one refresh", refreshes)
+	}
+	if len(refreshes[0].ActivePaths) != 1 || refreshes[0].ActivePaths[0] != materializedPath {
+		t.Fatalf("active paths = %v, want materialized path %q", refreshes[0].ActivePaths, materializedPath)
+	}
+	if refreshes[0].TotalBytes != 64 {
+		t.Fatalf("total bytes = %d, want 64", refreshes[0].TotalBytes)
+	}
+}
+
 func TestGenerateNEConfigIncludesTailscaleEndpointWithMobileDNSDispatcher(t *testing.T) {
 	basePath := t.TempDir()
 	profile := config.Profile{

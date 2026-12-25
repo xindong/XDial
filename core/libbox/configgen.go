@@ -1368,7 +1368,7 @@ func neRuleSetRefreshes(
 			continue
 		}
 		resolverTag, _ := config.NEResolverForOutbound(profile, outboundTag, config.MobileDirectDNSTag)
-		activePaths := activeNERuleSetCachePaths(profile, filepath.Dir(filepath.Dir(item.LocalPath)), configJSON)
+		activePaths := finalNERuleSetCachePaths(filepath.Dir(filepath.Dir(item.LocalPath)), configJSON)
 		activePathsForRequest := activePaths
 		if len(refreshes) > 0 {
 			activePathsForRequest = nil
@@ -1752,6 +1752,41 @@ func activeNERuleSetCachePaths(profile *config.Profile, basePath string, configJ
 				}
 			} else if ruleSet.Type == "remote" && strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.URL != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
 				add(neRuleSetCachePath(ruleDir, "generated", ruleSet.Tag, ruleSet.URL, ruleSet.Format, ruleSet.Format))
+			}
+		}
+	}
+	result := make([]string, 0, len(paths))
+	for path := range paths {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
+}
+
+// finalNERuleSetCachePaths extracts the paths from a configuration after all
+// generated local rule sets have been materialized. At this stage a local
+// GEOIP path is already the managed cache path and must not be hashed again.
+func finalNERuleSetCachePaths(basePath string, configJSON []byte) []string {
+	ruleDir := filepath.Join(basePath, "xdial-rule-sets")
+	paths := make(map[string]bool)
+	add := func(path string) {
+		if path == "" || !filepath.IsAbs(path) || filepath.Dir(path) != ruleDir {
+			return
+		}
+		paths[path] = true
+	}
+	var document struct {
+		Route struct {
+			RuleSet []struct {
+				Type string `json:"type"`
+				Path string `json:"path"`
+			} `json:"rule_set"`
+		} `json:"route"`
+	}
+	if json.Unmarshal(configJSON, &document) == nil {
+		for _, ruleSet := range document.Route.RuleSet {
+			if ruleSet.Type == "local" {
+				add(ruleSet.Path)
 			}
 		}
 	}
