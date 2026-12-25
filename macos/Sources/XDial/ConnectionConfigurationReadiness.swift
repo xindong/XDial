@@ -32,7 +32,10 @@ struct ConnectionConfigurationBlocker: Equatable {
         guard !scenario.defaultLineID.isEmpty || !scenario.defaultSubscriptionID.isEmpty else {
             return blocked(.noDefaultTarget)
         }
-        var lineIDs = scenario.bindings.map(\.lineID)
+        let enabledRuleSetIDs = Set(profile.ruleSets.filter(\.enabled).map(\.id))
+        var lineIDs = scenario.bindings
+            .filter { enabledRuleSetIDs.contains($0.ruleSetID) }
+            .map(\.lineID)
         lineIDs.append(scenario.defaultLineID)
         let roots = lineIDs.compactMap { id in profile.lines.first { $0.id == id && $0.enabled } }
         for line in profile.leafLines(for: roots) where line.enabled && line.type == "vpn" {

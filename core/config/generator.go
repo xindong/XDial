@@ -931,7 +931,13 @@ func effectiveActiveTargetIDs(profile *Profile, scenario *Scenario) (map[string]
 	addTarget(scenario.DefaultLineID, scenario.DefaultSubscriptionID)
 	for _, binding := range scenario.Bindings {
 		ruleSet := profile.FindRuleSet(binding.RuleSetID)
-		if ruleSet == nil || !ruleSet.Enabled {
+		// Keep unresolved references visible to draft/readiness callers. The
+		// connection plan still rejects them before any runtime side effect.
+		if ruleSet == nil {
+			addTarget(binding.LineID, binding.SubscriptionID)
+			continue
+		}
+		if !ruleSet.Enabled {
 			continue
 		}
 		addTarget(binding.LineID, binding.SubscriptionID)
