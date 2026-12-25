@@ -1641,6 +1641,25 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.startCallCount, 2)
     }
 
+    func testManualDisconnectCancelsAnAutomaticRetryThatHasNotStarted() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.autoReconnectEnabled = true
+        app.connect()
+        await Task.yield()
+        XCTAssertEqual(manager.startCallCount, 1)
+
+        engine.setStatus("disconnected")
+        try? await Task.sleep(for: .milliseconds(100))
+        app.disconnect()
+        try? await Task.sleep(for: .milliseconds(2_300))
+
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.stopCallCount, 1)
+    }
+
     func testAcceptanceFailureSuppressesAutomaticReconnect() async {
         let engine = RuntimeSpyEngine()
         let manager = RuntimeSpyManager(engine: engine)
