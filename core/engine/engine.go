@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -378,6 +379,36 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		releasePartial()
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
+	// A proxy-managed rule set without a usable cache is a startup dependency.
+	// Fetch it through the just-started, authenticated acquisition route while the
+	// engine is still Connecting. Only after the atomic cache commit do we restart
+	// sing-box against the local snapshot and allow Connected to be reported.
+	initialRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	backgroundRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	for _, task := range refreshTasks {
+		if task.initial {
+			initialRefreshTasks = append(initialRefreshTasks, task)
+		} else {
+			backgroundRefreshTasks = append(backgroundRefreshTasks, task)
+		}
+	}
+	if len(initialRefreshTasks) > 0 {
+		if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, initialRefreshTasks, refreshCreds); err != nil {
+			return fmt.Errorf("规则集首次刷新失败: %w", err)
+		}
+		for _, task := range initialRefreshTasks {
+			if ruleSet := prepared.FindRuleSet(task.ruleSetID); ruleSet != nil {
+				ruleSet.Format = task.format
+				ruleSet.URL = "file://" + task.localPath
+			}
+		}
+		singbox.Stop()
+		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
+		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
+			releasePartial()
+			return fmt.Errorf("sing-box 启动失败: %w", err)
+		}
+	}
 
 	// startConfig 只证明子进程已 spawn；内置 Tailscale endpoint 还要用同一份持久
 	// identity 重新启动自己的 tsnet runtime。它恢复 overlay 地址和 Exit Node 前，
@@ -424,8 +455,8 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	resourcesCommitted = true
 	e.setStatus(StatusConnected)
 	e.mu.Unlock()
-	if len(refreshTasks) > 0 {
-		go e.refreshRuleSets(ctx, refreshPort, refreshTasks, refreshCreds)
+	if len(backgroundRefreshTasks) > 0 {
+		go e.refreshRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds)
 	}
 
 	if closeCh != nil {
@@ -481,37 +512,84 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 
 func (e *Engine) refreshRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) {
 	for _, task := range tasks {
+		if err := e.refreshRuleSet(ctx, port, task, credentials[task.ruleSetID]); err != nil {
+			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "category", ruleSetRefreshErrorCategory(err))
+		}
+	}
+}
+
+func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) error {
+	deadline := time.NewTimer(ruleSetFetchTimeout)
+	defer deadline.Stop()
+	var lastErr error
+	for {
+		allOK := true
+		for _, task := range tasks {
+			if err := e.refreshRuleSet(ctx, port, task, credentials[task.ruleSetID]); err != nil {
+				lastErr = err
+				allOK = false
+				continue
+			}
+		}
+		if allOK {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
-			return
-		default:
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("规则刷新失败: %s", ruleSetRefreshErrorCategory(lastErr))
+		case <-time.After(250 * time.Millisecond):
 		}
-		cred := credentials[task.ruleSetID]
-		dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
-		if err != nil {
-			slog.Warn("rule set refresh proxy unavailable", "rule_set", task.ruleSetID, "err", err)
-			continue
-		}
-		client := &http.Client{Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialer.Dial(network, addr)
-			},
-			DisableKeepAlives: true,
-		}}
-		content, err := downloadRuleSetWithClient(ctx, client, task.url)
-		if err == nil {
-			err = validateRuleSetContent(content, task.format)
-		}
-		if err != nil {
-			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "err", err)
-			continue
-		}
-		if err := writeRuleSetCache(task.localPath, content); err != nil {
-			slog.Warn("rule set refresh cache commit failed", "rule_set", task.ruleSetID, "err", err)
-			continue
-		}
-		slog.Info("rule set refreshed through acquisition line", "rule_set", task.ruleSetID, "line", task.fetchLineID)
 	}
+}
+
+func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefreshTask, cred ruleSetRefreshCredential) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialer.Dial(network, addr)
+		},
+		DisableKeepAlives: true,
+	}}
+	content, err := downloadRuleSetWithRefreshClient(ctx, client, task.url)
+	if err == nil {
+		err = validateRuleSetContent(content, task.format)
+	}
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	if err := writeRuleSetCache(task.localPath, content); err != nil {
+		return err
+	}
+	slog.Info("rule set refreshed through acquisition line", "rule_set", task.ruleSetID, "line", task.fetchLineID)
+	return nil
+}
+
+func ruleSetRefreshErrorCategory(err error) string {
+	if err == nil {
+		return "none"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "download_failed"
 }
 
 // takeoverDNSLocked 在开关允许时接管系统 DNS。调用方必须持 e.mu（见 connectInternal

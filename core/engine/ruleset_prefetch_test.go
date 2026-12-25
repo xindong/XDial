@@ -232,6 +232,21 @@ func TestGeneratedConfigIncludesAuthenticatedRuleSetRefreshRoute(t *testing.T) {
 	}
 }
 
+func TestRuleSetRefreshRejectsInsecureOrCredentialURLs(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("insecure URL reached transport: %s", req.URL)
+		return nil, nil
+	})}
+	for _, rawURL := range []string{
+		"http://rules.example.invalid/rules.srs",
+		"https://user:token@rules.example.invalid/rules.srs?secret=fixture",
+	} {
+		if _, err := downloadRuleSetWithRefreshClient(context.Background(), client, rawURL); err == nil {
+			t.Fatalf("URL was accepted: %s", rawURL)
+		}
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/kafeifei/xdial/core/subscription"
 )
 
 const (
@@ -66,6 +67,7 @@ type ruleSetRefreshTask struct {
 	format      string
 	localPath   string
 	fetchLineID string
+	initial     bool
 }
 
 func prepareRuleSets(
@@ -125,7 +127,7 @@ func prepareRuleSetsWithRefresh(
 			} else {
 				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
 					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
-					localPath: localPath, fetchLineID: target.fetchLineID,
+					localPath: localPath, fetchLineID: target.fetchLineID, initial: true,
 				})
 			}
 			continue
@@ -382,6 +384,20 @@ func downloadRuleSetWithClient(ctx context.Context, client *http.Client, rawURL 
 		return nil, fmt.Errorf("超过 %d 字节上限", ruleSetMaxBytes)
 	}
 	return content, nil
+}
+
+func downloadRuleSetWithRefreshClient(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
+	if err := subscription.ValidateProfileSourceURL(rawURL); err != nil {
+		return nil, err
+	}
+	strictClient := *client
+	strictClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		return subscription.ValidateProfileSourceURL(req.URL.String())
+	}
+	return downloadRuleSetWithClient(ctx, &strictClient, rawURL)
 }
 
 func validateRuleSetContent(content []byte, format string) error {
