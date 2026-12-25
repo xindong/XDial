@@ -86,7 +86,7 @@ func parseSS(uri string) (config.Line, bool) {
 		if err != nil {
 			return config.Line{}, false
 		}
-		userInfo := tryBase64Decode(userInfoEncoded)
+		userInfo := decodeSSUserInfo(userInfoEncoded)
 		hostPort, err := url.PathUnescape(uri[i+1:])
 		if err != nil {
 			return config.Line{}, false
@@ -103,7 +103,7 @@ func parseSS(uri string) (config.Line, bool) {
 		if err != nil {
 			return config.Line{}, false
 		}
-		decoded := tryBase64Decode(encoded)
+		decoded := decodeSSUserInfo(encoded)
 		if i := strings.Index(decoded, "@"); i >= 0 {
 			parts := strings.SplitN(decoded[:i], ":", 2)
 			if len(parts) != 2 {
@@ -134,6 +134,13 @@ func parseSS(uri string) (config.Line, bool) {
 		SSMethod: method,
 		SSPass:   password,
 	}, true
+}
+
+func decodeSSUserInfo(encoded string) string {
+	if strings.Contains(encoded, ":") {
+		return encoded
+	}
+	return tryBase64Decode(encoded)
 }
 
 // vmess://base64(json)

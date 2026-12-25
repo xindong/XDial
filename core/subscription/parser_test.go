@@ -137,12 +137,11 @@ func TestParseBase64(t *testing.T) {
 }
 
 func TestParseSSURLDecodesPaddedSS2022Key(t *testing.T) {
-	account := base64.RawStdEncoding.EncodeToString([]byte("2022-blake3-aes-128-gcm:secret-key=")) + "%3D"
-	line, ok := parseSS("ss://" + account + "@ss.example.com:443#ss2022")
+	line, ok := parseSS("ss://2022-blake3-aes-128-gcm:secret-key%3D%3D@ss.example.com:443#ss2022")
 	if !ok {
 		t.Fatal("SS2022 URI was not parsed")
 	}
-	if line.SSMethod != "2022-blake3-aes-128-gcm" || line.SSPass != "secret-key=" {
+	if line.SSMethod != "2022-blake3-aes-128-gcm" || line.SSPass != "secret-key==" {
 		t.Fatalf("unexpected line: %+v", line)
 	}
 }
