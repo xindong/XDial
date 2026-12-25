@@ -121,6 +121,32 @@ FINAL,Auto
 	}
 }
 
+func TestParseSurgeUDPRelayDoesNotEmitUDPOverTCP(t *testing.T) {
+	content := `[Proxy]
+VMess = vmess, vmess.example.com, 443, username=00000000-0000-0000-0000-000000000001, udp-relay=true
+Trojan = trojan, trojan.example.com, 443, password=secret, udp-relay=true
+`
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 2 {
+		t.Fatalf("got %d lines", len(r.Lines))
+	}
+	for _, line := range r.Lines {
+		if line.UDP {
+			t.Fatalf("udp-relay must not set UDP-over-TCP: %+v", line)
+		}
+		outbound := config.LineOutbound(&line)
+		if outbound == nil {
+			t.Fatalf("line did not produce an outbound: %+v", line)
+		}
+		if _, exists := outbound["udp_over_tcp"]; exists {
+			t.Fatalf("unexpected udp_over_tcp: %+v", outbound)
+		}
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"
@@ -134,6 +160,38 @@ func TestParseBase64(t *testing.T) {
 		t.Fatalf("expected 2 lines, got %d", len(r.Lines))
 	}
 	assertLine(t, r.Lines[0], "JP-SS", config.LineTypeShadowsocks, "jp.example.com", 8388)
+}
+
+func TestParseSSURLDecodesPaddedSS2022Key(t *testing.T) {
+	line, ok := parseSS("ss://2022-blake3-aes-128-gcm:secret-key%3D%3D@ss.example.com:443#ss2022")
+	if !ok {
+		t.Fatal("SS2022 URI was not parsed")
+	}
+	if line.SSMethod != "2022-blake3-aes-128-gcm" || line.SSPass != "secret-key==" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSURLDecodesPaddedBase64Account(t *testing.T) {
+	account := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:password"))
+	line, ok := parseSS("ss://" + strings.TrimSuffix(account, "=") + "%3D@ss.example.com:8388")
+	if !ok {
+		t.Fatal("padded SS account URI was not parsed")
+	}
+	if line.SSMethod != "aes-256-gcm" || line.SSPass != "password" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSIPv6SIP002(t *testing.T) {
+	account := base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:password"))
+	line, ok := parseSS("ss://" + account + "@[2001:db8::1]:8388#ipv6")
+	if !ok {
+		t.Fatal("IPv6 SS URI was not parsed")
+	}
+	if line.SSServer != "2001:db8::1" || line.SSPort != 8388 {
+		t.Fatalf("unexpected line: %+v", line)
+	}
 }
 
 func TestParseBase64VMess(t *testing.T) {
