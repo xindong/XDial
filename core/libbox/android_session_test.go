@@ -51,6 +51,13 @@ func TestAndroidServerUsesBoundResolver(t *testing.T) {
 	}
 }
 
+func TestAndroidServerWithoutResolverFailsClosed(t *testing.T) {
+	_, err := resolveAndroidServerContext(context.Background(), "gateway.example.invalid", nil)
+	if err == nil || !strings.Contains(err.Error(), "bound Android resolver unavailable") {
+		t.Fatalf("unbound lookup did not fail closed: %v", err)
+	}
+}
+
 const androidVPNLookupProfile = `{"lines":[{"id":"vpn","type":"vpn","enabled":true,"vpn_server":"https://gateway.example.invalid","vpn_username":"fixture","vpn_password":"fixture"}],"scenarios":[{"id":"s","default_line_id":"vpn"}],"active_scenario_id":"s"}`
 
 func TestAndroidServerFailureClassification(t *testing.T) {
