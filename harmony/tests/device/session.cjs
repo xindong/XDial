@@ -720,7 +720,7 @@ testBinding(false, 27, false);
   console.log('Harmony background ownership and repeated manual reconnect passed');
 
   kit.enabled = readOption;
-  for (const outcome of ['success', 'denied', 'timeout', 'unconfirmed', 'disabled', 'cold', 'visible']) {
+  for (const outcome of ['success', 'denied', 'timeout', 'unconfirmed', 'receipt-only', 'disabled', 'cold', 'visible']) {
     host = await open();
     await host.start();
     receipt = current;
@@ -756,7 +756,18 @@ testBinding(false, 27, false);
     assert.equal(pendingRetry, false);
     assert.equal(starts, before + (outcome === 'disabled' ? 0 : 1));
     if (outcome === 'timeout') await tick(45000);
-    if (outcome === 'unconfirmed') await tick(2000);
+    if (outcome === 'unconfirmed' || outcome === 'receipt-only') {
+      const receiptBeforeLoss = current;
+      const prior = kit.DropDiagnostics.report('zh');
+      if (outcome === 'receipt-only') receipt = current;
+      await tick(2000);
+      if (outcome === 'receipt-only') {
+        assert.equal(kit.DropDiagnostics.data.dropSession, receiptBeforeLoss);
+        assert.equal(kit.DropDiagnostics.data.dropStart, 0);
+      } else {
+        assert.equal(kit.DropDiagnostics.report('zh'), prior, 'failed retry cannot replace the original drop');
+      }
+    }
     if (outcome === 'success' || outcome === 'cold' || outcome === 'visible') {
       receipt = current;
       answer(query);
@@ -1207,6 +1218,7 @@ testBinding(false, 27, false);
     closeSync: file => fs.closeSync(file.fd), writeSync: fs.writeSync, fsyncSync: fs.fsyncSync,
     renameSync: fs.renameSync, unlinkSync: fs.unlinkSync
   };
+  const priorDiagnostics = kit.DropDiagnostics;
   const priorIO = kit.fileIo;
   kit.fileIo = { ...io, statSync: fs.statSync };
   const { Intent: DiskIntent } = loadModule('Session', {
@@ -1251,11 +1263,21 @@ testBinding(false, 27, false);
           assert.equal(disk.confirmed(v.session), true);
         } else v.onDestroy();
         io.unlinkSync = fs.unlinkSync;
+        // A fresh UI has a disk receipt but never saw a connected snapshot.
+        kit.DropDiagnostics = loadModule('DropDiagnostics', kit).DropDiagnostics;
+        kit.DropDiagnostics.attach(dir);
         ui.show();
         await ui.open();
         await tick(2000);
         await flushAlerts();
         assert.equal(launches, Number(unexpected && onDrop), outcome + ' onDrop=' + onDrop);
+        if (unexpected) {
+          const reopened = loadModule('DropDiagnostics', kit).DropDiagnostics;
+          reopened.attach(dir);
+          assert.match(reopened.report('zh'), /VPN 扩展已退出.*\n退出原因未知/, outcome);
+        } else if (outcome === 'network-disabled') {
+          assert.match(kit.DropDiagnostics.report('zh'), /暂无记录/);
+        }
         assert.equal(fs.existsSync(dir + '/vpn-failure.json'), outcome === 'terminal-error');
         if (outcome === 'terminal-error') {
           assert.match(kit.DropDiagnostics.report('zh'), /配置认证失败/);
@@ -1274,6 +1296,7 @@ testBinding(false, 27, false);
       }
     }
   }
+  kit.DropDiagnostics = priorDiagnostics;
   kit.fileIo = priorIO;
   console.log('Harmony disk receipt, terminal cleanup failure and foreground retry matrix passed');
   for (const [stage, input, expected] of [

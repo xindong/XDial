@@ -585,8 +585,14 @@ export class SessionHost {
       if (list.length === 1 && list[0].pid === process.pid) {
         const lost = !this.stopping && (this.retrying || this.intent.confirmed(this.generation));
         const retry = lost && !this.retrying && enabled(this.dir, Option.OnDrop);
-        if (!this.stopping && !DropDiagnostics.readFailure(this.dir, this.generation) && lost && !this.retrying) {
-          DropDiagnostics.observe(this.generation, 'missing');
+        if (!this.stopping && !DropDiagnostics.readFailure(this.dir, this.generation) && lost) {
+          // A retry can itself connect and die before its first UI snapshot.
+          // Never infer a successful connection from the retry flag alone.
+          try {
+            if (!this.retrying || this.intent.confirmed(this.generation)) {
+              DropDiagnostics.observe(this.generation, 'missing');
+            }
+          } catch { /* Diagnostics must not delay recovery. */ }
         }
         if (lost) this.intent.interrupt(this.generation, retry);
         else this.intent.clear(this.generation);

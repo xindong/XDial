@@ -20,6 +20,7 @@ class Journal {
   outages?: number;
   drop?: Entry;
   dropStart: number = 0;
+  dropSession?: string;
   killed?: Entry;
   related?: Entry;
   tasks: Entry[] = [];
@@ -208,6 +209,7 @@ export class DropDiagnostics {
         !failureKinds.includes(event.kind)) return false;
       const data = DropDiagnostics.data;
       data.drop = new Entry(event.at, event.kind);
+      data.dropSession = id;
       data.active = '';
       data.related = undefined;
       DropDiagnostics.save();
@@ -235,10 +237,17 @@ export class DropDiagnostics {
       data.active = id;
       data.since = Date.now();
     } else {
-      if (data.active !== id || !['missing', 'waiting_network', 'backoff', 'failed', 'disconnected'].includes(phase)) return;
+      if (!['missing', 'waiting_network', 'backoff', 'failed', 'disconnected'].includes(phase)) return;
+      // Only SessionHost can report 'missing', after checking the durable
+      // connection receipt. Keep a more specific outage already observed for it.
+      const tracked = data.active === id;
+      if (!tracked && (phase !== 'missing' || data.dropSession === id)) return;
       data.drop = new Entry(Date.now(), phase);
-      data.dropStart = data.since;
-      data.related = phase === 'missing' && data.killed && data.killed.at >= data.since &&
+      data.dropSession = id;
+      // Without a matching snapshot there is no safe APP_KILLED time window,
+      // including for events delivered after another cold start.
+      data.dropStart = tracked && validTime(data.since) ? data.since : 0;
+      data.related = phase === 'missing' && validTime(data.dropStart) && data.killed && data.killed.at >= data.dropStart &&
         data.killed.at <= data.drop.at ? data.killed : undefined;
       data.active = '';
     }

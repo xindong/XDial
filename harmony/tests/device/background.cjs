@@ -283,6 +283,7 @@ function diagnostics() {
   log.observe('c', 'connected');
   log.observe('c', 'waiting_network');
   log.observe('c', 'backoff');
+  log = launch();
   log.observe('c', 'missing');
   kill(11900, 'private-data');
   for (let i = 0; i < 15; i++) log.task('cancel', 2);
@@ -290,6 +291,18 @@ function diagnostics() {
   assert.match(log.report('zh'), /最近一次断线：.*等待可用网络/);
   assert.equal(log.report('zh').split('系统取消').length, 9);
   assert.doesNotMatch([...files.values()].join(''), /private-data/);
+  // A prior session's start time must not link either early or late OS events.
+  log.observe('old', 'connected');
+  now += 1000;
+  kill(now - 200, 'LowMemoryKill');
+  log = launch();
+  log.observe('receipt-only', 'missing');
+  assert.match(log.report('zh'), /VPN 扩展已退出.*\n退出原因未知/);
+  log = launch();
+  kill(now - 100, 'UserRequest');
+  assert.match(log.report('zh'), /退出原因未知/);
+  assert.doesNotMatch(log.report('zh'), /会话期间应用终止/);
+  assert.match(log.report('zh'), /最近应用终止：.*用户清理最近任务/);
   files.set('/files/vpn-diagnostics.json', '{');
   log = launch();
   assert.match(log.report('en'), /None recorded/);
