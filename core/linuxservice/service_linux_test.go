@@ -39,6 +39,14 @@ func TestResolverAdmission(t *testing.T) {
 	}
 }
 
+func TestRecordCommittedUnderlayAfterSwitch(t *testing.T) {
+	s := &Service{underlay: "old-network"}
+	s.recordCommittedUnderlay("new-network")
+	if s.underlay != "new-network" {
+		t.Fatalf("committed underlay = %q, want %q", s.underlay, "new-network")
+	}
+}
+
 // Every network/admin action below is guarded by the disposable guest marker.
 func isolated(t *testing.T) {
 	t.Helper()
@@ -373,7 +381,20 @@ func TestLinuxServiceKernelLifecycle(t *testing.T) {
 		}
 	}
 	roundtrip(old)
+	// Commit a switch against a changed resolver identity. The network observer
+	// must treat the committed identity as current instead of reconnecting.
+	if e := os.WriteFile("/etc/resolv.conf", []byte("nameserver 192.0.2.54\n"), 0644); e != nil {
+		t.Fatal(e)
+	}
 	require(callAsUser(t, socket, "switch", 1, serviceProfile(proxy.Addr().(*net.TCPAddr).Port, true)), "ok")
+	time.Sleep(200 * time.Millisecond)
+	var switched Status
+	if e := json.Unmarshal(callAsUser(t, socket, "status", 2, nil).Payload, &switched); e != nil {
+		t.Fatal(e)
+	}
+	if switched.Revision != 2 {
+		t.Fatalf("observer reconnected after committed switch, revision = %d, want 2", switched.Revision)
+	}
 	roundtrip(old)
 	app := func(path, mode string) {
 		t.Helper()
