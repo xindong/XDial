@@ -45,7 +45,7 @@ CI 的 Go 任务运行 `make test-harmony-core`，无需鸿蒙 SDK 或设备。[
 
 - 在宿主机上编译[接口契约](../../core/libbox/harmony_contract_test.go)，检查网络事实、套接字保护、TUN 打开回调、配置准备、会话启停、流量统计和恢复接口，以及 Profile 解析、校验、连接计划和手动场景提案。
 - 向 gVisor 补丁中的探测函数注入模拟的 `Fstat` 结果，验证标记、错误处理和套接字识别。
-- 运行选定的 libbox 测试，覆盖 Android 场景切换、共享数据入口和 TUN 描述符所有权。随后以 `CGO_ENABLED=0` 交叉编译 `android/arm64` 的 `core/libbox`。
+- 使用鸿蒙构建标签和补丁运行 config、mobile、recovery、libbox 及 harmony/tests/device 的完整测试。覆盖配置编译、自动选择到候选撤销、网络恢复、共享数据入口和 TUN 描述符所有权。随后以 `CGO_ENABLED=0` 交叉编译 `android/arm64` 的 `core/libbox`。
 
 场景切换契约覆盖候选就绪、提交、中止和旧连接退役。鸿蒙复用共享的 PrepareAndroidSwitch，候选准备、真机权限和完整流量路径由客户端验收。鸿蒙宿主的系统隧道 MTU 跟随编译结果，与候选一致。检查不编译鸿蒙桥接层、OHOS 动态库或 HAP。
 
