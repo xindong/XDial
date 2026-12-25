@@ -630,8 +630,13 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                     "start-failed generation=\(generation, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
                 )
                 let providerError = Self.providerNSError(error)
+                // A fatal engine callback records a structured failure before
+                // cancelling the shared token to stop in-flight work. Preserve
+                // the failed state so retry policy can classify the failure
+                // instead of mistaking it for user cancellation.
                 let finalState: ConnectionTransactionState =
-                    cancellation.isCancelled ? .cancelled : .failed
+                    cancellation.isCancelled && runtimeFailure == nil
+                        ? .cancelled : .failed
                 self.rollback(
                     runtime: runtime,
                     reporter: reporter,
