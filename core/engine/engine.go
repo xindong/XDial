@@ -328,13 +328,17 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	if vpnLine != nil {
 		fetcher.vpnLineID = vpnLine.ID
 	}
-	prepared, ruleSetProblems := prepareRuleSets(
+	prepared, ruleSetProblems, err := prepareRuleSets(
 		prefetchCtx,
 		profile,
 		ruleSetCacheDirectory(e.statePath),
 		fetcher,
 	)
 	cancelPrefetch()
+	if err != nil {
+		releasePartial()
+		return err
+	}
 	if ctx.Err() != nil {
 		// 用户在预取期间点了断开：ruleSetProblems 只是被取消的副产物，不必上报。
 		releasePartial()
