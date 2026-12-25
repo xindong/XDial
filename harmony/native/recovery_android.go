@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/kafeifei/xdial/core/libbox"
@@ -35,14 +36,15 @@ func (s snapshot) identity() string {
 }
 
 type vpnRun struct {
-	protector *runProtector
-	intent    *recovery.ConnectionController
-	request   preparation
-	initial   session
-	identity  string
-	validated bool
-	fd        int
-	device    tunnel
+	protector    *runProtector
+	intent       *recovery.ConnectionController
+	request      preparation
+	initial      session
+	identity     string
+	validated    bool
+	fd           int
+	device       tunnel
+	stopExpected atomic.Bool
 }
 
 func newRun(p preparation, s session, link snapshot) *vpnRun {
@@ -61,7 +63,7 @@ func (r *vpnRun) reconcile(link snapshot, now func() int64, stop func() error, s
 	if key != r.identity {
 		r.intent.ObserveUnderlay(key)
 		r.initial = session{}
-		if err := stop(); err != nil {
+		if err := r.stopEngine(stop); err != nil {
 			return errors.New("cannot retire VPN session")
 		}
 		r.protector.network.Store(0)
@@ -82,7 +84,7 @@ func (r *vpnRun) reconcile(link snapshot, now func() int64, stop func() error, s
 	retry := errors.Is(err, errExitNotReady) || recovery.IsTransient(err)
 	r.intent.CompleteAttempt(epoch, err == nil, retry, now())
 	if err != nil {
-		if stopErr := stop(); stopErr != nil {
+		if stopErr := r.stopEngine(stop); stopErr != nil {
 			return errors.New("cannot retire VPN session")
 		}
 		if !retry {
@@ -90,6 +92,25 @@ func (r *vpnRun) reconcile(link snapshot, now func() int64, stop func() error, s
 		}
 	}
 	return nil
+}
+
+func (r *vpnRun) stopEngine(stop func() error) error {
+	r.stopExpected.Store(true)
+	err := stop()
+	r.stopExpected.Store(false)
+	return err
+}
+
+// rearmStoppedEngine turns a fatal engine stop into an explicit recovery
+// attempt. The engine callback marks the user's intent disabled when it stops,
+// while this health check re-enables it before driving the existing recovery
+// controller. This keeps a stale connected UI state from pinning recovery.
+func rearmStoppedEngine(r *vpnRun, core *libbox.Libbox, allow bool) {
+	if !allow || core == nil || core.IsRunning() || r.intent.RetryAfter(monotonicMS()) > 0 {
+		return
+	}
+	r.intent.RequestConnection(false)
+	r.intent.RequestConnection(true)
 }
 
 func (r *vpnRun) drive(core *libbox.Libbox, link snapshot, live func() bool) error {
@@ -157,6 +178,7 @@ func XDialRecover(handle C.uint, allow C.int, status **C.char) *C.char {
 	var data []byte
 	err := activeCall(uint32(handle), func(r *vpnRun, core *libbox.Libbox, link snapshot, live func() bool) error {
 		r.applyNetworkPreference(link, allow != 0)
+		rearmStoppedEngine(r, core, allow != 0)
 		if err := r.drive(core, link, live); err != nil {
 			return err
 		}

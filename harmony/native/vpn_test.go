@@ -995,3 +995,100 @@ func TestScenarioTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestStoppedEngineRearmsRecovery(t *testing.T) {
+	core := libbox.New(nil)
+	defer core.Stop()
+	link := testLink(99)
+	r := newRun(preparation{}, session{}, link)
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, true, false, monotonicMS())
+	if r.intent.NextAttempt(monotonicMS()) != 0 {
+		t.Fatal("connected engine unexpectedly scheduled another attempt")
+	}
+	rearmStoppedEngine(r, core, true)
+	if next := r.intent.NextAttempt(monotonicMS()); next == 0 {
+		t.Fatal("stopped engine did not rearm recovery")
+	}
+}
+
+func TestHarmonyCoreCallbackMarksDisconnectedIntent(t *testing.T) {
+	const id = 1<<31 + 7
+	link := testLink(100)
+	r := newRun(preparation{}, session{}, link)
+	registry.Lock()
+	runs[id] = r
+	registry.Unlock()
+	t.Cleanup(func() {
+		registry.Lock()
+		delete(runs, id)
+		registry.Unlock()
+	})
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, true, false, monotonicMS())
+	(&harmonyCoreCallback{handle: id}).OnStatusChanged(`{"status":"disconnected"}`)
+	if strings.Contains(r.intent.Snapshot(), `"desired":true`) {
+		t.Fatal("disconnect callback left recovery intent enabled")
+	}
+}
+
+func TestPlannedStopCallbackPreservesRecoveryIntent(t *testing.T) {
+	const id = 1<<31 + 8
+	r := newRun(preparation{}, session{}, testLink(101))
+	registry.Lock()
+	runs[id] = r
+	registry.Unlock()
+	t.Cleanup(func() {
+		registry.Lock()
+		delete(runs, id)
+		registry.Unlock()
+	})
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, true, false, monotonicMS())
+	r.stopExpected.Store(true)
+	(&harmonyCoreCallback{handle: id}).OnStatusChanged(`{"status":"disconnected"}`)
+	r.stopExpected.Store(false)
+	if !strings.Contains(r.intent.Snapshot(), `"desired":true`) {
+		t.Fatal("planned stop callback canceled recovery intent")
+	}
+}
+
+func TestStoppedEngineDoesNotResetRetryBackoff(t *testing.T) {
+	core := libbox.New(nil)
+	defer core.Stop()
+	r := newRun(preparation{}, session{}, testLink(102))
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, false, true, monotonicMS())
+	before := r.intent.RetryAfter(monotonicMS())
+	if before <= 0 {
+		t.Fatal("transient failure did not create retry backoff")
+	}
+	rearmStoppedEngine(r, core, true)
+	after := r.intent.RetryAfter(monotonicMS())
+	if after <= 0 || after > before {
+		t.Fatalf("rearm changed retry backoff: before=%d after=%d", before, after)
+	}
+}
+
+func TestStoppedEngineHonorsDisabledRecovery(t *testing.T) {
+	core := libbox.New(nil)
+	defer core.Stop()
+	r := newRun(preparation{}, session{}, testLink(103))
+	r.intent.RequestConnection(false)
+	rearmStoppedEngine(r, core, false)
+	if strings.Contains(r.intent.Snapshot(), `"desired":true`) {
+		t.Fatal("disabled recovery was re-enabled")
+	}
+}
