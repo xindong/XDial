@@ -254,7 +254,10 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	}
 
 	vpnLine := effectiveProfile.ActiveVPNLine()
-	planVPNID, err := config.ActiveVPNLineID(plan)
+	planVPNID, planErr := config.ActiveVPNLineID(plan)
+	if planErr != nil {
+		return planErr
+	}
 	if (vpnLine == nil) != (planVPNID == "") || (vpnLine != nil && vpnLine.ID != planVPNID) {
 		return fmt.Errorf("active AnyConnect line does not match connection plan: profile=%q plan=%q", engineLineID(vpnLine), planVPNID)
 	}
