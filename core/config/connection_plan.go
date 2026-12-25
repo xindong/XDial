@@ -32,6 +32,28 @@ type ConnectionPlanTask struct {
 	ResourceType string   `json:"resource_type,omitempty"`
 }
 
+// ActiveVPNLineID returns the AnyConnect Line selected by the compiled plan.
+// A plan may contain at most one VPN task because sslcon is process-wide.
+func ActiveVPNLineID(plan *ConnectionPlan) (string, error) {
+	if plan == nil {
+		return "", fmt.Errorf("connection plan is nil")
+	}
+	lineID := ""
+	for _, task := range plan.Tasks {
+		if task.Kind != ConnectionTaskLine || task.ResourceType != string(LineTypeVPN) {
+			continue
+		}
+		if task.ResourceID == "" {
+			return "", fmt.Errorf("VPN connection plan task has no Line ID")
+		}
+		if lineID != "" && lineID != task.ResourceID {
+			return "", fmt.Errorf("connection plan has multiple AnyConnect lines: %s and %s", lineID, task.ResourceID)
+		}
+		lineID = task.ResourceID
+	}
+	return lineID, nil
+}
+
 const (
 	ConnectionTaskUnderlay     = "underlay"
 	ConnectionTaskRuleSet      = "rule_set"
