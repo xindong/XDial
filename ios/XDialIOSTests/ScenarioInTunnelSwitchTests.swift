@@ -767,4 +767,45 @@ final class ScenarioInTunnelSwitchTests: XCTestCase {
 
         XCTAssertEqual(manager.policyUpdates.last?.enabled, false)
     }
+
+    func testShortcutRepeatingScenarioDisablesAutoAndUpdatesExtension() async throws {
+        let (app, _, manager) = makeApp()
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: ScenarioAutoPilot.autoEnabledKey)
+        defer {
+            if let previous { defaults.set(previous, forKey: ScenarioAutoPilot.autoEnabledKey) }
+            else { defaults.removeObject(forKey: ScenarioAutoPilot.autoEnabledKey) }
+        }
+        defaults.set(true, forKey: ScenarioAutoPilot.autoEnabledKey)
+
+        try await MobileIntentHost(app: app).activateScenario(id: "office")
+
+        XCTAssertFalse(ScenarioAutoPilot.isAutoEnabled)
+        XCTAssertEqual(manager.policyUpdates.last?.enabled, false)
+    }
+
+    func testShortcutRejectedSwitchPreservesAutoAndExtensionPolicy() async throws {
+        let (app, _, manager) = makeApp()
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: ScenarioAutoPilot.autoEnabledKey)
+        defer {
+            if let previous { defaults.set(previous, forKey: ScenarioAutoPilot.autoEnabledKey) }
+            else { defaults.removeObject(forKey: ScenarioAutoPilot.autoEnabledKey) }
+        }
+        defaults.set(true, forKey: ScenarioAutoPilot.autoEnabledKey)
+        app.connect()
+        await settle()
+        let updateCount = manager.policyUpdates.count
+
+        do {
+            try await MobileIntentHost(app: app).activateScenario(id: "outside")
+            XCTFail("connected shortcut switch should fail")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+
+        XCTAssertTrue(ScenarioAutoPilot.isAutoEnabled)
+        XCTAssertEqual(manager.policyUpdates.count, updateCount)
+        XCTAssertEqual(manager.policyUpdates.last?.enabled, true)
+    }
 }

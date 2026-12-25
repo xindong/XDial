@@ -169,20 +169,24 @@ final class MobileIntentHost: XDialIntentHosting {
             throw XDialIntentError.failed(app.tr("场景已不存在。", "The scenario no longer exists."))
         }
         await app.refreshTunnelProfileStatusAndWait()
-        // A shortcut is an explicit manual choice even when it repeats the
-        // current scenario. It must turn off automatic selection in that case
-        // as well, before the no-op check below.
-        ScenarioAutoPilot.disableAutomaticSelection()
-        if app.profile.activeScenarioID == id { return }
-        guard app.canMutateConfiguration else {
-            throw XDialIntentError.failed(app.tr(
-                "XDial 连接中，请先断开再切换到「\(scenario.name)」。",
-                "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
-            ))
+        if app.profile.activeScenarioID != id {
+            guard app.canMutateConfiguration else {
+                throw XDialIntentError.failed(app.tr(
+                    "XDial 连接中，请先断开再切换到「\(scenario.name)」。",
+                    "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
+                ))
+            }
+            guard app.selectScenario(id) else {
+                throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
+            }
         }
-        guard app.selectScenario(id) else {
-            throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
+        // Shortcuts are explicit manual choices. Apply the same policy update
+        // as the home screen so the extension observes the change immediately.
+        if ScenarioAutoPilot.isAutoEnabled {
+            ScenarioAutoPilot.disableAutomaticSelection()
+            app.cloudPreferencesDidChange()
         }
+        app.updateScenarioAutoPolicy()
     }
 
     // MARK: Helpers
