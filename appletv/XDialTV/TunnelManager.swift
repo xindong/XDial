@@ -851,6 +851,15 @@ enum ProbeFailureReconnectPolicy {
 }
 
 enum SystemOnDemandReconnectPolicy {
+    static func shouldPreserveCurrentConnectionIntent(for status: NEVPNStatus) -> Bool {
+        switch status {
+        case .connected, .connecting, .reasserting:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func shouldRevokeSuspendedIntent(for status: NEVPNStatus) -> Bool {
         switch status {
         case .disconnecting, .disconnected, .invalid:
@@ -1869,7 +1878,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         } else {
             systemOnDemandState = .disabled
             #if os(iOS)
-            let preserveCurrentConnectionIntent = startOperationState.hasPendingOperation || isTunnelActiveOrStarting
+            let preserveCurrentConnectionIntent = startOperationState.hasPendingOperation
+                || SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+                    for: manager?.connection.status ?? .invalid
+                )
             suspendSystemOnDemand(clearEnvelope: true,
                                   preservePendingEnvelope: preserveCurrentConnectionIntent) {}
             #else

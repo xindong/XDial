@@ -351,13 +351,21 @@ final class OnDemandReconnectTests: XCTestCase {
     }
 
     func testSystemSettingsDisconnectRevokesSuspendedRestoreIntent() {
-        var recoveryIntent = true
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+            for: .connected
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(
+            for: .disconnecting
+        ))
+
+        var hasRecoveryIntent = true
         for status in [NEVPNStatus.connected, .disconnecting, .disconnected] {
-            if SystemOnDemandReconnectPolicy.shouldRevokeSuspendedIntent(for: status) {
-                recoveryIntent = false
+            if !SystemOnDemandReconnectPolicy.shouldPreserveCurrentConnectionIntent(for: status)
+                || SystemOnDemandReconnectPolicy.shouldRevokeSuspendedIntent(for: status) {
+                hasRecoveryIntent = false
             }
         }
-        XCTAssertFalse(recoveryIntent)
+        XCTAssertFalse(hasRecoveryIntent)
         XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
             hasPendingEnvelope: true, hasRecoveryIntent: false
         ))
