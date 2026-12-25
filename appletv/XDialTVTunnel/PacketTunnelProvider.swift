@@ -2288,6 +2288,16 @@ extension PacketTunnelProvider {
             lifecycleLock.unlock()
             return nil
         }
+        let snapshot = updateScenarioStateLocked(body)
+        lifecycleLock.unlock()
+        return snapshot
+    }
+
+    /// The caller must hold lifecycleLock. This keeps the in-memory scenario
+    /// mutation and its durable snapshot behind the same lifecycle barrier.
+    private func updateScenarioStateLocked(
+        _ body: (inout TunnelScenarioState) -> Void
+    ) -> TunnelScenarioState {
         scenarioLock.lock()
         if !scenarioStateLoaded {
             scenarioStateLoaded = true
@@ -2299,9 +2309,7 @@ extension PacketTunnelProvider {
         scenarioState.updatedAt = Date()
         let snapshot = scenarioState
         scenarioLock.unlock()
-        // Keep lifecycle invalidation serialized with the durable write.
         TunnelScenarioStateStore.save(snapshot, appGroup: Self.appGroupID)
-        lifecycleLock.unlock()
         return snapshot
     }
 
@@ -2318,16 +2326,22 @@ extension PacketTunnelProvider {
 
     /// 连接建立后记下承载流量的启动包。按需冷启动的连接接着做一次完整判断（含出口地区）。
     private func recordRunningScenario(_ bundle: StartBundle, remoteAddress: String) {
+        lifecycleLock.lock()
+        guard attemptPhase == .running else {
+            lifecycleLock.unlock()
+            return
+        }
         scenarioLock.lock()
         runningBundle = bundle
         settledSurvey = nil
         failedLineCheck = nil
         runningRemoteAddress = remoteAddress
         scenarioLock.unlock()
-        updateScenarioState { state in
+        updateScenarioStateLocked { state in
             state.runningScenarioID = bundle.scenarioID.isEmpty ? nil : bundle.scenarioID
             state.switchingTo = nil
         }
+        lifecycleLock.unlock()
         if bundle.fromSecureEnvelope {
             scheduleScenarioEvaluation(after: 2)
         }
@@ -2335,17 +2349,21 @@ extension PacketTunnelProvider {
 
     /// 隧道结束：App 不能再把旧状态当成正在运行的场景。
     func clearRunningScenario() {
+        lifecycleLock.lock()
         scenarioLock.lock()
         runningBundle = nil
+        scenarioSwitchActive = false
+        scenarioSwitchGeneration = nil
         settledSurvey = nil
         failedLineCheck = nil
         scenarioEvaluationWorkItem?.cancel()
         scenarioEvaluationWorkItem = nil
         scenarioLock.unlock()
-        let state = updateScenarioState { state in
+        let state = updateScenarioStateLocked { state in
             state.runningScenarioID = nil
             state.switchingTo = nil
         }
+        lifecycleLock.unlock()
         scenarioEvaluationCoalescer.drainPending(with: state)
     }
 
@@ -2486,6 +2504,28 @@ extension PacketTunnelProvider {
         scenarioSwitchActive = false
         scenarioSwitchGeneration = nil
         scenarioLock.unlock()
+        let state = updateScenarioStateLocked { state in
+            state.switchingTo = nil
+            switch outcome {
+            case .success(let switched):
+                state.runningScenarioID = scenarioID
+                state.lastSwitch = .init(
+                    from: source.scenarioID, to: scenarioID, origin: origin, mode: switched.mode,
+                    at: Date(), succeeded: true, failure: nil
+                )
+                if origin == .automatic {
+                    state.guardState.note(from: source.scenarioID, to: scenarioID, network: decisionContext?.network)
+                }
+                if state.suggestedScenarioID == scenarioID {
+                    state.suggestedScenarioID = nil
+                }
+            case .failure(let error):
+                state.lastSwitch = .init(
+                    from: source.scenarioID, to: scenarioID, origin: origin, mode: nil,
+                    at: Date(), succeeded: false, failure: sanitizedDiagnosticText(error.localizedDescription)
+                )
+            }
+        }
         lifecycleLock.unlock()
 
         if case .success(let switched) = outcome {
@@ -2510,28 +2550,7 @@ extension PacketTunnelProvider {
         } else if case .failure(let error) = outcome {
             recordDiagnostic("scenario_switch_failed", detail: ConnectionTimeline.failureKeywords(error.localizedDescription))
         }
-        return updateScenarioStateIfCurrent(generation: generation) { state in
-            state.switchingTo = nil
-            switch outcome {
-            case .success(let switched):
-                state.runningScenarioID = scenarioID
-                state.lastSwitch = .init(
-                    from: source.scenarioID, to: scenarioID, origin: origin, mode: switched.mode,
-                    at: Date(), succeeded: true, failure: nil
-                )
-                if origin == .automatic {
-                    state.guardState.note(from: source.scenarioID, to: scenarioID, network: decisionContext?.network)
-                }
-                if state.suggestedScenarioID == scenarioID {
-                    state.suggestedScenarioID = nil
-                }
-            case .failure(let error):
-                state.lastSwitch = .init(
-                    from: source.scenarioID, to: scenarioID, origin: origin, mode: nil,
-                    at: Date(), succeeded: false, failure: sanitizedDiagnosticText(error.localizedDescription)
-                )
-            }
-        } ?? currentScenarioState()
+        return state
     }
 
     private func runScenarioSwitch(
