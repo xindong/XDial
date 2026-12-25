@@ -53,7 +53,8 @@ func TestAndroidServerUsesBoundResolver(t *testing.T) {
 
 func TestAndroidServerWithoutResolverFailsClosed(t *testing.T) {
 	_, err := resolveAndroidServerContext(context.Background(), "gateway.example.invalid", nil)
-	if err == nil || !strings.Contains(err.Error(), "bound Android resolver unavailable") {
+	var failure redactedFailure
+	if err == nil || !errors.As(err, &failure) || failure.cause == nil || !strings.Contains(failure.cause.Error(), "bound Android resolver unavailable") {
 		t.Fatalf("unbound lookup did not fail closed: %v", err)
 	}
 }
