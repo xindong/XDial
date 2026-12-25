@@ -204,7 +204,11 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		base.SSMethod = kvs["encrypt-method"]
 		base.SSPass = kvs["password"]
 		if plugin := kvs["plugin"]; plugin != "" {
-			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": plugin, "plugin_opts": kvs["plugin-opts"]})
+			name, options, ok := normalizeSSPlugin(plugin, kvs["plugin-opts"])
+			if !ok {
+				return config.Line{}, false
+			}
+			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
 		}
 		return base, true
 

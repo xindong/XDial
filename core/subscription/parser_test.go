@@ -158,7 +158,7 @@ func TestParseClashPreservesPluginAndTrojanGRPC(t *testing.T) {
 	if ss["plugin"] != "obfs-local" {
 		t.Fatalf("plugin=%v", ss)
 	}
-	if ss["plugin_opts"] != "host=cdn.example.com;mode=tls" {
+	if ss["plugin_opts"] != "obfs-host=cdn.example.com;obfs=tls" {
 		t.Fatalf("plugin options=%v", ss)
 	}
 	var trojan map[string]interface{}
@@ -170,13 +170,48 @@ func TestParseClashPreservesPluginAndTrojanGRPC(t *testing.T) {
 	}
 }
 
+func TestParseClashRejectsUnsafeSSPluginAndEscapesSafeOptions(t *testing.T) {
+	content := `proxies:
+  - name: safe
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts: {mode: http, host: "cdn.example.com;edge"}
+  - name: unsafe
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts: {cert: /tmp/client.crt}
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 1 || r.ImportWarnings[0].Value != "unsafe" {
+		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
+	}
+	var options map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &options); err != nil {
+		t.Fatal(err)
+	}
+	if options["plugin_opts"] != `obfs-host=cdn.example.com\;edge;obfs=http` {
+		t.Fatalf("options=%v", options)
+	}
+}
+
 func TestParseBase64UnsupportedURIWarning(t *testing.T) {
-	content := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:secret")) + "@ss.example.com:443\nvless://opaque-user@vless.example.com:443"
+	content := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:secret")) + "@ss.example.com:443\nvless://opaque-user@vless.example.com:443\nss:method:secret@ss.example.com:443"
 	r, err := Parse("", content, "base64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Lines) != 1 || len(r.ImportWarnings) != 1 || r.ImportWarnings[0].Value != "vless" {
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 2 || r.ImportWarnings[0].Value != "vless" || r.ImportWarnings[1].Value != "ss" {
 		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
 	}
 }

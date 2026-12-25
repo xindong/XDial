@@ -107,6 +107,12 @@ func redactDocumentSecrets(value interface{}) {
 	case map[string]interface{}:
 		for key, child := range value {
 			lower := strings.ToLower(key)
+			if lower == "plugin_opts" {
+				if options, ok := child.(string); ok && containsSensitiveSIP003Option(options) {
+					value[key] = ""
+				}
+				continue
+			}
 			if strings.Contains(lower, "password") || strings.Contains(lower, "private_key") || strings.Contains(lower, "auth_key") || strings.Contains(lower, "token") || lower == "key" || lower == "key_path" || lower == "certificate" || lower == "certificate_path" || lower == "headers" || lower == "username" || lower == "uuid" || lower == "vmess_uuid" {
 				switch child.(type) {
 				case map[string]interface{}:
@@ -137,6 +143,20 @@ func redactDocumentSecrets(value interface{}) {
 			redactDocumentSecrets(child)
 		}
 	}
+}
+
+func containsSensitiveSIP003Option(options string) bool {
+	for _, part := range strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' }) {
+		key, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "password", "pass", "secret", "key", "key-path", "cert", "certificate", "cert-path", "token", "username":
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateProfileDocument(profileJSON string) error {

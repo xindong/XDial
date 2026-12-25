@@ -355,5 +355,68 @@ func ValidateNativeLineOptions(line *Line) error {
 	if json.Unmarshal(line.NativeOptions, &fields) != nil || fields == nil {
 		return fmt.Errorf("native options must be an object")
 	}
-	return allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp", "plugin", "plugin_opts")
+	if err := allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp", "plugin", "plugin_opts"); err != nil {
+		return err
+	}
+	if fields["plugin"] != nil || fields["plugin_opts"] != nil {
+		if line.Type != LineTypeShadowsocks {
+			return fmt.Errorf("Shadowsocks plugin options require a Shadowsocks line")
+		}
+		var plugin, options string
+		if json.Unmarshal(fields["plugin"], &plugin) != nil || json.Unmarshal(fields["plugin_opts"], &options) != nil {
+			return fmt.Errorf("invalid Shadowsocks plugin options")
+		}
+		if err := validateSIP003PluginOptions(plugin, options); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSIP003PluginOptions(plugin, options string) error {
+	plugin = strings.ToLower(strings.TrimSpace(plugin))
+	if plugin != "obfs-local" && plugin != "v2ray-plugin" {
+		return fmt.Errorf("unsupported Shadowsocks plugin %q", plugin)
+	}
+	for _, part := range splitSIP003Options(options) {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok || strings.TrimSpace(key) == "" {
+			return fmt.Errorf("invalid Shadowsocks plugin option")
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		switch {
+		case key == "cert" || key == "certificate" || key == "key" || key == "key-path" || key == "cert-path" ||
+			key == "password" || key == "username" || key == "token":
+			return fmt.Errorf("Shadowsocks plugin option %q is not allowed", key)
+		case plugin == "obfs-local" && key != "obfs" && key != "obfs-host":
+			return fmt.Errorf("unsupported obfs-local option %q", key)
+		case plugin == "v2ray-plugin" && key != "mode" && key != "host" && key != "path" && key != "mux" && key != "tls":
+			return fmt.Errorf("unsupported v2ray-plugin option %q", key)
+		case plugin == "v2ray-plugin" && key == "tls" && !strings.EqualFold(strings.TrimSpace(value), "true"):
+			return fmt.Errorf("v2ray-plugin tls=false is not supported")
+		}
+	}
+	return nil
+}
+
+func splitSIP003Options(options string) []string {
+	parts := []string{}
+	start := 0
+	escaped := false
+	for i, r := range options {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == ';' || r == '|' {
+			parts = append(parts, options[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, options[start:])
+	return parts
 }

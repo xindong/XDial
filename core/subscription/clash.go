@@ -3,7 +3,6 @@ package subscription
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -127,7 +126,13 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		base.SSPort = port
 		base.SSMethod = getString(p, "cipher")
 		base.SSPass = getString(p, "password")
-		base.NativeOptions = clashNativeOptions(p, "plugin", "plugin-opts")
+		if plugin, exists := p["plugin"]; exists {
+			name, options, ok := normalizeSSPlugin(fmt.Sprint(plugin), p["plugin-opts"])
+			if !ok {
+				return config.Line{}, false
+			}
+			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
+		}
 		return base, true
 
 	case "vmess":
@@ -291,55 +296,6 @@ func clashTrojanNativeOptions(p map[string]interface{}) []byte {
 		options["transport"] = transport
 	}
 	return marshalNativeOptions(options)
-}
-
-func clashNativeOptions(p map[string]interface{}, keys ...string) []byte {
-	options := map[string]interface{}{}
-	for _, key := range keys {
-		if value, ok := p[key]; ok {
-			if key == "plugin-opts" {
-				if opts := clashPluginOptions(value); opts != "" {
-					options["plugin_opts"] = opts
-				}
-				continue
-			}
-			if key == "plugin" {
-				if plugin := clashPluginName(fmt.Sprint(value)); plugin != "" {
-					options["plugin"] = plugin
-				}
-				continue
-			}
-			options[strings.ReplaceAll(key, "-", "_")] = value
-		}
-	}
-	return marshalNativeOptions(options)
-}
-
-func clashPluginName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "obfs":
-		return "obfs-local"
-	case "v2ray-plugin", "shadow-tls":
-		return strings.ToLower(strings.TrimSpace(name))
-	default:
-		return ""
-	}
-}
-
-func clashPluginOptions(value interface{}) string {
-	if text, ok := value.(string); ok {
-		return text
-	}
-	fields, ok := value.(map[string]interface{})
-	if !ok {
-		return ""
-	}
-	parts := make([]string, 0, len(fields))
-	for key, value := range fields {
-		parts = append(parts, fmt.Sprintf("%s=%v", strings.ReplaceAll(key, "_", "-"), value))
-	}
-	sort.Strings(parts)
-	return strings.Join(parts, ";")
 }
 
 func marshalNativeOptions(options map[string]interface{}) []byte {

@@ -26,7 +26,7 @@ func parseBase64(content string) (*ParseResult, error) {
 		if ok {
 			results = append(results, ln)
 		} else {
-			protocol := strings.SplitN(line, "://", 2)[0]
+			protocol := unsupportedURIProtocol(line)
 			warnings = append(warnings, unsupportedProxyWarning(protocol, protocol))
 		}
 	}
@@ -34,6 +34,22 @@ func parseBase64(content string) (*ParseResult, error) {
 		return nil, fmt.Errorf("no supported URIs found")
 	}
 	return &ParseResult{Lines: results, ImportWarnings: warnings}, nil
+}
+
+func unsupportedURIProtocol(line string) string {
+	protocol := strings.TrimSpace(strings.SplitN(line, "://", 2)[0])
+	if i := strings.IndexByte(protocol, ':'); i >= 0 {
+		protocol = protocol[:i]
+	}
+	for _, r := range protocol {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return "unsupported"
+		}
+	}
+	if protocol == "" {
+		return "unsupported"
+	}
+	return strings.ToLower(protocol)
 }
 
 func tryBase64Decode(s string) string {
