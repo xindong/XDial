@@ -67,7 +67,7 @@ for (const lines of [true, false]) {
     assert.equal(draft.name.trim(), name ?? '');
   }
 }
-for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'SessionKeepAlive', 'ExtensionBinding']) {
+for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'DropDiagnostics', 'SessionKeepAlive', 'ExtensionBinding']) {
   Object.assign(kit, loadModule(name, kit));
 }
 const source = fs.readFileSync('harmony/app/entry/src/main/ets/SessionHost.ets', 'utf8');
@@ -521,6 +521,8 @@ testBinding(false, 27, false);
   answer(query);
   await flushAlerts();
   assert.deepEqual(alerts.splice(0), [[1701, '连接已中断']]);
+  const priorDrop = kit.DropDiagnostics.report('zh');
+  assert.match(priorDrop, /VPN 扩展已退出/);
   // A manual stop wins even if the process list arrives after it.
   kit.appManager.getRunningProcessInformation = () => new Promise(resolve => { resolveLookup = resolve; });
   await tick();
@@ -534,6 +536,7 @@ testBinding(false, 27, false);
   assert.equal(view.title, '正在断开');
   assert.equal(view.dialPhase, 'working');
   assert.deepEqual(alerts, [], 'manual stop cannot generate an outage');
+  assert.equal(kit.DropDiagnostics.report('zh'), priorDrop);
   kit.enabled = readOption;
   assert.equal(view.canStart, false);
   answer(query);
@@ -927,7 +930,9 @@ testBinding(false, 27, false);
   host = await open();
   await host.start();
   receipt = current;
+  const previousDrop = kit.DropDiagnostics.report('zh');
   sample(1100, 0, 0, { outages: 2 });
+  assert.equal(kit.DropDiagnostics.report('zh'), previousDrop, 'initial counter is only a baseline');
   const change = JSON.stringify({ generation: current, request: '' });
   reply(change);
   const missed = query;
@@ -936,6 +941,7 @@ testBinding(false, 27, false);
   await flushAlerts();
   assert.deepEqual(dropEvents, [], 'no replay on open or stale reply');
   sample(1400, 0, 0, { epoch: 5, outages: 3 });
+  assert.match(kit.DropDiagnostics.report('zh'), /短暂断线，已恢复/);
   reply(change);
   sample(1500, 0, 0, { epoch: 6, outages: 3 });
   await flushAlerts();
@@ -1201,6 +1207,8 @@ testBinding(false, 27, false);
     closeSync: file => fs.closeSync(file.fd), writeSync: fs.writeSync, fsyncSync: fs.fsyncSync,
     renameSync: fs.renameSync, unlinkSync: fs.unlinkSync
   };
+  const priorIO = kit.fileIo;
+  kit.fileIo = { ...io, statSync: fs.statSync };
   const { Intent: DiskIntent } = loadModule('Session', {
     fileIo: io, util: { generateRandomUUID: require('node:crypto').randomUUID }
   });
@@ -1215,6 +1223,7 @@ testBinding(false, 27, false);
       ui.intent = new DiskIntent(dir);
       try {
         const v = instance();
+        v.context.filesDir = dir;
         v.intent = disk;
         v.session = disk.begin();
         disk.confirm(v.session);
@@ -1247,6 +1256,12 @@ testBinding(false, 27, false);
         await tick(2000);
         await flushAlerts();
         assert.equal(launches, Number(unexpected && onDrop), outcome + ' onDrop=' + onDrop);
+        assert.equal(fs.existsSync(dir + '/vpn-failure.json'), outcome === 'terminal-error');
+        if (outcome === 'terminal-error') {
+          assert.match(kit.DropDiagnostics.report('zh'), /配置认证失败/);
+          assert.equal(kit.DropDiagnostics.readFailure(dir, 'another-session'), false);
+          assert.doesNotMatch(fs.readFileSync(dir + '/vpn-failure.json', 'utf8'), /Profile authentication failed/);
+        }
         if (!unexpected) assert.equal(view.title, '未连接');
         else if (!onDrop) assert.equal(view.title, '连接已中断，请手动重连');
         assert.equal(fs.existsSync(active), false);
@@ -1259,6 +1274,7 @@ testBinding(false, 27, false);
       }
     }
   }
+  kit.fileIo = priorIO;
   console.log('Harmony disk receipt, terminal cleanup failure and foreground retry matrix passed');
   for (const [stage, input, expected] of [
     ['profile_read', '/private/profile password=secret', 'profile_read'],

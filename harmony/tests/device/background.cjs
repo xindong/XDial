@@ -9,7 +9,7 @@ function load(name, kit) {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020
   }}).outputText;
   const api = {};
-  new Function('exports', 'require', 'Date', js)(api, () => kit, { now: () => 100000 });
+  new Function('exports', 'require', 'Date', js)(api, () => kit, kit.clock || { now: () => 100000 });
   return api[name];
 }
 
@@ -70,6 +70,8 @@ async function exercise(sdkApiVersion) {
     }
   };
   const ctx = { applicationInfo: { name: 'test' } };
+  const trace = [];
+  kit.DropDiagnostics = { task: (...args) => trace.push(args) };
   const task = load('SessionKeepAlive', kit);
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const status = (phase = 'connected') => ({ phase, connected: phase === 'connected', up: 1500, down: 3 });
@@ -84,7 +86,7 @@ async function exercise(sdkApiVersion) {
   assert.equal(requests.length, 1, 'API ' + sdkApiVersion + ' acquires on onBackground');
   assert.equal(task.canRecover('A'), true);
   assert.equal(task.canRecover('stale'), false);
-  events.continuousTaskSuspend({ continuousTaskId: 1, suspendState: true });
+  events.continuousTaskSuspend({ continuousTaskId: 1, suspendState: true, suspendReason: 4 });
   assert.equal(task.canRecover('A'), false);
   events.continuousTaskActive({ id: 1 });
   assert.equal(task.canRecover('A'), true);
@@ -104,6 +106,8 @@ async function exercise(sdkApiVersion) {
   active.delete(2);
   events.continuousTaskCancel({ id: 2, reason: 1 });
   events.continuousTaskCancel({ id: 2, reason: 1 });
+  events.continuousTaskActive({ id: 2 });
+  assert.deepEqual(trace, [['suspend', 4], ['active', 0], ['cancel', 1]]);
   task.sync('A', status());
   await flush();
   assert.equal(task.canRecover('A'), false);
@@ -226,3 +230,71 @@ async function exercise(sdkApiVersion) {
   await exercise(26);
   console.log('Harmony background lifecycle passed for API 22 and API 26');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Recreate the UI process between delivery and reconciliation in either order.
+function diagnostics() {
+  let now = 10000, watcher, count = 0;
+  const files = new Map();
+  const kit = {
+    clock: class extends Date { static now() { return now; } },
+    hilog: { warn() {} },
+    hiAppEvent: { domain: { OS: 'OS' }, event: { APP_KILLED: 'APP_KILLED' },
+      addWatcher(w) { watcher = w; count++; } },
+    fileIo: {
+      OpenMode: {}, accessSync: p => files.has(p), statSync: p => ({ size: files.get(p).length }),
+      readTextSync: p => files.get(p), openSync: fd => ({ fd }), closeSync() {},
+      writeSync(p, value) { files.set(p, value); return value.length; },
+      renameSync(a, b) { files.set(b, files.get(a)); files.delete(a); }
+    }
+  };
+  function launch() {
+    const log = load('DropDiagnostics', kit);
+    log.attach('/files');
+    log.attach('/files');
+    return log;
+  }
+  function kill(time, reason) {
+    watcher.onReceive('OS', [{ appEventInfos: [{ name: 'APP_KILLED',
+      params: { time, reason, last_exit_detail_info: 'private-data' } }] }]);
+  }
+  let log = launch();
+  assert.equal(count, 1);
+  assert.deepEqual(watcher.appEventFilters, [{ domain: 'OS', names: ['APP_KILLED'] }]);
+  log.observe('a', 'failed');
+  log.observe('a', 'connected');
+  log.task('suspend', 4);
+  log.task('resume', 4);
+  log.task('cancel', 3);
+  assert.match(log.report('zh'), /暂无记录/);
+  now += 1000;
+  log = launch();
+  log.observe('a', 'missing');
+  kill(9000, 'UserRequest');
+  assert.match(log.report('zh'), /退出原因未知/);
+  kill(10500, 'LowMemoryKill');
+  assert.match(log.report('zh'), /会话期间应用终止：.*系统内存不足/);
+  log.observe('b', 'connected');
+  now += 1000;
+  kill(11500, 'UserRequest');
+  log = launch();
+  log.observe('b', 'missing');
+  assert.match(log.report('en'), /App termination during session: .*Task cleared by user/);
+  assert.match(log.report('zh'), /移除通知.*\n.*解除挂起.*\n.*传输速率过低/);
+  log.observe('c', 'connected');
+  log.observe('c', 'waiting_network');
+  log.observe('c', 'backoff');
+  log.observe('c', 'missing');
+  kill(11900, 'private-data');
+  for (let i = 0; i < 15; i++) log.task('cancel', 2);
+  log = launch();
+  assert.match(log.report('zh'), /最近一次断线：.*等待可用网络/);
+  assert.equal(log.report('zh').split('系统取消').length, 9);
+  assert.doesNotMatch([...files.values()].join(''), /private-data/);
+  files.set('/files/vpn-diagnostics.json', '{');
+  log = launch();
+  assert.match(log.report('en'), /None recorded/);
+  kit.fileIo.openSync = () => { throw Error('disk full'); };
+  log.observe('d', 'connected');
+  log.task('active');
+}
+diagnostics();

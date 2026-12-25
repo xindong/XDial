@@ -1,3 +1,4 @@
+import { DropDiagnostics } from './DropDiagnostics';
 import { Option, enabled } from './ConnectionSettings';
 import { ExtensionBinding } from './ExtensionBinding';
 import { SessionNotices } from './Notices';
@@ -533,6 +534,7 @@ export class SessionHost {
     }
     this.invalidate();
     this.epoch = state.epoch;
+    if (!this.stopping) DropDiagnostics.observe(this.generation, state.phase, state.outages);
     if (state.phase === 'connected') this.retrying = false;
     // The extension reports the committed profile even during network recovery.
     // Keep its selection across status-only renders, never its switch ticket.
@@ -583,6 +585,9 @@ export class SessionHost {
       if (list.length === 1 && list[0].pid === process.pid) {
         const lost = !this.stopping && (this.retrying || this.intent.confirmed(this.generation));
         const retry = lost && !this.retrying && enabled(this.dir, Option.OnDrop);
+        if (!this.stopping && !DropDiagnostics.readFailure(this.dir, this.generation) && lost && !this.retrying) {
+          DropDiagnostics.observe(this.generation, 'missing');
+        }
         if (lost) this.intent.interrupt(this.generation, retry);
         else this.intent.clear(this.generation);
         this.backgroundRetry = retry && !this.visible && SessionKeepAlive.canRecover(this.generation) ?
