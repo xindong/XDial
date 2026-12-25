@@ -330,11 +330,25 @@ func (p *Profile) ActiveVPNLine() *Line {
 	if scenario == nil {
 		return nil
 	}
-	ids := effectiveActiveVPNLineIDs(p, scenario)
-	for index := range p.Lines {
-		if ids[p.Lines[index].ID] {
-			return &p.Lines[index]
+	// Preserve the compiled plan's precedence. Rule bindings are considered in
+	// scenario order, followed by the default target. The ID set helper is used
+	// for dependency filtering, but iterating p.Lines here would silently change
+	// the selected AnyConnect line when the stored line order differs.
+	findVPN := func(lineID string) *Line {
+		line := p.FindLine(lineID)
+		if line == nil || !line.Enabled || line.Type != LineTypeVPN {
+			return nil
+		}
+		return line
+	}
+	for _, binding := range scenario.Bindings {
+		ruleSet := p.FindRuleSet(binding.RuleSetID)
+		if ruleSet != nil && !ruleSet.Enabled {
+			continue
+		}
+		if line := findVPN(binding.LineID); line != nil {
+			return line
 		}
 	}
-	return nil
+	return findVPN(scenario.DefaultLineID)
 }
