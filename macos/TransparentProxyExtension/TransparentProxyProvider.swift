@@ -542,6 +542,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                         let cancellationSnapshot = cancellation.snapshot
                         if let fatalFailure = cancellationSnapshot.fatalFailure {
                             self.session = nil
+                            // Record the structured engine failure before
+                            // rollback creates the first terminal report error.
+                            // This preserves AnyConnect evidence and its task
+                            // identity when the fatal callback is still queued.
+                            reporter.fail(fatalFailure)
                             self.rollback(
                                 runtime: runtime,
                                 reporter: reporter,
