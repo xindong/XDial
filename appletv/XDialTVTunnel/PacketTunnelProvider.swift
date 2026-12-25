@@ -189,8 +189,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var scenarioSwitchActive = false
     /// Generation owning the in-flight switch, used to release only stale work.
     private var scenarioSwitchGeneration: UInt64?
-    /// A late route cleanup may outlive the switch reply, but never the
-    /// connection or a newer switch on that connection.
+    /// A late route cleanup may outlive the switch reply and a newer switch,
+    /// but never the connection generation.
     private var pendingScenarioSwitchCleanupGeneration: UInt64?
     /// 切换进行中又来了网络变化：切完再判断一次。
     private var scenarioEvaluationPending = false
@@ -2434,7 +2434,6 @@ extension PacketTunnelProvider {
         }
         scenarioSwitchActive = true
         scenarioSwitchGeneration = generation
-        pendingScenarioSwitchCleanupGeneration = nil
         let sourceRemote = runningRemoteAddress
         scenarioLock.unlock()
         // Keep generation validation, switch ownership, and the durable
