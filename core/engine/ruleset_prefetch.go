@@ -58,29 +58,29 @@ var srsMagic = []byte{0x53, 0x52, 0x53}
 // 已存在的 Underlay 抓。落盘后写成 file:// URL，
 // 生成器输出 {"type":"local","path":...}，与 NE 端已有做法一致。
 //
-// 抓不到时按「旧缓存 → 停用该规则」降级并回报：那条规则的流量退回场景默认出口，
-// 其余照常连接。可降级、可重试、可提示，而不是整机没网。
+// 抓不到时只有旧缓存能保持规则可用。没有可用副本就中止启动，避免本应走规则的
+// 流量静默退回场景默认出口。
 func prepareRuleSets(
 	ctx context.Context,
 	profile *config.Profile,
 	cacheDir string,
 	fetcher *ruleSetFetcher,
-) (*config.Profile, []string) {
+) (*config.Profile, []string, error) {
 	expanded, err := config.ExpandRuleSetGroups(profile)
 	if err != nil {
-		return profile, []string{err.Error()}
+		return profile, nil, err
 	}
 	profile = expanded
 	scenario := profile.ActiveScenario()
 	if scenario == nil {
-		return profile, nil
+		return profile, nil, nil
 	}
 	targets := ruleSetPrefetchTargets(profile, scenario)
 	if len(targets) == 0 {
-		return profile, nil
+		return profile, nil, nil
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return profile, []string{fmt.Sprintf("规则集缓存目录不可用（%v），远程规则集只能交给 sing-box 自行下载", err)}
+		return profile, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
 	}
 
 	prepared := cloneProfileRuleSets(profile)
@@ -92,15 +92,13 @@ func prepareRuleSets(
 		}
 		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN)
 		if err != nil {
-			ruleSet.Enabled = false
-			problems = append(problems, fmt.Sprintf("规则「%s」获取失败（%v），这部分流量已退回默认出口", ruleSet.Name, err))
-			continue
+			return prepared, problems, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
 		}
 		// 写回判定结果，生成器不必再从 file:// 路径上猜一次格式。
 		ruleSet.Format = format
 		ruleSet.URL = "file://" + localPath
 	}
-	return prepared, problems
+	return prepared, problems, nil
 }
 
 // cloneProfileRuleSets 复制 Profile 及其 RuleSets 切片。改写只影响这次生成的
