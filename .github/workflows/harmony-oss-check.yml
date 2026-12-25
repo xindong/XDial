@@ -1,0 +1,82 @@
+name: HarmonyOS OSS check
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: harmony-oss-check
+  cancel-in-progress: false
+
+jobs:
+  download:
+    if: github.repository == 'xindong/XDial' && github.ref == 'refs/heads/main'
+    environment: harmony-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Install verified ossutil
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/harmony-check"
+          cd "$RUNNER_TEMP/harmony-check"
+          curl -fsSL --max-time 120 --retry 3 --proto '=https' --proto-redir '=https' -o ossutil.zip https://gosspublic.alicdn.com/ossutil/v2/2.4.1/ossutil-2.4.1-linux-amd64.zip
+          echo '57ee4c56796a40144acd6b0b96b53b4ba75e5cec09c01d8d0313c09a5524022f  ossutil.zip' | sha256sum -c -
+          unzip -q ossutil.zip
+          install -m 755 ossutil-2.4.1-linux-amd64/ossutil ./ossutil
+      - name: Download private CLI
+        shell: bash
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.HARMONY_OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.HARMONY_OSS_ACCESS_KEY_SECRET }}
+          BUCKET: ${{ secrets.HARMONY_OSS_BUCKET }}
+          REGION: ${{ secrets.HARMONY_OSS_REGION }}
+          OBJECT_KEY: ${{ secrets.HARMONY_OSS_OBJECT_KEY }}
+          DIGEST: ${{ vars.HARMONY_CLI_SHA256 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          if [[ -z "$OSS_ACCESS_KEY_ID" || -z "$OSS_ACCESS_KEY_SECRET" ||
+                ! "$BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ||
+                ! "$REGION" =~ ^[a-z]+-[a-z0-9-]+$ || "$REGION" == oss-* ||
+                ! "$OBJECT_KEY" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.zip$ ||
+                ! "$DIGEST" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo '::error::Check the harmony-sdk secrets and SHA256 configuration.'
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/harmony-check"
+          export HOME="$PWD" TMPDIR="$PWD"
+          # Never forward client output, including errors containing OSS URLs.
+          if ! ./ossutil cp "oss://$BUCKET/$OBJECT_KEY" cli.zip --region "$REGION" \
+              --endpoint "https://oss-$REGION.aliyuncs.com" >/dev/null 2>&1; then
+            echo '::error::SDK download failed. Check read access, object location and connectivity.'
+            exit 1
+          fi
+      - name: Verify package without executing SDK
+        shell: bash
+        env:
+          DIGEST: ${{ vars.HARMONY_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/harmony-check"
+          if ! printf '%s  cli.zip\n' "$DIGEST" | sha256sum -c - >/dev/null 2>&1; then
+            echo '::error::SDK checksum verification failed.'
+            exit 1
+          fi
+          if ! unzip -tq cli.zip >/dev/null 2>&1; then
+            echo '::error::SDK archive integrity check failed.'
+            exit 1
+          fi
+          if ! unzip -p cli.zip command-line-tools/version.txt 2>/dev/null |
+              grep -E '^# *Version: *26\.0\.1\.450[[:space:]]*$' >/dev/null; then
+            echo '::error::SDK version check failed.'
+            exit 1
+          fi
+          echo 'SDK download, SHA256, ZIP integrity and version verified.'
+      - name: Clean up download and client state
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "${RUNNER_TEMP:?}/harmony-check"
