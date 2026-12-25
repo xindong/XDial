@@ -1,19 +1,6 @@
 import SwiftUI
 import UserNotifications
 
-enum ConnectionNoticeAuthorization {
-    static func shouldRequestPermission(
-        status: UNAuthorizationStatus,
-        hasEnabledPreference: Bool
-    ) -> Bool {
-        hasEnabledPreference && status == .notDetermined
-    }
-
-    static func isDenied(_ status: UNAuthorizationStatus) -> Bool {
-        status == .denied
-    }
-}
-
 final class ConnectionNoticePresenter: NSObject, UNUserNotificationCenterDelegate {
     @MainActor static let shared = ConnectionNoticePresenter()
 

@@ -1,6 +1,20 @@
 import Foundation
 import UserNotifications
 
+enum ConnectionNoticeAuthorization {
+    static func shouldRequestPermission(
+        status: UNAuthorizationStatus,
+        hasEnabledPreference: Bool
+    ) -> Bool {
+        hasEnabledPreference && status == .notDetermined
+    }
+
+    static func isDenied(_ status: UNAuthorizationStatus) -> Bool {
+        status == .denied
+    }
+}
+import UserNotifications
+
 #if os(iOS)
 import NetworkExtension
 #endif
