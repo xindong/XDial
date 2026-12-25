@@ -144,7 +144,17 @@ type RuleSetRefreshRoute struct {
 }
 
 func GenerateSingBoxDesktopWithRefresh(profile *Profile, socksPort int, vpnServerIP, basePath string, enterpriseDNS []string, underlayInterface string, refreshRoutes []RuleSetRefreshRoute) ([]byte, error) {
-	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil, refreshRoutes)
+	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil, refreshRoutes, false)
+}
+
+// GenerateSingBoxRuleSetRefresh builds a temporary loopback-only session used
+// before the formal scenario starts. It contains only acquisition outbounds and
+// the authenticated refresh SOCKS inbound.
+func GenerateSingBoxRuleSetRefresh(profile *Profile, basePath string, refreshRoutes []RuleSetRefreshRoute) ([]byte, error) {
+	clone := *profile
+	clone.Scenarios = []Scenario{{ID: "rule-set-refresh", DefaultLineID: builtinDirectLineID}}
+	clone.ActiveScenarioID = "rule-set-refresh"
+	return generateSingBox(&clone, 0, "", PlatformMacOS, basePath, nil, nil, "", nil, refreshRoutes, true)
 }
 
 // GenerateSingBoxFor 生成 sing-box JSON 配置,platform 决定平台相关字段的取舍。
@@ -160,7 +170,7 @@ func GenerateSingBoxFor(profile *Profile, socksPort int, vpnServerIP string, pla
 	if len(underlayInterfaces) == 1 {
 		underlayInterface = underlayInterfaces[0]
 	}
-	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil, nil)
+	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil, nil, false)
 }
 
 // GenerateSingBoxAndroid uses the OS-provided Underlay DNS for the existing
@@ -169,7 +179,7 @@ func GenerateSingBoxAndroid(profile *Profile, basePath string, systemDNS []strin
 	if _, err := validateTransparentProxySystemDNS(systemDNS); err != nil {
 		return nil, err
 	}
-	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil, nil)
+	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil, nil, false)
 }
 
 type transparentProxyIngress struct {
@@ -302,6 +312,7 @@ func GenerateSingBoxTransparentProxyWithLineCapabilities(
 			addressFamily: addressFamily,
 		},
 		nil,
+		false,
 	)
 }
 
@@ -422,6 +433,7 @@ func generateSingBox(
 	underlayInterface string,
 	transparentIngress *transparentProxyIngress,
 	refreshRoutes []RuleSetRefreshRoute,
+	refreshOnly bool,
 ) ([]byte, error) {
 	var groupErr error
 	profile, groupErr = ExpandRuleSetGroups(profile)
@@ -454,6 +466,11 @@ func generateSingBox(
 	activeLineIDs, activeSubscriptionIDs := effectiveActiveTargetIDs(profile, scenario)
 	for lineID := range effectiveRuleSetFetchProxyLineIDs(profile, scenario) {
 		activeLineIDs[lineID] = true
+	}
+	if refreshOnly {
+		for _, refresh := range refreshRoutes {
+			activeLineIDs[refresh.LineID] = true
+		}
 	}
 	expandGroupLineIDs(profile, activeLineIDs)
 	activeVPNIDs := effectiveActiveVPNLineIDs(profile, scenario)
@@ -809,11 +826,15 @@ func generateSingBox(
 	} else if platform == PlatformTransparentProxy && transparentIngress.androidResource {
 		route["auto_detect_interface"] = true
 	} else if platform == PlatformMacOS || platform == PlatformTransparentProxy {
-		underlayInterface = strings.TrimSpace(underlayInterface)
-		if underlayInterface == "" {
-			return nil, fmt.Errorf("desktop underlay interface snapshot is unavailable")
+		if refreshOnly {
+			// The temporary acquisition session has no TUN or system route.
+		} else {
+			underlayInterface = strings.TrimSpace(underlayInterface)
+			if underlayInterface == "" {
+				return nil, fmt.Errorf("desktop underlay interface snapshot is unavailable")
+			}
+			route["default_interface"] = underlayInterface
 		}
-		route["default_interface"] = underlayInterface
 	} else if platform == PlatformNE {
 		// Apple 移动端由 NWPathMonitor 经 PlatformInterface 提供系统网络变化。
 		route["auto_detect_interface"] = true
@@ -890,7 +911,7 @@ func generateSingBox(
 		}
 	}
 	var inbounds []map[string]interface{}
-	if transparentIngress == nil || (!transparentIngress.androidResource && !transparentIngress.nativeFlow) {
+	if !refreshOnly && (transparentIngress == nil || (!transparentIngress.androidResource && !transparentIngress.nativeFlow)) {
 		inbounds = []map[string]interface{}{inbound}
 	}
 	if platform == PlatformMacOS && len(refreshRoutes) > 0 {

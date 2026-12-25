@@ -64,7 +64,7 @@ func NewSingBoxProcess(basePath, statePath string, onExit func(error)) *SingBoxP
 	}
 }
 
-func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP string, enterpriseDNS []string, underlayInterface string, refreshRoutes []config.RuleSetRefreshRoute) error {
+func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP string, enterpriseDNS []string, underlayInterface string, refreshRoutes []config.RuleSetRefreshRoute, refreshOnly bool) error {
 	var port int
 	if socksAddr != "" {
 		_, portStr, ok := strings.Cut(socksAddr, ":")
@@ -80,15 +80,13 @@ func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP s
 		return fmt.Errorf("active AnyConnect line requires a SOCKS address")
 	}
 
-	cfgData, err := config.GenerateSingBoxDesktopWithRefresh(
-		profile,
-		port,
-		vpnServerIP,
-		s.statePath,
-		enterpriseDNS,
-		underlayInterface,
-		refreshRoutes,
-	)
+	var cfgData []byte
+	var err error
+	if refreshOnly {
+		cfgData, err = config.GenerateSingBoxRuleSetRefresh(profile, s.statePath, refreshRoutes)
+	} else {
+		cfgData, err = config.GenerateSingBoxDesktopWithRefresh(profile, port, vpnServerIP, s.statePath, enterpriseDNS, underlayInterface, refreshRoutes)
+	}
 	if err != nil {
 		return fmt.Errorf("generate config: %w", err)
 	}

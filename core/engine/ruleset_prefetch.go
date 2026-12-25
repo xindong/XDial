@@ -25,6 +25,7 @@ import (
 	"github.com/kafeifei/xdial/core/subscription"
 	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
+	"golang.org/x/net/proxy"
 )
 
 const (
@@ -405,6 +406,40 @@ func downloadRuleSetWithRefreshClient(ctx context.Context, client *http.Client, 
 		return subscription.ValidateProfileSourceURL(req.URL.String())
 	}
 	return downloadRuleSetWithClient(ctx, &strictClient, rawURL)
+}
+
+// downloadRuleSetThroughProxy keeps URL validation and the all-address DNS
+// boundary from subscription while forcing every connection through the
+// authenticated acquisition SOCKS route. This prevents a hostname with a
+// mixed DNS answer from falling back to Direct or dialing an unapproved IP.
+func downloadRuleSetThroughProxy(ctx context.Context, dialer proxy.Dialer, rawURL, format string) ([]byte, error) {
+	lookup := net.DefaultResolver.LookupNetIP
+	dial := func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+			return contextDialer.DialContext(dialCtx, network, address)
+		}
+		result := make(chan struct {
+			conn net.Conn
+			err  error
+		}, 1)
+		go func() {
+			conn, err := dialer.Dial(network, address)
+			result <- struct {
+				conn net.Conn
+				err  error
+			}{conn, err}
+		}()
+		select {
+		case <-dialCtx.Done():
+			return nil, dialCtx.Err()
+		case outcome := <-result:
+			return outcome.conn, outcome.err
+		}
+	}
+	if format == "source" {
+		return subscription.FetchProfileSourceBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+	}
+	return subscription.FetchStrictBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
 }
 
 func validateRuleSetContent(content []byte, format string) error {

@@ -73,7 +73,7 @@ func generateLinuxFlow(profile *Profile, basePath, systemDNS string, bypassMark 
 		}
 		predicates[ApplicationSOCKSUsername("", s)] = match
 	}
-	data, e := generateSingBox(profile, 0, "", PlatformTransparentProxy, basePath, nil, []string{systemDNS}, "", &transparentProxyIngress{nativeFlow: true}, nil)
+	data, e := generateSingBox(profile, 0, "", PlatformTransparentProxy, basePath, nil, []string{systemDNS}, "", &transparentProxyIngress{nativeFlow: true}, nil, false)
 	if e != nil {
 		return nil, e
 	}

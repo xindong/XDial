@@ -10,7 +10,6 @@ import (
 	"log"
 	"log/slog"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -387,6 +386,15 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		return err
 	}
 
+	initialRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	backgroundRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	for _, task := range refreshTasks {
+		if task.initial {
+			initialRefreshTasks = append(initialRefreshTasks, task)
+		} else {
+			backgroundRefreshTasks = append(backgroundRefreshTasks, task)
+		}
+	}
 	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
 	// Register cleanup before the first sing-box spawn. Any failure after this
 	// point, including initial rule refresh or cancellation, must stop the local
@@ -398,23 +406,14 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 			releasePartial()
 		}
 	}()
-	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
-		return fmt.Errorf("sing-box 启动失败: %w", err)
-	}
 	// A proxy-managed rule set without a usable cache is a startup dependency.
 	// Fetch it through the just-started, authenticated acquisition route while the
 	// engine is still Connecting. Only after the atomic cache commit do we restart
 	// sing-box against the local snapshot and allow Connected to be reported.
-	initialRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
-	backgroundRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
-	for _, task := range refreshTasks {
-		if task.initial {
-			initialRefreshTasks = append(initialRefreshTasks, task)
-		} else {
-			backgroundRefreshTasks = append(backgroundRefreshTasks, task)
-		}
-	}
 	if len(initialRefreshTasks) > 0 {
+		if err := singbox.Start(prepared, "", "", nil, "", refreshRoutes, true); err != nil {
+			return fmt.Errorf("规则刷新会话启动失败: %w", err)
+		}
 		if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, initialRefreshTasks, refreshCreds); err != nil {
 			return fmt.Errorf("规则集首次刷新失败: %w", err)
 		}
@@ -426,9 +425,11 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		}
 		singbox.Stop()
 		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
-		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
+		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
 			return fmt.Errorf("sing-box 启动失败: %w", err)
 		}
+	} else if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
+		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
 
 	// startConfig 只证明子进程已 spawn；内置 Tailscale endpoint 还要用同一份持久
@@ -470,7 +471,11 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	e.setStatus(StatusConnected)
 	e.mu.Unlock()
 	if len(backgroundRefreshTasks) > 0 {
-		go e.refreshRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds)
+		go func() {
+			if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, backgroundRefreshTasks, refreshCreds); err != nil {
+				slog.Warn("rule set refresh failed, retaining previous cache", "category", ruleSetRefreshErrorCategory(err))
+			}
+		}()
 	}
 
 	if closeCh != nil {
@@ -531,30 +536,26 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 	return port, routes, credentials, nil
 }
 
-func (e *Engine) refreshRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) {
-	for _, task := range tasks {
-		if err := e.refreshRuleSet(ctx, port, task, credentials[task.ruleSetID]); err != nil {
-			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "category", ruleSetRefreshErrorCategory(err))
-		}
-	}
-}
-
 func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) error {
+	if len(tasks) == 0 {
+		return nil
+	}
 	deadline := time.NewTimer(ruleSetFetchTimeout)
 	defer deadline.Stop()
 	var lastErr error
+	pending := append([]ruleSetRefreshTask(nil), tasks...)
 	for {
-		allOK := true
-		for _, task := range tasks {
+		next := make([]ruleSetRefreshTask, 0, len(pending))
+		for _, task := range pending {
 			if err := e.refreshRuleSet(ctx, port, task, credentials[task.ruleSetID]); err != nil {
 				lastErr = err
-				allOK = false
-				continue
+				next = append(next, task)
 			}
 		}
-		if allOK {
+		if len(next) == 0 {
 			return nil
 		}
+		pending = next
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -575,13 +576,7 @@ func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefre
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialer.Dial(network, addr)
-		},
-		DisableKeepAlives: true,
-	}}
-	content, err := downloadRuleSetWithRefreshClient(ctx, client, task.url)
+	content, err := downloadRuleSetThroughProxy(ctx, dialer, task.url, task.format)
 	if err == nil {
 		err = validateRuleSetContent(content, task.format)
 	}
