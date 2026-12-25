@@ -4301,7 +4301,7 @@ final class FirstCloudConfigurationTests: XCTestCase {
         let persistence = makePersistence()
         let sync = ConfigurationSync(defaults: persistence.defaults)
         let base = cloudCopy()
-        sync.refreshLocalObservation(for: base, now: 100)
+        sync.rememberLocalObservation(base, profileUpdatedAt: 100, settingsUpdatedAt: [:])
 
         var presetUpdated = base
         presetUpdated.profile.ruleSets.append(
@@ -4324,8 +4324,8 @@ final class FirstCloudConfigurationTests: XCTestCase {
             local: try makeLocalSnapshot(presetUpdated, profileUpdatedAt: 100),
             remote: makeRemoteSnapshot(tag: "remote", remote, recordModifiedAt: 200)
         )
-        guard case .applyLocal(let winner) = resolution.action else {
-            return XCTFail("Expected the remote edit to win over an unattributed preset update")
+        guard case .applyAndUpload(let winner) = resolution.action else {
+            return XCTFail("Expected the remote edit and local preset update to merge")
         }
         XCTAssertEqual(winner.profile.lines[1].vpnPassword, "edited-on-other-device")
         XCTAssertTrue(winner.profile.ruleSets.contains { $0.id == "preset-rule" })
@@ -4335,7 +4335,7 @@ final class FirstCloudConfigurationTests: XCTestCase {
         let persistence = makePersistence()
         let sync = ConfigurationSync(defaults: persistence.defaults)
         let base = cloudCopy()
-        sync.refreshLocalObservation(for: base, now: 100)
+        sync.rememberLocalObservation(base, profileUpdatedAt: 100, settingsUpdatedAt: [:])
 
         var presetUpdated = base
         presetUpdated.profile.ruleSets.append(
