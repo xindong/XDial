@@ -1,3 +1,4 @@
+import { DropDiagnostics } from '../DropDiagnostics';
 import { SessionKeepAlive } from '../SessionKeepAlive';
 import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
@@ -8,6 +9,7 @@ const LOG_TAG = 'XDial';
 
 export default class EntryAbility extends UIAbility {
   onWindowStageCreate(stage: window.WindowStage): void {
+    DropDiagnostics.attach(this.context.filesDir);
     SessionKeepAlive.attach(this.context);
     stage.loadContent('pages/Index', err => {
       if (err.code) hilog.error(LOG_DOMAIN, LOG_TAG, 'page load failed %{public}d', err.code);

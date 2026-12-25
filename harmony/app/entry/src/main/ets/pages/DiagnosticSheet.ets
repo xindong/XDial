@@ -1,3 +1,4 @@
+import { DropDiagnostics } from '../DropDiagnostics';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
@@ -18,10 +19,18 @@ export struct DiagnosticSheet {
   back: () => void = () => {};
   @State error: string = '';
   @State details: string = '';
+  @State drops: string = '';
+  private readonly refreshDrops = (): void => { this.drops = DropDiagnostics.report(this.lang); };
+
+  aboutToDisappear(): void {
+    DropDiagnostics.unsubscribe(this.refreshDrops);
+  }
 
   private tr(zh: string, en: string): string { return this.lang === 'en' ? en : zh; }
 
   aboutToAppear(): void {
+    DropDiagnostics.subscribe(this.refreshDrops);
+    this.refreshDrops();
     const dir = this.getUIContext().getHostContext()!.filesDir;
     const app = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
     const status = (key: Option): string => enabled(dir, key) ? this.tr('已开启', 'On') : this.tr('已关闭', 'Off');
@@ -59,7 +68,7 @@ export struct DiagnosticSheet {
     const events = this.history.recent().map((event: SessionEvent) =>
       new Date(event.time).toLocaleString(this.lang === 'en' ? 'en-US' : 'zh-CN') + '  ' + localize(event.title, this.lang));
     return [diagnosticReport(view, this.lang) + '\n' + this.tr('出口探针：', 'Egress probe: ') +
-      this.egressSummary(view, result), this.details,
+      this.egressSummary(view, result), this.drops, this.details,
       this.tr('最近连接时间线：', 'Recent connection timeline:') + '\n' +
         (events.length ? events.join('\n') : this.tr('暂无连接记录', 'No connection events recorded'))].join('\n\n');
   }

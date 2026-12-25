@@ -1,3 +1,4 @@
+import { DropDiagnostics } from '../DropDiagnostics';
 import { rpc } from '@kit.IPCKit';
 import { BIND_ONLY_PARAM } from '../ExtensionBinding';
 import { Option, enabled } from '../ConnectionSettings';
@@ -208,6 +209,9 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     if (message === 'exit readiness failed') reason = 'exit_readiness';
     if (message === 'VPN session start failed') reason = 'engine_start';
     if (message === 'cannot retire VPN session') reason = 'engine_stop';
+    if (this.connectedAt >= 0 && reason !== 'cancelled') {
+      DropDiagnostics.failure(this.context.filesDir, this.session, reason);
+    }
     record(this.context.filesDir, 'failed ' + stage + (reason === stage ? '' : ' ' + reason));
     await this.close(true).catch(() => hilog.error(0, 'XDialVPN', 'release failed'));
     try {
