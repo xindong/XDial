@@ -176,8 +176,10 @@ final class MobileIntentHost: XDialIntentHosting {
                 "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
             ))
         }
-        app.profile.activeScenarioID = id
-        guard app.save() else {
+        // Match the Home screen's manual selection flow so a later automatic
+        // survey cannot immediately move the user away from this scenario.
+        ScenarioAutoPilot.disableAutomaticSelection()
+        guard app.selectScenario(id) else {
             throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
         }
     }

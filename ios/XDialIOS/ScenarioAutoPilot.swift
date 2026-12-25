@@ -91,6 +91,12 @@ final class ScenarioAutoPilot {
         UserDefaults.standard.object(forKey: autoEnabledKey) as? Bool ?? true
     }
 
+    /// A manual scenario choice opts out of automatic selection for the same
+    /// preference used by the Home screen and App Intents.
+    static func disableAutomaticSelection(defaults: UserDefaults = .standard) {
+        defaults.set(false, forKey: autoEnabledKey)
+    }
+
     /// 已连接时要不要自动换到 target。刚刚才从 target 自动换走的话就不再换回去——
     /// 两次判断结果打架时（比如查出口的请求没能绕开隧道），宁可停下来提示，也不能反复断线重连。
     /// 只用于扩展不支持隧道内切换（旧版本）时由 App 断开重连的情况。
