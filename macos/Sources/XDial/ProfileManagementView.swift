@@ -459,10 +459,11 @@ struct ProfileManagementSheet: View {
                     ForEach(Array(profile.importWarnings.enumerated()), id: \.offset) { _, rule in
                         if rule.type == "UNSUPPORTED-NODE" {
                             Text("节点 \(rule.value)（\(rule.options)）未导入")
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             Text("\(rule.type), \(rule.value) → \(rule.group)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .font(.caption).textSelection(.enabled)
