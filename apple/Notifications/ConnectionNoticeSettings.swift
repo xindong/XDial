@@ -24,6 +24,10 @@ struct ConnectionNoticeSettings: View {
     @State private var denied = false
     @State private var requestFailed = false
 
+    private var hasEnabledPreference: Bool {
+        disconnect || scenario || network
+    }
+
     var body: some View {
         Toggle(
             chinese ? "意外断线与重连时通知" : "Notify on unexpected disconnect and reconnect",
@@ -33,7 +37,18 @@ struct ConnectionNoticeSettings: View {
             })
         )
             .task(id: scenePhase) {
-                denied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+                let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                denied = ConnectionNoticeAuthorization.isDenied(status)
+                // A preference may arrive from iCloud before this device has
+                // ever requested notification permission. Reconcile it when
+                // the settings page becomes active instead of leaving a
+                // misleading enabled toggle with no delivery capability.
+                if ConnectionNoticeAuthorization.shouldRequestPermission(
+                    status: status,
+                    hasEnabledPreference: hasEnabledPreference
+                ) {
+                    requestPermission()
+                }
             }
             .onChange(of: disconnect) { _, enabled in
                 if enabled {

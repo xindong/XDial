@@ -82,26 +82,26 @@ func surgeLineToGroup(line string) (config.ProxyGroup, bool) {
 	name := strings.TrimSpace(line[:eqIdx])
 	rest := strings.TrimSpace(line[eqIdx+1:])
 
-	parts := strings.Split(rest, ",")
+	parts := splitSurgeFields(rest)
 	if len(parts) < 2 {
 		return config.ProxyGroup{}, false
 	}
 
-	typ := strings.TrimSpace(strings.ToLower(parts[0]))
+	typ := strings.ToLower(surgeFieldTokenValue(parts[0]))
 	g := config.ProxyGroup{
 		Name: name,
 		Type: typ,
 	}
 
 	for _, p := range parts[1:] {
-		p = strings.TrimSpace(p)
+		p = surgeFieldTokenValue(p)
 		if p == "" {
 			continue
 		}
 		// key=value 参数（url, interval 等）
 		if i := strings.Index(p, "="); i > 0 {
 			k := strings.TrimSpace(p[:i])
-			v := strings.TrimSpace(p[i+1:])
+			v := surgeFieldValue(p[i+1:])
 			switch strings.ToLower(k) {
 			case "url":
 				g.URL = v
@@ -157,7 +157,7 @@ func surgeLineToLine(line string) (config.Line, bool) {
 	name := strings.TrimSpace(line[:eqIdx])
 	rest := strings.TrimSpace(line[eqIdx+1:])
 
-	parts := strings.SplitN(rest, ",", 4)
+	parts := splitSurgeFields(rest)
 	if len(parts) == 1 && strings.EqualFold(strings.TrimSpace(parts[0]), "direct") {
 		return config.Line{ID: shortID(), Name: name, Type: config.LineTypeDirect, Enabled: true}, true
 	}
@@ -165,9 +165,9 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		return config.Line{}, false
 	}
 
-	typ := strings.TrimSpace(strings.ToLower(parts[0]))
-	server := strings.TrimSpace(parts[1])
-	portNum, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+	typ := strings.ToLower(surgeFieldTokenValue(parts[0]))
+	server := surgeFieldTokenValue(parts[1])
+	portNum, err := strconv.Atoi(surgeFieldTokenValue(parts[2]))
 	if err != nil || server == "" {
 		return config.Line{}, false
 	}
@@ -175,13 +175,13 @@ func surgeLineToLine(line string) (config.Line, bool) {
 	kvs := make(map[string]string)
 	if len(parts) > 3 {
 		lastKey := ""
-		for _, kv := range strings.Split(parts[3], ",") {
+		for _, kv := range parts[3:] {
 			// 普通分隔空格可以去掉；制表符等控制字符必须保留下来，交给
 			// AnyTLS 的同源 ALPN 校验拒绝，不能清洗成另一个合法协议名。
 			kv = strings.Trim(kv, " ")
 			if i := strings.Index(kv, "="); i > 0 {
 				lastKey = strings.ToLower(strings.TrimSpace(kv[:i]))
-				kvs[lastKey] = strings.Trim(kv[i+1:], " ")
+				kvs[lastKey] = surgeFieldValue(kv[i+1:])
 			} else if lastKey == "alpn" {
 				// Surge 风格是逗号分隔参数；兼容 alpn=h2,http/1.1 时，
 				// 没有 "=" 的紧邻项只能是上一项 ALPN 列表的延续。
@@ -363,6 +363,84 @@ func surgeWSHeaders(value string) map[string]string {
 		}
 	}
 	return result
+}
+
+// splitSurgeFields separates comma-delimited fields while preserving commas
+// inside quoted values, such as password="part one,part two".
+func splitSurgeFields(value string) []string {
+	var fields []string
+	start := 0
+	var quote rune
+	escaped := false
+	fieldStarted := false
+	seenEquals := false
+	valueStarted := false
+	for i, r := range value {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 && r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			if quote == 0 && (!fieldStarted || (seenEquals && !valueStarted)) {
+				quote = r
+				if seenEquals {
+					valueStarted = true
+				} else {
+					fieldStarted = true
+				}
+			} else if quote == r {
+				quote = 0
+			}
+			continue
+		}
+		if r == ',' && quote == 0 {
+			fields = append(fields, value[start:i])
+			start = i + 1
+			fieldStarted = false
+			seenEquals = false
+			valueStarted = false
+			continue
+		}
+		if r == '=' && quote == 0 && !seenEquals {
+			seenEquals = true
+			continue
+		}
+		if r != ' ' {
+			fieldStarted = true
+			if seenEquals {
+				valueStarted = true
+			}
+		}
+	}
+	return append(fields, value[start:])
+}
+
+func surgeFieldValue(value string) string {
+	value = strings.Trim(value, " ")
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
+		(value[0] == '\'' && value[len(value)-1] == '\'')) {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return unquoted
+		}
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+func surgeFieldTokenValue(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
+		(value[0] == '\'' && value[len(value)-1] == '\'')) {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return unquoted
+		}
+		return value[1 : len(value)-1]
+	}
+	return value
 }
 
 func surgeOptionalBool(values map[string]string, keys ...string) (bool, bool) {

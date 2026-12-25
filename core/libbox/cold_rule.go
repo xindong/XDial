@@ -10,7 +10,20 @@ import (
 
 // sslcon owns one session per process. A temporary session belongs to one
 // rule only. The caller retains ownership of a borrowed traffic session.
+// Formal and temporary sessions share this lease, so a scene switch cannot
+// tear down a newly created temporary tunnel while the previous one drains.
 var coldVPNLease = make(chan struct{}, 1)
+
+func acquireAnyConnectSession(ctx context.Context) error {
+	select {
+	case coldVPNLease <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseAnyConnectSession() { <-coldVPNLease }
 
 func fetchAppleColdRule(profile *config.Profile, lineID, basePath, url string, limit int64) ([]byte, error) {
 	data, err := config.GenerateAppleColdRuleAcquisition(profile, lineID, basePath, appleResourceDNS())
@@ -44,12 +57,6 @@ func fetchColdRule(parent context.Context, data []byte, line *config.Line, url s
 		}
 		if line.VPNUsername == "" || line.VPNPassword == "" {
 			return nil, fmt.Errorf("rule-set download AnyConnect credentials are missing")
-		}
-		select {
-		case coldVPNLease <- struct{}{}:
-			defer func() { <-coldVPNLease }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		}
 		owner := New(nil)
 		ip, err := prepareVPN(ctx, owner, line.VPNServer)

@@ -2028,6 +2028,8 @@ final class EmbeddedSingBoxRuntime {
         let sessions = backgroundRuleSetSessions
         let networkSnapshot = backgroundNetworkSnapshot
         let cancellation = backgroundCancellation
+        let queuedEngine = engine
+        let queuedGeneration = queuedEngine?.ruleSetRefreshGeneration()
         backgroundRuleSetSessions = []
         engineLock.unlock()
         guard
@@ -2044,16 +2046,27 @@ final class EmbeddedSingBoxRuntime {
                 }
                 do {
                     if session.reuseActive {
-                        guard let instance = self.currentEngine() else {
+                        guard let instance = queuedEngine,
+                              let boxGeneration = queuedGeneration else {
                             return
                         }
                         for (refreshIndex, refresh) in
                             session.refreshes.enumerated()
                         {
+                            guard self.currentEngine() === instance,
+                                  RuleSetRefreshGenerationPolicy.accepts(
+                                      expected: boxGeneration,
+                                      current: instance.ruleSetRefreshGeneration()
+                                  ) else {
+                                return
+                            }
                             do {
                                 let request = try
                                     self.encodedRuleSetRefreshRequest(refresh)
-                                try instance.refreshRuleSet(request)
+                                try instance.refreshRuleSet(
+                                    forGeneration: request,
+                                    generation: boxGeneration
+                                )
                                 self.logger.notice(
                                     "rule-set-refresh-ready phase=active session=\(sessionIndex, privacy: .public) index=\(refreshIndex, privacy: .public)"
                                 )

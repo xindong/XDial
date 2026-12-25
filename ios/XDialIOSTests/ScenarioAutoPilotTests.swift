@@ -3,6 +3,18 @@ import CoreLocation
 @testable import XDial
 
 final class ScenarioAutoPilotTests: XCTestCase {
+    @MainActor
+    func testManualScenarioSelectionDisablesAutomaticSelection() {
+        let suite = "ScenarioAutoPilotTests.manualSelection.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: ScenarioAutoPilot.autoEnabledKey)
+        ScenarioAutoPilot.disableAutomaticSelection(defaults: defaults)
+
+        XCTAssertFalse(defaults.bool(forKey: ScenarioAutoPilot.autoEnabledKey))
+    }
+
     func testFailedTunnelSurveyKeepsRunningScenarioWithoutReportingPreviousCountry() {
         let state = TunnelScenarioState(runningScenarioID: "home",
             lastPick: ScenarioAutoPick(scenarioID: "home", reason: .country("HK")),

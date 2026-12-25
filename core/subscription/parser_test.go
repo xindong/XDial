@@ -294,6 +294,96 @@ Trojan = trojan, trojan.example.com, 443, password=secret, udp-relay=true
 	}
 }
 
+func TestParseSurgeQuotedPasswordWithComma(t *testing.T) {
+	content := `
+[Proxy]
+Quoted = ss, example.com, 8388, encrypt-method=aes-256-gcm, password="part one,part two"
+`
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one line, got %d", len(r.Lines))
+	}
+	if got := r.Lines[0].SSPass; got != "part one,part two" {
+		t.Fatalf("password = %q, want %q", got, "part one,part two")
+	}
+}
+
+func TestParseSurgeUnquotedApostropheAndControlCharacter(t *testing.T) {
+	content := "[Proxy]\n" +
+		"Apostrophe = ss, example.com, 8388, encrypt-method=aes-256-gcm, password=it's-secret, sni=edge.example.com\n" +
+		"InvalidAnyTLS = anytls, example.com, 443, password=secret, alpn=\th2\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one valid line, got %d", len(r.Lines))
+	}
+	if got := r.Lines[0].SSPass; got != "it's-secret" {
+		t.Fatalf("password = %q, want %q", got, "it's-secret")
+	}
+}
+
+func TestParseSurgePreservesLineOrderAndDefaultWithTabPort(t *testing.T) {
+	content := "[Proxy]\n" +
+		"A = trojan, a.example.com,\t443, password=fixture\n" +
+		"B = trojan, b.example.com, 443, password=fixture\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 2 || r.Lines[0].Name != "A" || r.Lines[1].Name != "B" {
+		t.Fatalf("lines = %+v, want A then B", r.Lines)
+	}
+	profile, err := config.ImportSubscriptionProfile("fixture", r.Lines, r.ProxyGroups, r.Rules, false)
+	if err != nil {
+		t.Fatalf("ImportSubscriptionProfile: %v", err)
+	}
+	if got := profile.Lines[len(profile.Lines)-1].GroupDefault; got != profile.Lines[1].ID {
+		t.Fatalf("group default = %q, want first imported line %q", got, profile.Lines[1].ID)
+	}
+}
+
+func TestParseSurgeUnquotedEqualsAndApostrophe(t *testing.T) {
+	content := "[Proxy]\n" +
+		"Edge = trojan, origin.example.com, 443, password=ab='cd, sni=edge.example.com\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one line, got %d", len(r.Lines))
+	}
+	line := r.Lines[0]
+	if line.TrojanPassword != "ab='cd" || line.TrojanSNI != "edge.example.com" {
+		t.Fatalf("line = %+v, want password and SNI preserved", line)
+	}
+}
+
+func TestParseSurgeLongProxyGroupMemberWithApostrophes(t *testing.T) {
+	member := strings.Repeat("node'", 2048)
+	content := "[Proxy]\n" +
+		"A = trojan, a.example.com, 443, password=fixture\n" +
+		"[Proxy Group]\n" +
+		"Auto = select, " + member + ", B\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.ProxyGroups) != 1 || len(r.ProxyGroups[0].Proxies) != 2 {
+		t.Fatalf("proxy groups = %+v, want two members", r.ProxyGroups)
+	}
+	if got := r.ProxyGroups[0].Proxies[0]; got != member {
+		t.Fatalf("first member length = %d, want %d", len(got), len(member))
+	}
+	if got := r.ProxyGroups[0].Proxies[1]; got != "B" {
+		t.Fatalf("second member = %q, want B", got)
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"
@@ -307,6 +397,38 @@ func TestParseBase64(t *testing.T) {
 		t.Fatalf("expected 2 lines, got %d", len(r.Lines))
 	}
 	assertLine(t, r.Lines[0], "JP-SS", config.LineTypeShadowsocks, "jp.example.com", 8388)
+}
+
+func TestParseSSURLDecodesPaddedSS2022Key(t *testing.T) {
+	line, ok := parseSS("ss://2022-blake3-aes-128-gcm:secret-key%3D%3D@ss.example.com:443#ss2022")
+	if !ok {
+		t.Fatal("SS2022 URI was not parsed")
+	}
+	if line.SSMethod != "2022-blake3-aes-128-gcm" || line.SSPass != "secret-key==" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSURLDecodesPaddedBase64Account(t *testing.T) {
+	account := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:password"))
+	line, ok := parseSS("ss://" + strings.TrimSuffix(account, "=") + "%3D@ss.example.com:8388")
+	if !ok {
+		t.Fatal("padded SS account URI was not parsed")
+	}
+	if line.SSMethod != "aes-256-gcm" || line.SSPass != "password" {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestParseSSIPv6SIP002(t *testing.T) {
+	account := base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:password"))
+	line, ok := parseSS("ss://" + account + "@[2001:db8::1]:8388#ipv6")
+	if !ok {
+		t.Fatal("IPv6 SS URI was not parsed")
+	}
+	if line.SSServer != "2001:db8::1" || line.SSPort != 8388 {
+		t.Fatalf("unexpected line: %+v", line)
+	}
 }
 
 func TestParseBase64VMess(t *testing.T) {

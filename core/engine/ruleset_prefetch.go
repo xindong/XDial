@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +22,8 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/sagernet/sing-box/common/srs"
+	"github.com/sagernet/sing-box/option"
 )
 
 const (
@@ -31,12 +37,10 @@ const (
 	ruleSetCacheTTL = 24 * time.Hour
 	// ruleSetMaxBytes 单个规则集大小上限，挡住填错 URL 时把磁盘写满。
 	ruleSetMaxBytes = 20 << 20
+	// ruleSetMaxRules bounds the allocation made by sing-box's SRS parser. The
+	// count is read from the compressed payload before handing it to sing-box.
+	ruleSetMaxRules = 1 << 16
 )
-
-// srsMagic 是 sing-box 二进制规则集的文件头（common/srs.MagicBytes）。校验它是
-// 为了挡住"HTTP 200 但内容是登录门户/错误页"——那种垃圾一旦落盘，sing-box 解析
-// 本地规则集失败同样是启动期硬失败，等于把远程下载的坑原样搬到本地。
-var srsMagic = []byte{0x53, 0x52, 0x53}
 
 // prepareRuleSets 在 sing-box 启动前，把「sing-box 自己下载不了」的远程规则集
 // 抓成本地文件，返回改写后的 Profile 副本；调用方持有的 profile 不被修改。
@@ -58,29 +62,29 @@ var srsMagic = []byte{0x53, 0x52, 0x53}
 // 已存在的 Underlay 抓。落盘后写成 file:// URL，
 // 生成器输出 {"type":"local","path":...}，与 NE 端已有做法一致。
 //
-// 抓不到时按「旧缓存 → 停用该规则」降级并回报：那条规则的流量退回场景默认出口，
-// 其余照常连接。可降级、可重试、可提示，而不是整机没网。
+// 抓不到时只有旧缓存能保持规则可用。没有可用副本就中止启动，避免本应走规则的
+// 流量静默退回场景默认出口。
 func prepareRuleSets(
 	ctx context.Context,
 	profile *config.Profile,
 	cacheDir string,
 	fetcher *ruleSetFetcher,
-) (*config.Profile, []string) {
+) (*config.Profile, []string, error) {
 	expanded, err := config.ExpandRuleSetGroups(profile)
 	if err != nil {
-		return profile, []string{err.Error()}
+		return profile, nil, err
 	}
 	profile = expanded
 	scenario := profile.ActiveScenario()
 	if scenario == nil {
-		return profile, nil
+		return profile, nil, nil
 	}
 	targets := ruleSetPrefetchTargets(profile, scenario)
 	if len(targets) == 0 {
-		return profile, nil
+		return profile, nil, nil
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return profile, []string{fmt.Sprintf("规则集缓存目录不可用（%v），远程规则集只能交给 sing-box 自行下载", err)}
+		return profile, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
 	}
 
 	prepared := cloneProfileRuleSets(profile)
@@ -92,15 +96,13 @@ func prepareRuleSets(
 		}
 		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN)
 		if err != nil {
-			ruleSet.Enabled = false
-			problems = append(problems, fmt.Sprintf("规则「%s」获取失败（%v），这部分流量已退回默认出口", ruleSet.Name, err))
-			continue
+			return prepared, problems, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
 		}
 		// 写回判定结果，生成器不必再从 file:// 路径上猜一次格式。
 		ruleSet.Format = format
 		ruleSet.URL = "file://" + localPath
 	}
-	return prepared, problems
+	return prepared, problems, nil
 }
 
 // cloneProfileRuleSets 复制 Profile 及其 RuleSets 切片。改写只影响这次生成的
@@ -311,14 +313,55 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 }
 
 func validateRuleSetContent(content []byte, format string) error {
-	if format == "source" {
-		if !json.Valid(content) {
-			return fmt.Errorf("内容不是合法 JSON")
+	var compat option.PlainRuleSetCompat
+	var err error
+	switch format {
+	case "source":
+		err = json.Unmarshal(content, &compat)
+	case "binary":
+		if err = validateBinaryRuleSetSize(content); err != nil {
+			return err
 		}
-		return nil
+		compat, err = srs.Read(bytes.NewReader(content), false)
+	default:
+		return fmt.Errorf("不支持的规则集格式 %q", format)
 	}
-	if len(content) < len(srsMagic) || string(content[:len(srsMagic)]) != string(srsMagic) {
-		return fmt.Errorf("内容不是 sing-box 二进制规则集")
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	plain, err := compat.Upgrade()
+	if err != nil {
+		return fmt.Errorf("规则集语义无效: %w", err)
+	}
+	if len(plain.Rules) == 0 {
+		return fmt.Errorf("规则集语义无效: 没有规则")
+	}
+	for _, rule := range plain.Rules {
+		if !rule.IsValid() {
+			return fmt.Errorf("规则集语义无效: 包含空规则")
+		}
+	}
+	return nil
+}
+
+// validateBinaryRuleSetSize checks the SRS rule count before sing-box allocates
+// its rule slice. A malformed compressed payload can otherwise encode an
+// enormous uvarint and make the daemon allocate before parsing returns an error.
+func validateBinaryRuleSetSize(content []byte) error {
+	if len(content) < 4 {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: 文件头不完整")
+	}
+	reader, err := zlib.NewReader(bytes.NewReader(content[4:]))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	defer reader.Close()
+	count, err := binary.ReadUvarint(bufio.NewReader(reader))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	if count > ruleSetMaxRules {
+		return fmt.Errorf("规则数量超过 %d 条上限", ruleSetMaxRules)
 	}
 	return nil
 }
