@@ -464,6 +464,19 @@ func GenerateTransparentProxyRuleSetBootstrapWithCapabilities(
 	if err := json.Unmarshal([]byte(systemDNSJSON), &systemDNS); err != nil {
 		return "", fmt.Errorf("decode system DNS snapshot: %w", err)
 	}
+	var activeGeneratedConfig []byte
+	if generated, generateErr := config.GenerateSingBoxTransparentProxyWithCapabilities(
+		profile,
+		listenPort,
+		socksUsername,
+		socksPassword,
+		basePath,
+		underlayInterface,
+		systemDNS,
+		directIPv6Available,
+	); generateErr == nil {
+		activeGeneratedConfig = generated
+	}
 
 	groups := make(map[string]*transparentProxyRuleSetBootstrapGroup)
 	var groupOrder []string
@@ -567,7 +580,10 @@ func GenerateTransparentProxyRuleSetBootstrapWithCapabilities(
 		if outboundTag == "" {
 			return "", fmt.Errorf("RuleSet bootstrap Line has no runtime outbound")
 		}
-		activePaths := activeNERuleSetCachePaths(profile, basePath, data)
+		activePaths := mergeActiveNERuleSetCachePaths(
+			activeNERuleSetCachePaths(profile, basePath, activeGeneratedConfig),
+			activeNERuleSetCachePaths(profile, basePath, data),
+		)
 		refreshes, err := transparentProxyRuleSetRefreshes(group.Refreshes, lineOutbounds, activeNERuleSetCacheTotal(activePaths), activePaths)
 		if err != nil {
 			return "", err
@@ -1353,6 +1369,10 @@ func neRuleSetRefreshes(
 		}
 		resolverTag, _ := config.NEResolverForOutbound(profile, outboundTag, config.MobileDirectDNSTag)
 		activePaths := activeNERuleSetCachePaths(profile, filepath.Dir(filepath.Dir(item.LocalPath)), configJSON)
+		activePathsForRequest := activePaths
+		if len(refreshes) > 0 {
+			activePathsForRequest = nil
+		}
 		refreshes = append(refreshes, transparentProxyRuleSetRefresh{
 			RuleSetID:    item.RuleSetID,
 			URL:          item.URL,
@@ -1362,7 +1382,7 @@ func neRuleSetRefreshes(
 			OutboundTag:  outboundTag,
 			ResolverTag:  resolverTag,
 			TotalBytes:   activeNERuleSetCacheTotal(activePaths),
-			ActivePaths:  activePaths,
+			ActivePaths:  activePathsForRequest,
 		})
 	}
 	if len(refreshes) == 0 {
@@ -1714,8 +1734,11 @@ func activeNERuleSetCachePaths(profile *config.Profile, basePath string, configJ
 	var document struct {
 		Route struct {
 			RuleSet []struct {
-				Type string `json:"type"`
-				Path string `json:"path"`
+				Type   string `json:"type"`
+				Tag    string `json:"tag"`
+				Path   string `json:"path"`
+				URL    string `json:"url"`
+				Format string `json:"format"`
 			} `json:"rule_set"`
 		} `json:"route"`
 	}
@@ -1723,11 +1746,28 @@ func activeNERuleSetCachePaths(profile *config.Profile, basePath string, configJ
 		for _, ruleSet := range document.Route.RuleSet {
 			if ruleSet.Type == "local" {
 				add(ruleSet.Path)
+			} else if ruleSet.Type == "remote" && strings.HasPrefix(ruleSet.Tag, "sub-geoip-") && ruleSet.URL != "" && (ruleSet.Format == "source" || ruleSet.Format == "binary") {
+				add(neRuleSetCachePath(ruleDir, "generated", ruleSet.Tag, ruleSet.URL, ruleSet.Format, ruleSet.Format))
 			}
 		}
 	}
 	result := make([]string, 0, len(paths))
 	for path := range paths {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func mergeActiveNERuleSetCachePaths(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	for _, group := range groups {
+		for _, path := range group {
+			seen[path] = true
+		}
+	}
+	result := make([]string, 0, len(seen))
+	for path := range seen {
 		result = append(result, path)
 	}
 	sort.Strings(result)

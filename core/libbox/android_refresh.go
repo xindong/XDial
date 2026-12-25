@@ -46,11 +46,11 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	if generated, generateErr := config.GenerateSingBoxAndroid(profile, basePath, systemServers); generateErr == nil {
 		activeConfig = generated
 	}
+	activePaths := activeNERuleSetCachePaths(profile, basePath, activeConfig)
 	pending, err := materializeNERuleSetsWithFetchForRule(profile, basePath, func(*config.RuleSet) neRuleSetFetcher { return nil }, nil)
 	if err != nil {
 		return "", fmt.Errorf("rule refresh cache unavailable")
 	}
-	activePaths := activeNERuleSetCachePaths(profile, basePath, activeConfig)
 	totalBytes := activeNERuleSetCacheTotal(activePaths)
 	result := refreshAndroidRuleCopiesWithBudgetAndPaths(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
 		// A refresh may overlap a switch. Only borrow an already active
