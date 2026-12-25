@@ -30,6 +30,11 @@ func (s snapshot) identity() string {
 	}
 	// A capability change alone must not replace a healthy session.
 	s.Validated = false
+	// Address enumeration order is not a network change. Keep the original
+	// snapshot (and DNS preference order) intact for the runtime.
+	s.Facts.Addresses = slices.Clone(s.Facts.Addresses)
+	slices.Sort(s.Facts.Addresses)
+	s.Facts.Addresses = slices.Compact(s.Facts.Addresses)
 	data, _ := json.Marshal(s)
 	return string(data)
 }

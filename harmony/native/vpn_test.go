@@ -408,6 +408,20 @@ func testLink(id underlay) snapshot {
 	return s
 }
 
+func TestLinkAddressOrderDoesNotRestart(t *testing.T) {
+	a := testLink(1)
+	a.Facts.Addresses = []string{"2001:db8::1/64", "192.0.2.1/24"}
+	b := a
+	b.Facts.Addresses = []string{"192.0.2.1/24", "2001:db8::1/64", "192.0.2.1/24"}
+	if a.identity() != b.identity() || a.Facts.Addresses[0] != "2001:db8::1/64" {
+		t.Fatal("address order changed the identity or mutated the runtime snapshot")
+	}
+	b.Facts.Addresses[1] = "2001:db8::2/64"
+	if a.identity() == b.identity() {
+		t.Fatal("real address change was ignored")
+	}
+}
+
 func TestRecoverySwitchAndLoss(t *testing.T) {
 	wifi, cell := testLink(1), testLink(2)
 	r := newRun(preparation{}, session{compiled: "initial"}, wifi)
