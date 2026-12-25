@@ -19,12 +19,15 @@ func parseSurge(content string) (*ParseResult, error) {
 
 	var results []config.Line
 	var warnings []config.SubscriptionRule
-	for _, line := range proxyLines {
+	for index, line := range proxyLines {
 		ln, ok := surgeLineToLine(line)
 		if ok {
 			results = append(results, ln)
 		} else {
 			name := strings.TrimSpace(strings.SplitN(line, "=", 2)[0])
+			if !strings.Contains(line, "=") || name == "" || strings.Contains(name, "://") {
+				name = fmt.Sprintf("line %d", index+1)
+			}
 			warnings = append(warnings, unsupportedProxyWarning(name, "surge-proxy"))
 		}
 	}

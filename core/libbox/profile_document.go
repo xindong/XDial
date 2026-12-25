@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/sagernet/sing-box/option"
 	sbjson "github.com/sagernet/sing/common/json"
+	"net/url"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -107,9 +108,15 @@ func redactDocumentSecrets(value interface{}) {
 	case map[string]interface{}:
 		for key, child := range value {
 			lower := strings.ToLower(key)
+			if lower == "path" {
+				if path, ok := child.(string); ok {
+					value[key] = redactPathQuery(path)
+				}
+				continue
+			}
 			if lower == "plugin_opts" {
-				if options, ok := child.(string); ok && containsSensitiveSIP003Option(options) {
-					value[key] = ""
+				if options, ok := child.(string); ok {
+					value[key] = redactSIP003Options(options)
 				}
 				continue
 			}
@@ -143,6 +150,30 @@ func redactDocumentSecrets(value interface{}) {
 			redactDocumentSecrets(child)
 		}
 	}
+}
+
+func redactPathQuery(path string) string {
+	u, err := url.Parse(path)
+	if err != nil || u.RawQuery == "" {
+		return path
+	}
+	q := u.Query()
+	for _, key := range []string{"token", "password", "pass", "secret", "key", "auth"} {
+		q.Del(key)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func redactSIP003Options(options string) string {
+	parts := strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' })
+	for i, part := range parts {
+		key, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "path") {
+			parts[i] = key + "=" + redactPathQuery(val)
+		}
+	}
+	return strings.Join(parts, ";")
 }
 
 func containsSensitiveSIP003Option(options string) bool {

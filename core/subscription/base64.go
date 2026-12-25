@@ -38,6 +38,9 @@ func parseBase64(content string) (*ParseResult, error) {
 }
 
 func unsupportedURIProtocol(line string) string {
+	if !strings.Contains(line, "://") {
+		return "unsupported"
+	}
 	protocol := strings.TrimSpace(strings.SplitN(line, "://", 2)[0])
 	if i := strings.IndexByte(protocol, ':'); i >= 0 {
 		protocol = protocol[:i]

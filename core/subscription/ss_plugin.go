@@ -31,7 +31,22 @@ func normalizeSSPlugin(name string, raw interface{}) (string, string, bool) {
 		}
 	case map[string]interface{}:
 		for key, value := range value {
-			values[strings.ToLower(strings.TrimSpace(key))] = fmt.Sprint(value)
+			key = strings.ToLower(strings.TrimSpace(key))
+			if boolean, ok := value.(bool); ok {
+				if key == "tls" {
+					if boolean {
+						values[key] = "true"
+					} else {
+						values[key] = "false"
+					}
+				} else if boolean {
+					values[key] = "1"
+				} else {
+					values[key] = "0"
+				}
+			} else {
+				values[key] = fmt.Sprint(value)
+			}
 		}
 	case nil:
 	default:
@@ -52,12 +67,22 @@ func normalizeSSPlugin(name string, raw interface{}) (string, string, bool) {
 		case name == "obfs-local" && (key == "obfs" || key == "obfs-host"):
 			converted[key] = value
 		case name == "v2ray-plugin" && (key == "mode" || key == "host" || key == "path" || key == "mux"):
+			if key == "mux" && (value == "true" || value == "false") {
+				if value == "true" {
+					value = "1"
+				} else {
+					value = "0"
+				}
+			}
 			converted[key] = value
 		case name == "v2ray-plugin" && key == "tls":
 			if strings.EqualFold(value, "true") {
 				converted[key] = "true"
 			} else if !strings.EqualFold(value, "false") {
 				return "", "", false
+			}
+			if strings.EqualFold(value, "false") {
+				delete(converted, key)
 			}
 		default:
 			return "", "", false

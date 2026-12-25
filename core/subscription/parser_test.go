@@ -211,7 +211,7 @@ func TestParseBase64UnsupportedURIWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Lines) != 1 || len(r.ImportWarnings) != 2 || r.ImportWarnings[0].Value != "vless" || r.ImportWarnings[1].Value != "ss" {
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 2 || r.ImportWarnings[0].Value != "vless" || r.ImportWarnings[1].Value != "unsupported" {
 		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
 	}
 }
@@ -710,5 +710,16 @@ func TestProviderDownloadWindowNoticeIsNotReportedAsMissingNodes(t *testing.T) {
 	_, err := Parse("", "请登录系统网站后台，或开启订阅获取。每次有效 10 分钟。token=must-not-leak", "auto")
 	if err == nil || !strings.Contains(err.Error(), "订阅下载权限") || strings.Contains(err.Error(), "must-not-leak") {
 		t.Fatalf("unexpected provider notice handling: %v", err)
+	}
+}
+
+func TestNormalizeSSPluginBooleanOptions(t *testing.T) {
+	name, options, ok := normalizeSSPlugin("v2ray-plugin", map[string]interface{}{"mux": false, "tls": false})
+	if !ok || name != "v2ray-plugin" || options != "mux=0" {
+		t.Fatalf("false options = %q %q %v", name, options, ok)
+	}
+	_, options, ok = normalizeSSPlugin("v2ray-plugin", map[string]interface{}{"mux": true, "tls": true})
+	if !ok || options != "mux=1;tls=true" {
+		t.Fatalf("true options = %q %v", options, ok)
 	}
 }

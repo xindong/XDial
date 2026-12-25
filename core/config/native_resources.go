@@ -378,6 +378,9 @@ func validateSIP003PluginOptions(plugin, options string) error {
 	if plugin != "obfs-local" && plugin != "v2ray-plugin" {
 		return fmt.Errorf("unsupported Shadowsocks plugin %q", plugin)
 	}
+	if strings.TrimSpace(options) == "" {
+		return nil
+	}
 	for _, part := range splitSIP003Options(options) {
 		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok || strings.TrimSpace(key) == "" {
@@ -394,6 +397,8 @@ func validateSIP003PluginOptions(plugin, options string) error {
 			return fmt.Errorf("unsupported v2ray-plugin option %q", key)
 		case plugin == "v2ray-plugin" && key == "tls" && !strings.EqualFold(strings.TrimSpace(value), "true"):
 			return fmt.Errorf("v2ray-plugin tls=false is not supported")
+		case plugin == "v2ray-plugin" && key == "mux" && value != "0" && value != "1":
+			return fmt.Errorf("v2ray-plugin mux must be 0 or 1")
 		}
 	}
 	return nil
