@@ -3704,6 +3704,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             self.enableSystemOnDemand(manager)
                         } else {
                             _ = OnDemandStartEnvelopeStore.clear()
+                            // A terminal start failure must not leave an in-memory
+                            // package that a later toggle could arm again.
+                            self.pendingOnDemandEnvelope = nil
                         }
                         self.activeStartAttemptID = nil
                         #if os(iOS)

@@ -336,6 +336,21 @@ final class OnDemandReconnectTests: XCTestCase {
         ))
     }
 
+    func testReenableWithoutAStartPackageExplainsThatTheNextConnectionWillApplyIt() {
+        _ = OnDemandStartEnvelopeStore.clear()
+        defer { _ = OnDemandStartEnvelopeStore.clear() }
+        let manager = TunnelManager()
+        manager.applyLoadedSystemOnDemandState(false)
+
+        manager.setSystemOnDemandEnabled(false)
+        manager.setSystemOnDemandEnabled(true)
+
+        XCTAssertEqual(
+            manager.systemOnDemandState,
+            .failed("本次连接无法补回自动重连启动包，将在下次连接时生效")
+        )
+    }
+
     func testSavedOnDemandRulesAreRewrittenOnlyWhenTheyDifferFromTheWiFiPolicy() {
         let office = TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"])
 
