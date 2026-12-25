@@ -187,6 +187,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var scenarioState = TunnelScenarioState()
     private var scenarioStateLoaded = false
     private var scenarioSwitchActive = false
+    /// Generation owning the in-flight switch, used to release only stale work.
+    private var scenarioSwitchGeneration: UInt64?
     /// 切换进行中又来了网络变化：切完再判断一次。
     private var scenarioEvaluationPending = false
     private var lastPathSignature: String?
@@ -2278,6 +2280,31 @@ extension PacketTunnelProvider {
         return snapshot
     }
 
+    private func updateScenarioStateIfCurrent(
+        generation: UInt64, _ body: (inout TunnelScenarioState) -> Void
+    ) -> TunnelScenarioState? {
+        lifecycleLock.lock()
+        guard activeGeneration == generation, attemptPhase == .running else {
+            lifecycleLock.unlock()
+            return nil
+        }
+        scenarioLock.lock()
+        if !scenarioStateLoaded {
+            scenarioStateLoaded = true
+            if let stored = TunnelScenarioStateStore.load(appGroup: Self.appGroupID) {
+                scenarioState = stored
+            }
+        }
+        body(&scenarioState)
+        scenarioState.updatedAt = Date()
+        let snapshot = scenarioState
+        scenarioLock.unlock()
+        // Keep lifecycle invalidation serialized with the durable write.
+        TunnelScenarioStateStore.save(snapshot, appGroup: Self.appGroupID)
+        lifecycleLock.unlock()
+        return snapshot
+    }
+
     func currentScenarioState() -> TunnelScenarioState {
         withScenarioState { $0 }
     }
@@ -2382,6 +2409,7 @@ extension PacketTunnelProvider {
             return
         }
         scenarioSwitchActive = true
+        scenarioSwitchGeneration = generation
         let sourceRemote = runningRemoteAddress
         scenarioLock.unlock()
         updateScenarioState { $0.switchingTo = scenarioID }
@@ -2428,6 +2456,17 @@ extension PacketTunnelProvider {
         generation: UInt64,
         outcome: Result<ScenarioSwitchOutcome, Error>
     ) -> TunnelScenarioState {
+        lifecycleLock.lock()
+        guard activeGeneration == generation, attemptPhase == .running else {
+            scenarioLock.lock()
+            if scenarioSwitchGeneration == generation {
+                scenarioSwitchActive = false
+                scenarioSwitchGeneration = nil
+            }
+            scenarioLock.unlock()
+            lifecycleLock.unlock()
+            return currentScenarioState()
+        }
         scenarioLock.lock()
         if case .success(let switched) = outcome {
             runningBundle = switched.bundle
@@ -2438,7 +2477,9 @@ extension PacketTunnelProvider {
             failedLineCheck = .init(context: decisionContext, target: scenarioID, at: ProcessInfo.processInfo.systemUptime)
         }
         scenarioSwitchActive = false
+        scenarioSwitchGeneration = nil
         scenarioLock.unlock()
+        lifecycleLock.unlock()
 
         if case .success(let switched) = outcome {
             setDiagnosticSensitiveValues(from: switched.bundle)
@@ -2462,7 +2503,7 @@ extension PacketTunnelProvider {
         } else if case .failure(let error) = outcome {
             recordDiagnostic("scenario_switch_failed", detail: ConnectionTimeline.failureKeywords(error.localizedDescription))
         }
-        return updateScenarioState { state in
+        return updateScenarioStateIfCurrent(generation: generation) { state in
             state.switchingTo = nil
             switch outcome {
             case .success(let switched):
@@ -2483,7 +2524,7 @@ extension PacketTunnelProvider {
                     at: Date(), succeeded: false, failure: sanitizedDiagnosticText(error.localizedDescription)
                 )
             }
-        }
+        } ?? currentScenarioState()
     }
 
     private func runScenarioSwitch(
