@@ -777,6 +777,9 @@ final class ScenarioInTunnelSwitchTests: XCTestCase {
             else { defaults.removeObject(forKey: ScenarioAutoPilot.autoEnabledKey) }
         }
         defaults.set(true, forKey: ScenarioAutoPilot.autoEnabledKey)
+        app.scenarioAutoPolicyProvider = { profile in
+            ScenarioAutoPolicy.make(profile: profile, enabled: ScenarioAutoPilot.isAutoEnabled, regionScenarios: ["*": "outside"])
+        }
 
         try await MobileIntentHost(app: app).activateScenario(id: "office")
 
@@ -795,6 +798,8 @@ final class ScenarioInTunnelSwitchTests: XCTestCase {
         defaults.set(true, forKey: ScenarioAutoPilot.autoEnabledKey)
         app.connect()
         await settle()
+        XCTAssertEqual(manager.catalogBuilds.last?.policy.enabled, true)
+        app.updateScenarioAutoPolicy()
         let updateCount = manager.policyUpdates.count
 
         do {
@@ -806,6 +811,6 @@ final class ScenarioInTunnelSwitchTests: XCTestCase {
 
         XCTAssertTrue(ScenarioAutoPilot.isAutoEnabled)
         XCTAssertEqual(manager.policyUpdates.count, updateCount)
-        XCTAssertEqual(manager.policyUpdates.last?.enabled, true)
+        XCTAssertEqual(manager.catalogBuilds.last?.policy.enabled, true)
     }
 }
