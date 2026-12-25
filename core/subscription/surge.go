@@ -83,14 +83,14 @@ func surgeLineToGroup(line string) (config.ProxyGroup, bool) {
 		return config.ProxyGroup{}, false
 	}
 
-	typ := strings.ToLower(surgeFieldValue(parts[0]))
+	typ := strings.ToLower(surgeFieldTokenValue(parts[0]))
 	g := config.ProxyGroup{
 		Name: name,
 		Type: typ,
 	}
 
 	for _, p := range parts[1:] {
-		p = surgeFieldValue(p)
+		p = surgeFieldTokenValue(p)
 		if p == "" {
 			continue
 		}
@@ -161,9 +161,9 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		return config.Line{}, false
 	}
 
-	typ := strings.ToLower(surgeFieldValue(parts[0]))
-	server := surgeFieldValue(parts[1])
-	portNum, err := strconv.Atoi(surgeFieldValue(parts[2]))
+	typ := strings.ToLower(surgeFieldTokenValue(parts[0]))
+	server := surgeFieldTokenValue(parts[1])
+	portNum, err := strconv.Atoi(surgeFieldTokenValue(parts[2]))
 	if err != nil || server == "" {
 		return config.Line{}, false
 	}
@@ -313,7 +313,7 @@ func splitSurgeFields(value string) []string {
 			continue
 		}
 		if r == '\'' || r == '"' {
-			if quote == 0 && surgeQuoteStartsAt(value, i) {
+			if quote == 0 && surgeQuoteStartsAt(value, start, i) {
 				quote = r
 			} else if quote == r {
 				quote = 0
@@ -328,19 +328,33 @@ func splitSurgeFields(value string) []string {
 	return append(fields, value[start:])
 }
 
-func surgeQuoteStartsAt(value string, index int) bool {
-	for index > 0 {
-		index--
-		if value[index] == ' ' {
-			continue
-		}
-		return value[index] == ',' || value[index] == '='
+func surgeQuoteStartsAt(value string, fieldStart, index int) bool {
+	field := value[fieldStart:index]
+	trimmed := strings.TrimLeft(field, " ")
+	if trimmed == "" {
+		return true
 	}
-	return true
+	separator := strings.IndexByte(trimmed, '=')
+	if separator < 0 {
+		return false
+	}
+	return strings.TrimLeft(trimmed[separator+1:], " ") == ""
 }
 
 func surgeFieldValue(value string) string {
 	value = strings.Trim(value, " ")
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
+		(value[0] == '\'' && value[len(value)-1] == '\'')) {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return unquoted
+		}
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+func surgeFieldTokenValue(value string) string {
+	value = strings.TrimSpace(value)
 	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
 		(value[0] == '\'' && value[len(value)-1] == '\'')) {
 		if unquoted, err := strconv.Unquote(value); err == nil {

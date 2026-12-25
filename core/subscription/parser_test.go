@@ -154,6 +154,42 @@ func TestParseSurgeUnquotedApostropheAndControlCharacter(t *testing.T) {
 	}
 }
 
+func TestParseSurgePreservesLineOrderAndDefaultWithTabPort(t *testing.T) {
+	content := "[Proxy]\n" +
+		"A = trojan, a.example.com,\t443, password=fixture\n" +
+		"B = trojan, b.example.com, 443, password=fixture\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 2 || r.Lines[0].Name != "A" || r.Lines[1].Name != "B" {
+		t.Fatalf("lines = %+v, want A then B", r.Lines)
+	}
+	profile, err := config.ImportSubscriptionProfile("fixture", r.Lines, r.ProxyGroups, r.Rules, false)
+	if err != nil {
+		t.Fatalf("ImportSubscriptionProfile: %v", err)
+	}
+	if got := profile.Lines[len(profile.Lines)-1].GroupDefault; got != profile.Lines[1].ID {
+		t.Fatalf("group default = %q, want first imported line %q", got, profile.Lines[1].ID)
+	}
+}
+
+func TestParseSurgeUnquotedEqualsAndApostrophe(t *testing.T) {
+	content := "[Proxy]\n" +
+		"Edge = trojan, origin.example.com, 443, password=ab='cd, sni=edge.example.com\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one line, got %d", len(r.Lines))
+	}
+	line := r.Lines[0]
+	if line.TrojanPassword != "ab='cd" || line.TrojanSNI != "edge.example.com" {
+		t.Fatalf("line = %+v, want password and SNI preserved", line)
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"
