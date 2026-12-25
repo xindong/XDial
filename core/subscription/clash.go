@@ -106,7 +106,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	server := getString(p, "server")
 	port := getInt(p, "port")
 
-	if server == "" || port <= 0 || port > 65535 {
+	if server == "" || port <= 0 || (port > 65535 && clashPortIsString(p)) {
 		return config.Line{}, false
 	}
 
@@ -216,6 +216,11 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	default:
 		return config.Line{}, false
 	}
+}
+
+func clashPortIsString(proxy map[string]interface{}) bool {
+	_, ok := proxy["port"].(string)
+	return ok
 }
 
 func getString(m map[string]interface{}, key string) string {
