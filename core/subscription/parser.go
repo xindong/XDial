@@ -16,9 +16,10 @@ const maxRemoteContentBytes int64 = 10 * 1024 * 1024
 var remoteHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type ParseResult struct {
-	Lines       []config.Line             `json:"lines"`
-	ProxyGroups []config.ProxyGroup       `json:"proxy_groups,omitempty"`
-	Rules       []config.SubscriptionRule `json:"rules,omitempty"`
+	Lines          []config.Line             `json:"lines"`
+	ProxyGroups    []config.ProxyGroup       `json:"proxy_groups,omitempty"`
+	Rules          []config.SubscriptionRule `json:"rules,omitempty"`
+	ImportWarnings []config.SubscriptionRule `json:"import_warnings,omitempty"`
 }
 
 func Parse(url, content, format string) (*ParseResult, error) {

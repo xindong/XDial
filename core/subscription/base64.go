@@ -150,7 +150,7 @@ func parseVMess(uri string) (config.Line, bool) {
 
 	aid, _ := strconv.Atoi(getString(obj, "aid"))
 
-	return config.Line{
+	line := config.Line{
 		ID:          shortID(),
 		Name:        name,
 		Type:        config.LineTypeVMess,
@@ -159,7 +159,37 @@ func parseVMess(uri string) (config.Line, bool) {
 		VMessPort:   port,
 		VMessUUID:   uuid,
 		VMessAltID:  aid,
-	}, true
+	}
+	options := map[string]interface{}{}
+	if getBool(obj, "tls") || getString(obj, "tls") == "tls" {
+		tls := map[string]interface{}{"enabled": true}
+		if serverName := getString(obj, "sni"); serverName != "" {
+			tls["server_name"] = serverName
+		}
+		if getBool(obj, "skip-cert-verify") {
+			tls["insecure"] = true
+		}
+		options["tls"] = tls
+	}
+	network := strings.ToLower(getString(obj, "net"))
+	if network == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if path := getString(obj, "path"); path != "" {
+			transport["path"] = path
+		}
+		if host := getString(obj, "host"); host != "" {
+			transport["headers"] = map[string]string{"Host": host}
+		}
+		options["transport"] = transport
+	} else if network == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if service := getString(obj, "serviceName"); service != "" {
+			transport["service_name"] = service
+		}
+		options["transport"] = transport
+	}
+	line.NativeOptions = marshalNativeOptions(options)
+	return line, true
 }
 
 // trojan://password@server:port?sni=xxx#name
@@ -185,7 +215,7 @@ func parseTrojan(uri string) (config.Line, bool) {
 		name = server
 	}
 
-	return config.Line{
+	line := config.Line{
 		ID:             shortID(),
 		Name:           name,
 		Type:           config.LineTypeTrojan,
@@ -194,7 +224,19 @@ func parseTrojan(uri string) (config.Line, bool) {
 		TrojanPort:     port,
 		TrojanPassword: password,
 		TrojanSNI:      sni,
-	}, true
+	}
+	query := u.Query()
+	if query.Get("type") == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if path := query.Get("path"); path != "" {
+			transport["path"] = path
+		}
+		if host := query.Get("host"); host != "" {
+			transport["headers"] = map[string]string{"Host": host}
+		}
+		line.NativeOptions = marshalNativeOptions(map[string]interface{}{"transport": transport})
+	}
+	return line, true
 }
 
 // anytls://password@server:port?sni=xxx&insecure=1#name

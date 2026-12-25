@@ -70,7 +70,7 @@ func importProfileDocument(content, format, namespace string, nodesOnly bool, ex
 			err = expand(parsed)
 		}
 		if err == nil {
-			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly)
+			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly, parsed.ImportWarnings)
 		}
 	}
 	if err != nil {

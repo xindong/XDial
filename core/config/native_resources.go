@@ -355,5 +355,5 @@ func ValidateNativeLineOptions(line *Line) error {
 	if json.Unmarshal(line.NativeOptions, &fields) != nil || fields == nil {
 		return fmt.Errorf("native options must be an object")
 	}
-	return allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp")
+	return allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp", "plugin", "plugin_opts")
 }

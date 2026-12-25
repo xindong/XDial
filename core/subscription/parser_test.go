@@ -69,6 +69,63 @@ proxies:
 	}
 }
 
+func TestParseClashPreservesTransportTLSAndUnsupportedWarnings(t *testing.T) {
+	content := `proxies:
+  - name: ws-vmess
+    type: vmess
+    server: vmess.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000001
+    tls: true
+    servername: edge.example.com
+    network: ws
+    ws-opts:
+      path: /socket
+      headers:
+        Host: cdn.example.com
+  - name: grpc-vmess
+    type: vmess
+    server: grpc.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000002
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tunnel
+  - name: ws-trojan
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: secret
+    network: ws
+    ws-opts:
+      path: /trojan
+  - name: unsupported
+    type: vless
+    server: vless.example.com
+    port: 443
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 3 || len(r.ImportWarnings) != 1 {
+		t.Fatalf("lines=%d warnings=%d", len(r.Lines), len(r.ImportWarnings))
+	}
+	var options map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &options); err != nil {
+		t.Fatal(err)
+	}
+	if options["transport"].(map[string]interface{})["type"] != "ws" {
+		t.Fatalf("options=%v", options)
+	}
+	if options["tls"].(map[string]interface{})["server_name"] != "edge.example.com" {
+		t.Fatalf("options=%v", options)
+	}
+	if r.ImportWarnings[0].Value != "unsupported" {
+		t.Fatalf("warning=%+v", r.ImportWarnings[0])
+	}
+}
+
 func TestParseSurge(t *testing.T) {
 	content := `
 [General]

@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,10 +22,13 @@ func parseClash(content string) (*ParseResult, error) {
 	}
 
 	var lines []config.Line
+	var warnings []config.SubscriptionRule
 	for _, p := range cfg.Proxies {
 		line, ok := clashProxyToLine(p)
 		if ok {
 			lines = append(lines, line)
+		} else {
+			warnings = append(warnings, unsupportedProxyWarning(getString(p, "name"), getString(p, "type")))
 		}
 	}
 	if len(lines) == 0 {
@@ -47,7 +51,7 @@ func parseClash(content string) (*ParseResult, error) {
 		}
 	}
 
-	return &ParseResult{Lines: lines, ProxyGroups: groups, Rules: rules}, nil
+	return &ParseResult{Lines: lines, ProxyGroups: groups, Rules: rules, ImportWarnings: warnings}, nil
 }
 
 func clashProxyGroup(g map[string]interface{}) (config.ProxyGroup, bool) {
@@ -122,6 +126,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		base.SSPort = port
 		base.SSMethod = getString(p, "cipher")
 		base.SSPass = getString(p, "password")
+		base.NativeOptions = clashNativeOptions(p, "plugin", "plugin-opts")
 		return base, true
 
 	case "vmess":
@@ -130,6 +135,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		base.VMessPort = port
 		base.VMessUUID = getString(p, "uuid")
 		base.VMessAltID = getInt(p, "alterId")
+		base.NativeOptions = clashVMessNativeOptions(p)
 		return base, true
 
 	case "trojan":
@@ -145,6 +151,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		// Clash 用 skip-cert-verify 表达"跳过证书校验"，映射过来保留订阅原意，
 		// 否则默认走校验（生成器不再按 SNI!=server 启发式关闭校验）
 		base.AllowInsecure = getBool(p, "skip-cert-verify")
+		base.NativeOptions = clashTrojanNativeOptions(p)
 		return base, true
 
 	case "anytls":
@@ -215,6 +222,83 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	default:
 		return config.Line{}, false
 	}
+}
+
+func unsupportedProxyWarning(name, typ string) config.SubscriptionRule {
+	if name == "" {
+		name = typ
+	}
+	return config.SubscriptionRule{Type: "UNSUPPORTED-NODE", Value: name, Options: typ}
+}
+
+func clashVMessNativeOptions(p map[string]interface{}) []byte {
+	options := map[string]interface{}{}
+	if getBool(p, "tls") {
+		tls := map[string]interface{}{"enabled": true}
+		if value := getString(p, "servername"); value != "" {
+			tls["server_name"] = value
+		}
+		if getBool(p, "skip-cert-verify") {
+			tls["insecure"] = true
+		}
+		options["tls"] = tls
+	}
+	if network := strings.ToLower(getString(p, "network")); network == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if raw, ok := p["ws-opts"].(map[string]interface{}); ok {
+			if path := getString(raw, "path"); path != "" {
+				transport["path"] = path
+			}
+			if headers, ok := raw["headers"]; ok {
+				transport["headers"] = headers
+			}
+		}
+		options["transport"] = transport
+	} else if network == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if raw, ok := p["grpc-opts"].(map[string]interface{}); ok {
+			if service := getString(raw, "grpc-service-name"); service != "" {
+				transport["service_name"] = service
+			}
+		}
+		options["transport"] = transport
+	}
+	return marshalNativeOptions(options)
+}
+
+func clashTrojanNativeOptions(p map[string]interface{}) []byte {
+	options := map[string]interface{}{}
+	if strings.ToLower(getString(p, "network")) == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if raw, ok := p["ws-opts"].(map[string]interface{}); ok {
+			if path := getString(raw, "path"); path != "" {
+				transport["path"] = path
+			}
+			if headers, ok := raw["headers"]; ok {
+				transport["headers"] = headers
+			}
+		}
+		options["transport"] = transport
+	}
+	return marshalNativeOptions(options)
+}
+
+func clashNativeOptions(p map[string]interface{}, keys ...string) []byte {
+	options := map[string]interface{}{}
+	for _, key := range keys {
+		if value, ok := p[key]; ok {
+			options[strings.ReplaceAll(key, "-", "_")] = value
+		}
+	}
+	return marshalNativeOptions(options)
+}
+
+func marshalNativeOptions(options map[string]interface{}) []byte {
+	if len(options) == 0 {
+		return nil
+	}
+	data, _ := json.Marshal(options)
+	return data
 }
 
 func getString(m map[string]interface{}, key string) string {
