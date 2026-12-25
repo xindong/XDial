@@ -303,10 +303,27 @@ func clashNativeOptions(p map[string]interface{}, keys ...string) []byte {
 				}
 				continue
 			}
+			if key == "plugin" {
+				if plugin := clashPluginName(fmt.Sprint(value)); plugin != "" {
+					options["plugin"] = plugin
+				}
+				continue
+			}
 			options[strings.ReplaceAll(key, "-", "_")] = value
 		}
 	}
 	return marshalNativeOptions(options)
+}
+
+func clashPluginName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "obfs":
+		return "obfs-local"
+	case "v2ray-plugin", "shadow-tls":
+		return strings.ToLower(strings.TrimSpace(name))
+	default:
+		return ""
+	}
 }
 
 func clashPluginOptions(value interface{}) string {

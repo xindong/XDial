@@ -155,6 +155,9 @@ func TestParseClashPreservesPluginAndTrojanGRPC(t *testing.T) {
 	if err := json.Unmarshal(r.Lines[0].NativeOptions, &ss); err != nil {
 		t.Fatal(err)
 	}
+	if ss["plugin"] != "obfs-local" {
+		t.Fatalf("plugin=%v", ss)
+	}
 	if ss["plugin_opts"] != "host=cdn.example.com;mode=tls" {
 		t.Fatalf("plugin options=%v", ss)
 	}
