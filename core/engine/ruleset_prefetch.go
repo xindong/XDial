@@ -60,31 +60,50 @@ var srsMagic = []byte{0x53, 0x52, 0x53}
 //
 // 抓不到时只有旧缓存能保持规则可用。没有可用副本就中止启动，避免本应走规则的
 // 流量静默退回场景默认出口。
+type ruleSetRefreshTask struct {
+	ruleSetID   string
+	url         string
+	format      string
+	localPath   string
+	fetchLineID string
+}
+
 func prepareRuleSets(
 	ctx context.Context,
 	profile *config.Profile,
 	cacheDir string,
 	fetcher *ruleSetFetcher,
 ) (*config.Profile, []string, error) {
+	prepared, problems, _, err := prepareRuleSetsWithRefresh(ctx, profile, cacheDir, fetcher)
+	return prepared, problems, err
+}
+
+func prepareRuleSetsWithRefresh(
+	ctx context.Context,
+	profile *config.Profile,
+	cacheDir string,
+	fetcher *ruleSetFetcher,
+) (*config.Profile, []string, []ruleSetRefreshTask, error) {
 	expanded, err := config.ExpandRuleSetGroups(profile)
 	if err != nil {
-		return profile, nil, err
+		return profile, nil, nil, err
 	}
 	profile = expanded
 	scenario := profile.ActiveScenario()
 	if scenario == nil {
-		return profile, nil, nil
+		return profile, nil, nil, nil
 	}
 	targets := ruleSetPrefetchTargets(profile, scenario)
 	if len(targets) == 0 {
-		return profile, nil, nil
+		return profile, nil, nil, nil
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return profile, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
+		return profile, nil, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
 	}
 
 	prepared := cloneProfileRuleSets(profile)
 	var problems []string
+	var refreshTasks []ruleSetRefreshTask
 	for _, target := range targets {
 		ruleSet := prepared.FindRuleSet(target.ruleSetID)
 		if ruleSet == nil {
@@ -93,21 +112,33 @@ func prepareRuleSets(
 		if target.singBoxManaged {
 			format := ruleSetFormat(ruleSet)
 			localPath := ruleSetCachePath(cacheDir, ruleSet, format)
+			sourceURL := ruleSet.URL
 			if cachedRuleSetIsUsable(localPath, format) {
 				ruleSet.Format = format
 				ruleSet.URL = "file://" + localPath
+				if !cachedRuleSetIsFresh(localPath) {
+					refreshTasks = append(refreshTasks, ruleSetRefreshTask{
+						ruleSetID: ruleSet.ID, url: sourceURL, format: format,
+						localPath: localPath, fetchLineID: target.fetchLineID,
+					})
+				}
+			} else {
+				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
+					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
+					localPath: localPath, fetchLineID: target.fetchLineID,
+				})
 			}
 			continue
 		}
 		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN, target.fetchLineID)
 		if err != nil {
-			return prepared, problems, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
+			return prepared, problems, refreshTasks, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
 		}
 		// 写回判定结果，生成器不必再从 file:// 路径上猜一次格式。
 		ruleSet.Format = format
 		ruleSet.URL = "file://" + localPath
 	}
-	return prepared, problems, nil
+	return prepared, problems, refreshTasks, nil
 }
 
 // cloneProfileRuleSets 复制 Profile 及其 RuleSets 切片。改写只影响这次生成的
@@ -178,6 +209,11 @@ func cachedRuleSetIsUsable(localPath, format string) bool {
 		return false
 	}
 	return validateRuleSetContent(content, format) == nil
+}
+
+func cachedRuleSetIsFresh(localPath string) bool {
+	info, err := os.Stat(localPath)
+	return err == nil && time.Since(info.ModTime()) < ruleSetCacheTTL
 }
 
 // ruleSetFetcher 持有两条下载路径：启动前 Underlay，以及经 AnyConnect 隧道。
@@ -316,6 +352,10 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 		}
 		client = f.vpn
 	}
+	return downloadRuleSetWithClient(ctx, client, rawURL)
+}
+
+func downloadRuleSetWithClient(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
 	defer cancel()
 

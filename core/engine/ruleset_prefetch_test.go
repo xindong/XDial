@@ -174,6 +174,64 @@ func TestGeneratedConfigIncludesProxyFetchLineOutbound(t *testing.T) {
 	t.Fatalf("fetch-only proxy outbound missing from generated config: %s", data)
 }
 
+func TestGeneratedConfigIncludesAuthenticatedRuleSetRefreshRoute(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "proxy"
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+	data, err := config.GenerateSingBoxDesktopWithRefresh(profile, 0, "", t.TempDir(), nil, "en0", []config.RuleSetRefreshRoute{{
+		Username: "refresh-user", Password: "refresh-pass", LineID: "proxy", Port: 29877,
+	}})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	var generated struct {
+		Inbounds []map[string]interface{} `json:"inbounds"`
+		Route    struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	var foundInbound, foundRule bool
+	for _, inbound := range generated.Inbounds {
+		if inbound["tag"] != "xdial-rule-set-refresh-in" {
+			continue
+		}
+		foundInbound = true
+		if inbound["listen"] != "127.0.0.1" || inbound["listen_port"] != float64(29877) {
+			t.Fatalf("refresh inbound = %v", inbound)
+		}
+		users, ok := inbound["users"].([]interface{})
+		if !ok || len(users) != 1 || users[0].(map[string]interface{})["username"] != "refresh-user" {
+			t.Fatalf("refresh users = %v", inbound["users"])
+		}
+	}
+	for _, rule := range generated.Route.Rules {
+		if rule["inbound"] == nil {
+			continue
+		}
+		users, ok := rule["auth_user"].([]interface{})
+		if ok && len(users) == 1 && users[0] == "refresh-user" {
+			foundRule = true
+			if rule["outbound"] == nil {
+				t.Fatalf("refresh route has no outbound: %v", rule)
+			}
+		}
+	}
+	if !foundInbound || !foundRule {
+		t.Fatalf("refresh config missing inbound=%v route=%v: %s", foundInbound, foundRule, data)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
@@ -304,7 +362,9 @@ func TestPrepareRuleSetsSeedsCacheWhenProxyFetchLineChanges(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			prepared, problems, err := prepareForTestResult(t, profile, dir)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			prepared, problems, refreshTasks, err := prepareRuleSetsWithRefresh(ctx, profile, dir, newRuleSetFetcher(nil, nil))
+			cancel()
 			if err != nil {
 				t.Fatalf("prepare: %v", err)
 			}
@@ -313,6 +373,17 @@ func TestPrepareRuleSetsSeedsCacheWhenProxyFetchLineChanges(t *testing.T) {
 			}
 			if prepared.RuleSets[0].URL != "file://"+cachePath {
 				t.Fatalf("cached rule set was discarded: %s", prepared.RuleSets[0].URL)
+			}
+			if fresh && len(refreshTasks) != 0 {
+				t.Fatalf("fresh cache scheduled refresh: %+v", refreshTasks)
+			}
+			if !fresh {
+				if len(refreshTasks) != 1 {
+					t.Fatalf("stale cache refresh tasks = %d, want 1", len(refreshTasks))
+				}
+				if refreshTasks[0].url != profile.RuleSets[0].URL || refreshTasks[0].localPath != cachePath {
+					t.Fatalf("refresh task = %+v", refreshTasks[0])
+				}
 			}
 		})
 	}

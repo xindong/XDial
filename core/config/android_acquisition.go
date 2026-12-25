@@ -66,7 +66,7 @@ func generateResourceAcquisition(profile *Profile, lineID, basePath string, syst
 	isolated.Subscriptions = nil
 	// Reuse exact-Line DNS compilation through a capability that cannot create
 	// ingress. No temporary listener, credentials or synthetic interface is used.
-	data, err := generateSingBox(&isolated, 0, "", PlatformTransparentProxy, basePath, nil, systemDNS, "", &transparentProxyIngress{androidResource: true, osRoutedResource: osRouted})
+	data, err := generateSingBox(&isolated, 0, "", PlatformTransparentProxy, basePath, nil, systemDNS, "", &transparentProxyIngress{androidResource: true, osRoutedResource: osRouted}, nil)
 	if err != nil {
 		return nil, err
 	}

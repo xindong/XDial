@@ -131,7 +131,20 @@ func GenerateSingBox(profile *Profile, socksPort int, vpnServerIP string) ([]byt
 // 操作系统默认路由的接口。空值必须报错，不能回落到 sing-tun 在 macOS 上会跳过
 // 无网关 utun 的 auto_detect_interface。
 func GenerateSingBoxDesktop(profile *Profile, socksPort int, vpnServerIP, basePath string, enterpriseDNS []string, underlayInterface string) ([]byte, error) {
-	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil)
+	return GenerateSingBoxDesktopWithRefresh(profile, socksPort, vpnServerIP, basePath, enterpriseDNS, underlayInterface, nil)
+}
+
+// RuleSetRefreshRoute grants the daemon one authenticated loopback SOCKS user
+// whose requests are routed through the rule set's acquisition line.
+type RuleSetRefreshRoute struct {
+	Username string
+	Password string
+	LineID   string
+	Port     int
+}
+
+func GenerateSingBoxDesktopWithRefresh(profile *Profile, socksPort int, vpnServerIP, basePath string, enterpriseDNS []string, underlayInterface string, refreshRoutes []RuleSetRefreshRoute) ([]byte, error) {
+	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil, refreshRoutes)
 }
 
 // GenerateSingBoxFor 生成 sing-box JSON 配置,platform 决定平台相关字段的取舍。
@@ -147,7 +160,7 @@ func GenerateSingBoxFor(profile *Profile, socksPort int, vpnServerIP string, pla
 	if len(underlayInterfaces) == 1 {
 		underlayInterface = underlayInterfaces[0]
 	}
-	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil)
+	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil, nil)
 }
 
 // GenerateSingBoxAndroid uses the OS-provided Underlay DNS for the existing
@@ -156,7 +169,7 @@ func GenerateSingBoxAndroid(profile *Profile, basePath string, systemDNS []strin
 	if _, err := validateTransparentProxySystemDNS(systemDNS); err != nil {
 		return nil, err
 	}
-	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil)
+	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil, nil)
 }
 
 type transparentProxyIngress struct {
@@ -288,6 +301,7 @@ func GenerateSingBoxTransparentProxyWithLineCapabilities(
 			password:      password,
 			addressFamily: addressFamily,
 		},
+		nil,
 	)
 }
 
@@ -407,6 +421,7 @@ func generateSingBox(
 	systemDNS []string,
 	underlayInterface string,
 	transparentIngress *transparentProxyIngress,
+	refreshRoutes []RuleSetRefreshRoute,
 ) ([]byte, error) {
 	var groupErr error
 	profile, groupErr = ExpandRuleSetGroups(profile)
@@ -747,6 +762,26 @@ func generateSingBox(
 		}
 	}
 
+	if platform == PlatformMacOS && len(refreshRoutes) > 0 {
+		refreshRules := make([]map[string]interface{}, 0, len(refreshRoutes))
+		for _, refresh := range refreshRoutes {
+			line := profile.FindLine(refresh.LineID)
+			if line == nil || !line.Enabled {
+				return nil, fmt.Errorf("rule-set refresh line %q is unavailable", refresh.LineID)
+			}
+			tag := resolveOutboundTag(line)
+			if !validTags[tag] {
+				return nil, fmt.Errorf("rule-set refresh line %q has no outbound", refresh.LineID)
+			}
+			refreshRules = append(refreshRules, map[string]interface{}{
+				"inbound":   []string{"xdial-rule-set-refresh-in"},
+				"auth_user": []string{refresh.Username},
+				"outbound":  tag,
+			})
+		}
+		routeRules = append(refreshRules, routeRules...)
+	}
+
 	route := map[string]interface{}{
 		"rules": routeRules,
 		"final": defaultTag,
@@ -857,6 +892,9 @@ func generateSingBox(
 	var inbounds []map[string]interface{}
 	if transparentIngress == nil || (!transparentIngress.androidResource && !transparentIngress.nativeFlow) {
 		inbounds = []map[string]interface{}{inbound}
+	}
+	if platform == PlatformMacOS && len(refreshRoutes) > 0 {
+		inbounds = append(inbounds, buildRuleSetRefreshInbound(refreshRoutes))
 	}
 
 	cfg := SingBoxConfig{
@@ -1186,6 +1224,27 @@ func buildTUNInbound(vpnServerIP string, platform Platform) map[string]interface
 		inbound["route_exclude_address"] = []string{vpnServerIP + "/32"}
 	}
 	return inbound
+}
+
+func buildRuleSetRefreshInbound(routes []RuleSetRefreshRoute) map[string]interface{} {
+	users := make([]map[string]interface{}, 0, len(routes))
+	for _, route := range routes {
+		users = append(users, map[string]interface{}{
+			"username": route.Username,
+			"password": route.Password,
+		})
+	}
+	port := routes[0].Port
+	if port == 0 {
+		port = 29877
+	}
+	return map[string]interface{}{
+		"type":        "socks",
+		"tag":         "xdial-rule-set-refresh-in",
+		"listen":      "127.0.0.1",
+		"listen_port": port,
+		"users":       users,
+	}
 }
 
 // desktopPublicDNSTag 是桌面端的默认解析器：IP 直连的 DoH（阿里 223.5.5.5）。

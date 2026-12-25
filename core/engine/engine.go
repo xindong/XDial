@@ -2,16 +2,20 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/things-go/go-socks5"
+	"golang.org/x/net/proxy"
 
 	"github.com/kafeifei/xdial/core/config"
 	"sslcon/session"
@@ -328,7 +332,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	if vpnLine != nil {
 		fetcher.vpnLineID = vpnLine.ID
 	}
-	prepared, ruleSetProblems, err := prepareRuleSets(
+	prepared, ruleSetProblems, refreshTasks, err := prepareRuleSetsWithRefresh(
 		prefetchCtx,
 		profile,
 		ruleSetCacheDirectory(e.statePath),
@@ -363,9 +367,14 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		releasePartial()
 		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", underlayInterface, confirmedUnderlay)
 	}
+	refreshPort, refreshRoutes, refreshCreds, err := buildRuleSetRefreshRoutes(refreshTasks)
+	if err != nil {
+		releasePartial()
+		return err
+	}
 
 	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
-	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface); err != nil {
+	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes); err != nil {
 		releasePartial()
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
@@ -415,6 +424,9 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	resourcesCommitted = true
 	e.setStatus(StatusConnected)
 	e.mu.Unlock()
+	if len(refreshTasks) > 0 {
+		go e.refreshRuleSets(ctx, refreshPort, refreshTasks, refreshCreds)
+	}
 
 	if closeCh != nil {
 		go e.monitorVPN(closeCh)
@@ -428,6 +440,78 @@ func (e *Engine) snapshotDataPlaneUnderlay(ctx context.Context) (string, error) 
 		detect = detectDataPlaneUnderlayInterface
 	}
 	return detect(ctx)
+}
+
+type ruleSetRefreshCredential struct {
+	username string
+	password string
+}
+
+func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSetRefreshRoute, map[string]ruleSetRefreshCredential, error) {
+	if len(tasks) == 0 {
+		return 0, nil, nil, nil
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("规则刷新入口不可用: %w", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	routes := make([]config.RuleSetRefreshRoute, 0, len(tasks))
+	credentials := make(map[string]ruleSetRefreshCredential, len(tasks))
+	for index, task := range tasks {
+		secret := make([]byte, 18)
+		if _, err := rand.Read(secret); err != nil {
+			return 0, nil, nil, fmt.Errorf("生成规则刷新凭据失败: %w", err)
+		}
+		cred := ruleSetRefreshCredential{
+			username: fmt.Sprintf("rule-refresh-%d", index),
+			password: hex.EncodeToString(secret),
+		}
+		credentials[task.ruleSetID] = cred
+		routes = append(routes, config.RuleSetRefreshRoute{
+			Username: cred.username,
+			Password: cred.password,
+			LineID:   task.fetchLineID,
+			Port:     port,
+		})
+	}
+	return port, routes, credentials, nil
+}
+
+func (e *Engine) refreshRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) {
+	for _, task := range tasks {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		cred := credentials[task.ruleSetID]
+		dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
+		if err != nil {
+			slog.Warn("rule set refresh proxy unavailable", "rule_set", task.ruleSetID, "err", err)
+			continue
+		}
+		client := &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialer.Dial(network, addr)
+			},
+			DisableKeepAlives: true,
+		}}
+		content, err := downloadRuleSetWithClient(ctx, client, task.url)
+		if err == nil {
+			err = validateRuleSetContent(content, task.format)
+		}
+		if err != nil {
+			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "err", err)
+			continue
+		}
+		if err := writeRuleSetCache(task.localPath, content); err != nil {
+			slog.Warn("rule set refresh cache commit failed", "rule_set", task.ruleSetID, "err", err)
+			continue
+		}
+		slog.Info("rule set refreshed through acquisition line", "rule_set", task.ruleSetID, "line", task.fetchLineID)
+	}
 }
 
 // takeoverDNSLocked 在开关允许时接管系统 DNS。调用方必须持 e.mu（见 connectInternal
