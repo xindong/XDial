@@ -851,6 +851,15 @@ enum ProbeFailureReconnectPolicy {
 }
 
 enum SystemOnDemandReconnectPolicy {
+    static func shouldRevokeSuspendedIntent(for status: NEVPNStatus) -> Bool {
+        switch status {
+        case .disconnecting, .disconnected, .invalid:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Restoring while disconnected is valid only for an explicitly retained
     /// intent. A package left behind by a completed connection is not enough.
     static func shouldRestoreSuspendedIntent(
@@ -2375,6 +2384,14 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             resetDegradedRecheck()
             engine?.applySystemStatus("connecting")
         case .disconnecting:
+            #if os(iOS)
+            // A system Settings disconnect has its own intermediate state.
+            // Revoke the retained package as soon as that session starts
+            // ending, instead of waiting for a particular final transition.
+            if SystemOnDemandReconnectPolicy.shouldRevokeSuspendedIntent(for: connection.status) {
+                pendingOnDemandEnvelopeHasRecoveryIntent = false
+            }
+            #endif
             cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
