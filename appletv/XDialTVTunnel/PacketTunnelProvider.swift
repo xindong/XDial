@@ -189,6 +189,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var scenarioSwitchActive = false
     /// Generation owning the in-flight switch, used to release only stale work.
     private var scenarioSwitchGeneration: UInt64?
+    /// A late route cleanup may outlive the switch reply, but never the
+    /// connection or a newer switch on that connection.
+    private var pendingScenarioSwitchCleanupGeneration: UInt64?
     /// 切换进行中又来了网络变化：切完再判断一次。
     private var scenarioEvaluationPending = false
     private var lastPathSignature: String?
@@ -2354,6 +2357,7 @@ extension PacketTunnelProvider {
         runningBundle = nil
         scenarioSwitchActive = false
         scenarioSwitchGeneration = nil
+        pendingScenarioSwitchCleanupGeneration = nil
         settledSurvey = nil
         failedLineCheck = nil
         scenarioEvaluationWorkItem?.cancel()
@@ -2430,6 +2434,7 @@ extension PacketTunnelProvider {
         }
         scenarioSwitchActive = true
         scenarioSwitchGeneration = generation
+        pendingScenarioSwitchCleanupGeneration = nil
         let sourceRemote = runningRemoteAddress
         scenarioLock.unlock()
         // Keep generation validation, switch ownership, and the durable
@@ -2914,16 +2919,13 @@ extension PacketTunnelProvider {
         recovery: Bool = false
     ) -> Error? {
         let settingsBox = UncheckedSendableBox(settings)
+        if recovery && (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil {
+            enqueueLateNetworkSettingsCleanup(settingsBox, generation: generation, deadline: deadline)
+            return nil
+        }
         var regularAttempts = 0
-        var cleanupAttempt = recovery && (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil
         while true {
-            let isCleanupAttempt = cleanupAttempt
-            if isCleanupAttempt {
-                // The cleanup path is deliberately a single bounded submission.
-                cleanupAttempt = false
-            } else {
-                regularAttempts += 1
-            }
+            regularAttempts += 1
             let result = OneShotNetworkSettingsResult()
             let done = DispatchSemaphore(value: 0)
             networkSettingsSubmissionLock.lock()
@@ -2935,19 +2937,15 @@ extension PacketTunnelProvider {
             }
             networkSettingsOperationQueue.async {
                 let timeoutMS: Int
-                if isCleanupAttempt {
-                    timeoutMS = deadline.networkSettingsCleanupTimeoutMS()
-                } else {
-                    do {
-                        // Check the same absolute deadline after this job reaches
-                        // the serial queue. Time spent waiting behind an earlier
-                        // settings callback must consume the remaining budget.
-                        timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
-                    } catch {
-                        _ = result.finish(error)
-                        done.signal()
-                        return
-                    }
+                do {
+                    // Check the same absolute deadline after this job reaches
+                    // the serial queue. Time spent waiting behind an earlier
+                    // settings callback must consume the remaining budget.
+                    timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
+                } catch {
+                    _ = result.finish(error)
+                    done.signal()
+                    return
                 }
                 guard self.phase(for: generation) == .running,
                       self.isScenarioSwitchCurrent(generation) else {
@@ -2968,12 +2966,12 @@ extension PacketTunnelProvider {
             networkSettingsSubmissionLock.unlock()
             done.wait()
             if let error = result.snapshot().error {
-                if recovery && !isCleanupAttempt,
+                if recovery,
                    (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil {
-                    cleanupAttempt = true
-                    continue
+                    enqueueLateNetworkSettingsCleanup(settingsBox, generation: generation, deadline: deadline)
+                    return nil
                 }
-                if regularAttempts < 3 && !isCleanupAttempt {
+                if regularAttempts < 3 {
                     recordDiagnostic("network_settings_retry", detail: "attempt=\(regularAttempts + 1)")
                     continue
                 }
@@ -2982,6 +2980,37 @@ extension PacketTunnelProvider {
             return nil
         }
         return scenarioError("应用系统网络设置失败")
+    }
+
+    private func enqueueLateNetworkSettingsCleanup(
+        _ settingsBox: UncheckedSendableBox<NEPacketTunnelNetworkSettings>,
+        generation: UInt64,
+        deadline: ScenarioSwitchDeadline
+    ) {
+        networkSettingsSubmissionLock.lock()
+        lifecycleLock.lock()
+        scenarioLock.lock()
+        guard activeGeneration == generation, attemptPhase == .running,
+              scenarioSwitchActive, scenarioSwitchGeneration == generation else {
+            scenarioLock.unlock()
+            lifecycleLock.unlock()
+            networkSettingsSubmissionLock.unlock()
+            return
+        }
+        pendingScenarioSwitchCleanupGeneration = generation
+        scenarioLock.unlock()
+        networkSettingsOperationQueue.async {
+            self.scenarioLock.lock()
+            let current = self.pendingScenarioSwitchCleanupGeneration == generation
+            if current { self.pendingScenarioSwitchCleanupGeneration = nil }
+            self.scenarioLock.unlock()
+            guard current, self.phase(for: generation) == .running else { return }
+            let finished = DispatchSemaphore(value: 0)
+            self.setTunnelNetworkSettings(settingsBox.value) { _ in finished.signal() }
+            _ = finished.wait(timeout: .now() + Double(deadline.networkSettingsCleanupTimeoutMS()) / 1_000)
+        }
+        lifecycleLock.unlock()
+        networkSettingsSubmissionLock.unlock()
     }
 
     private func isScenarioSwitchCurrent(_ generation: UInt64) -> Bool {
