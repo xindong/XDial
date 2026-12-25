@@ -2028,6 +2028,8 @@ final class EmbeddedSingBoxRuntime {
         let sessions = backgroundRuleSetSessions
         let networkSnapshot = backgroundNetworkSnapshot
         let cancellation = backgroundCancellation
+        let queuedEngine = engine
+        let queuedGeneration = queuedEngine?.ruleSetRefreshGeneration()
         backgroundRuleSetSessions = []
         engineLock.unlock()
         guard
@@ -2044,10 +2046,10 @@ final class EmbeddedSingBoxRuntime {
                 }
                 do {
                     if session.reuseActive {
-                        guard let instance = self.currentEngine() else {
+                        guard let instance = queuedEngine,
+                              let boxGeneration = queuedGeneration else {
                             return
                         }
-                        let boxGeneration = instance.ruleSetRefreshGeneration()
                         for (refreshIndex, refresh) in
                             session.refreshes.enumerated()
                         {
