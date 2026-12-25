@@ -11,9 +11,10 @@ import (
 )
 
 type androidRefreshReport struct {
-	Updated  int `json:"updated"`
-	Failed   int `json:"failed"`
-	Deferred int `json:"deferred"`
+	Updated  int      `json:"updated"`
+	Failed   int      `json:"failed"`
+	Deferred int      `json:"deferred"`
+	Expired  []string `json:"expired_rule_sets,omitempty"`
 }
 
 // RefreshAndroidRuleSets is called only after traffic readiness/commit. It
@@ -28,7 +29,11 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	parent, cancel := context.WithTimeout(l.runtimeCtx, 60*time.Second)
 	l.androidRefreshCancel = cancel
 	generation := l.boxGeneration
-	host := &androidRuleSession{activeVPN: l.activeAnyConnectCapability, vpnIdentity: l.anyConnectRuntimeIdentity}
+	host := &androidRuleSession{
+		resolver:    l.androidResolver,
+		activeVPN:   l.activeAnyConnectCapability,
+		vpnIdentity: l.anyConnectRuntimeIdentity,
+	}
 	l.runtimeUsers.Add(1)
 	l.mu.Unlock()
 	defer l.runtimeUsers.Done()
@@ -41,25 +46,17 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	if err != nil {
 		return "", fmt.Errorf("rule refresh cache unavailable")
 	}
+	var servers []string
+	if err := json.Unmarshal([]byte(systemDNSJSON), &servers); err != nil {
+		return "", fmt.Errorf("invalid system DNS snapshot")
+	}
 	result := refreshAndroidRuleCopies(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
 		// A refresh may overlap a switch. Only borrow an already active
 		// AnyConnect session, never start a competing sslcon owner here.
-		if line := profile.FindLine(item.FetchLineID); line != nil && line.Type == config.LineTypeVPN {
-			if host.activeVPN == nil {
-				return nil, config.ErrAndroidAcquisitionProtocolNeedsLease
-			}
-			var servers []string
-			if json.Unmarshal([]byte(systemDNSJSON), &servers) != nil {
-				return nil, fmt.Errorf("invalid system DNS snapshot")
-			}
+		if line := profile.FindLine(item.FetchLineID); line != nil && line.Type == config.LineTypeVPN && host.activeVPN != nil {
 			return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, servers, item.URL, maxNERuleSetBytes)
 		}
-		resource, err := l.newAndroidAcquisition(parent, profile, item.FetchLineID, systemDNSJSON, basePath)
-		if err != nil {
-			return nil, err
-		}
-		defer resource.instance.Close()
-		return resource.fetch(item.URL, maxNERuleSetBytes)
+		return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, servers, item.URL, maxNERuleSetBytes)
 	}, func() bool { return l.probeGenerationIsCurrent(generation) })
 	data, err := json.Marshal(result)
 	return string(data), err
@@ -70,11 +67,15 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 	for index, item := range pending {
 		if ctx.Err() != nil || !current() {
 			result.Deferred += len(pending) - index
+			for _, rest := range pending[index:] {
+				appendExpiredRuleSet(&result, rest.RuleSetID)
+			}
 			break
 		}
 		content, err := fetch(item)
 		if errors.Is(err, config.ErrAndroidAcquisitionProtocolNeedsLease) {
 			result.Deferred++
+			appendExpiredRuleSet(&result, item.RuleSetID)
 			continue
 		}
 		if err == nil && item.InputFormat == "text" {
@@ -85,6 +86,9 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 		}
 		if ctx.Err() != nil || !current() {
 			result.Deferred += len(pending) - index
+			for _, rest := range pending[index:] {
+				appendExpiredRuleSet(&result, rest.RuleSetID)
+			}
 			break
 		}
 		if err == nil {
@@ -92,9 +96,19 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 		}
 		if err != nil {
 			result.Failed++
+			appendExpiredRuleSet(&result, item.RuleSetID)
 		} else {
 			result.Updated++
 		}
 	}
 	return result
+}
+
+func appendExpiredRuleSet(report *androidRefreshReport, id string) {
+	for _, existing := range report.Expired {
+		if existing == id {
+			return
+		}
+	}
+	report.Expired = append(report.Expired, id)
 }
