@@ -54,6 +54,26 @@ func TestStartStandaloneRouteResolvePreferredByMemoryDNS(t *testing.T) {
 	}
 }
 
+func TestWriteNERuleSetCacheWithQuotaSerializesReplacementBudget(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first.json")
+	second := filepath.Join(root, "second.json")
+	old := bytes.Repeat([]byte{'o'}, 600_000)
+	newContent := bytes.Repeat([]byte{'n'}, 600_000)
+	if err := writeNERuleSetCache(first, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuota(second, newContent, 1_000_000); err == nil {
+		t.Fatal("quota check allowed aggregate cache growth")
+	}
+	if err := writeNERuleSetCacheWithQuota(first, bytes.Repeat([]byte{'s'}, 400_000), 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuota(second, newContent, 1_000_000); err != nil {
+		t.Fatalf("quota check rejected replacement after shrink: %v", err)
+	}
+}
+
 func TestGenerateNEConfigIncludesTailscaleEndpointWithMobileDNSDispatcher(t *testing.T) {
 	basePath := t.TempDir()
 	profile := config.Profile{

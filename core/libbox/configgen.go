@@ -1759,7 +1759,11 @@ func validateNERuleSet(
 }
 
 func writeNERuleSetCache(localPath string, content []byte) error {
-	return storeNERuleSetCache(localPath, content, false)
+	return storeNERuleSetCacheWithQuota(localPath, content, false, 0)
+}
+
+func writeNERuleSetCacheWithQuota(localPath string, content []byte, quota int64) error {
+	return storeNERuleSetCacheWithQuota(localPath, content, false, quota)
 }
 
 // ruleSetCacheDirectoryTotal counts the published rule-set files in one
@@ -1787,6 +1791,10 @@ func ruleSetCacheDirectoryTotal(localPath string) int64 {
 var ruleCachePublish sync.Mutex
 
 func storeNERuleSetCache(localPath string, content []byte, bundled bool) error {
+	return storeNERuleSetCacheWithQuota(localPath, content, bundled, 0)
+}
+
+func storeNERuleSetCacheWithQuota(localPath string, content []byte, bundled bool, quota int64) error {
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return fmt.Errorf("prepare local rule-set directory: %w", err)
 	}
@@ -1821,6 +1829,16 @@ func storeNERuleSetCache(localPath string, content []byte, bundled bool) error {
 	defer ruleCachePublish.Unlock()
 	if bundled && !emptyRuleCache(localPath) {
 		return nil
+	}
+	if quota > 0 {
+		total := ruleSetCacheDirectoryTotal(filepath.Dir(localPath))
+		oldSize := int64(0)
+		if info, statErr := os.Stat(localPath); statErr == nil {
+			oldSize = info.Size()
+		}
+		if total-oldSize+int64(len(content)) > quota {
+			return fmt.Errorf("remote rule sets exceed the total size limit")
+		}
 	}
 	if err := os.Rename(tempPath, localPath); err != nil {
 		return fmt.Errorf("store local rule set: %w", err)
