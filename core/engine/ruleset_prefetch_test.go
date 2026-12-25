@@ -271,12 +271,18 @@ func TestPrepareRuleSetsRejectsOversizedBinaryRuleCount(t *testing.T) {
 	defer server.Close()
 
 	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
-	prepared, problems := prepareForTest(t, profile, t.TempDir())
-	if len(problems) != 1 || prepared.RuleSets[0].Enabled {
-		t.Fatalf("oversized binary rule count should be rejected, problems=%v", problems)
+	prepared, problems, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "规则数量超过") {
+		t.Fatalf("oversized binary rule count should abort startup, err=%v", err)
 	}
-	if !strings.Contains(problems[0], "规则数量超过") {
-		t.Fatalf("problems = %v, want rule count bound", problems)
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v, want no soft failures", problems)
+	}
+	if !prepared.RuleSets[0].Enabled {
+		t.Fatal("failed rule set must remain enabled in the preparation result")
+	}
+	if !profile.RuleSets[0].Enabled {
+		t.Fatal("caller profile was mutated")
 	}
 }
 
