@@ -144,6 +144,7 @@ type Libbox struct {
 	nativeFlowConfigValidator func(string) error
 	androidSwitchCancel       context.CancelFunc
 	androidRefreshCancel      context.CancelFunc
+	androidResolver           AndroidServerResolver
 	packetIngress             *packetIngress
 	mu                        sync.Mutex
 	cb                        Callback
@@ -1783,7 +1784,7 @@ func (l *Libbox) coldStart(
 			lineRuntimeCapabilityAnyConnect,
 			true,
 			func() (lineRuntimeCapability, error) {
-				return l.createAnyConnectRuntimeCapability(config)
+				return l.createAnyConnectRuntimeCapabilityContext(baseCtx, config)
 			},
 		)
 		if startErr == nil {
@@ -2040,6 +2041,18 @@ func (l *Libbox) createAnyConnectRuntimeCapability(
 }
 
 func (l *Libbox) createAnyConnectRuntimeCapabilityContext(ctx context.Context, config engine.VPNConfig) (*anyConnectRuntimeCapability, error) {
+	if err := acquireAnyConnectSession(ctx); err != nil {
+		return nil, err
+	}
+	leaseHeld := true
+	defer func() {
+		if leaseHeld {
+			releaseAnyConnectSession()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	connectStarted := time.Now()
 	var vpnInfo *engine.VPNInfo
 	var err error
@@ -2093,8 +2106,10 @@ func (l *Libbox) createAnyConnectRuntimeCapabilityContext(ctx context.Context, c
 		// The epoch is recorded at the first network observation, as for
 		// sessionInterface: the session was established on that network.
 		sessionConnectTime: connectTime,
+		sessionLeaseHeld:   true,
 	}
 	capability.attachOwner(l, false)
+	leaseHeld = false
 	return capability, nil
 }
 
@@ -2511,7 +2526,7 @@ func (l *Libbox) prepareSwitchContext(
 		if targetAnyConnectConfig != nil {
 			config := *targetAnyConnectConfig
 			factory = func() (lineRuntimeCapability, error) {
-				return l.createAnyConnectRuntimeCapability(config)
+				return l.createAnyConnectRuntimeCapabilityContext(baseCtx, config)
 			}
 		}
 		var pooled lineRuntimeCapability

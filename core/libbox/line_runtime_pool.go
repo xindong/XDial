@@ -458,6 +458,7 @@ type anyConnectRuntimeCapability struct {
 	lastRecoveryRevision uint64
 	lastRecoveryError    error
 	lastRecoverySettled  chan struct{}
+	sessionLeaseHeld     bool
 }
 
 func (c *anyConnectRuntimeCapability) kind() lineRuntimeCapabilityKind {
@@ -558,6 +559,10 @@ func (c *anyConnectRuntimeCapability) stop() {
 		}
 		if (bridge != nil || cSess != nil || recovery != nil) && c.vpn != nil {
 			c.vpn.Disconnect()
+		}
+		if c.sessionLeaseHeld {
+			c.sessionLeaseHeld = false
+			releaseAnyConnectSession()
 		}
 	})
 }
