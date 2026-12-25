@@ -64,7 +64,11 @@ func prepareForTestWithFetcher(t *testing.T, profile *config.Profile, dir string
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return prepareRuleSets(ctx, profile, dir, fetcher)
+	prepared, problems, err := prepareRuleSets(ctx, profile, dir, fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared, problems
 }
 
 // 绑到 direct 的规则集描述的往往正是 Underlay 取不到的内容；为避免 sing-box
