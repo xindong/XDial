@@ -217,6 +217,8 @@ func surgeLineToLine(line string) (config.Line, bool) {
 			base.VMessAltID = 0
 		}
 		base.TFO = kvs["tfo"] == "true"
+		// Surge's udp-relay enables UDP for the node. It is not sing-box's
+		// udp_over_tcp transport and must not be translated to that option.
 		base.NativeOptions = surgeVMessNativeOptions(kvs)
 		return base, true
 
