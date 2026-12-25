@@ -138,6 +138,22 @@ Quoted = ss, example.com, 8388, encrypt-method=aes-256-gcm, password="part one,p
 	}
 }
 
+func TestParseSurgeUnquotedApostropheAndControlCharacter(t *testing.T) {
+	content := "[Proxy]\n" +
+		"Apostrophe = ss, example.com, 8388, encrypt-method=aes-256-gcm, password=it's-secret, sni=edge.example.com\n" +
+		"InvalidAnyTLS = anytls, example.com, 443, password=secret, alpn=\th2\n"
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one valid line, got %d", len(r.Lines))
+	}
+	if got := r.Lines[0].SSPass; got != "it's-secret" {
+		t.Fatalf("password = %q, want %q", got, "it's-secret")
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"

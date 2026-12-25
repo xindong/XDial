@@ -313,7 +313,7 @@ func splitSurgeFields(value string) []string {
 			continue
 		}
 		if r == '\'' || r == '"' {
-			if quote == 0 {
+			if quote == 0 && surgeQuoteStartsAt(value, i) {
 				quote = r
 			} else if quote == r {
 				quote = 0
@@ -328,8 +328,19 @@ func splitSurgeFields(value string) []string {
 	return append(fields, value[start:])
 }
 
+func surgeQuoteStartsAt(value string, index int) bool {
+	for index > 0 {
+		index--
+		if value[index] == ' ' {
+			continue
+		}
+		return value[index] == ',' || value[index] == '='
+	}
+	return true
+}
+
 func surgeFieldValue(value string) string {
-	value = strings.TrimSpace(value)
+	value = strings.Trim(value, " ")
 	if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') ||
 		(value[0] == '\'' && value[len(value)-1] == '\'')) {
 		if unquoted, err := strconv.Unquote(value); err == nil {
