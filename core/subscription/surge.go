@@ -305,7 +305,7 @@ func surgeLineToLine(line string) (config.Line, bool) {
 
 func surgeVMessNativeOptions(kvs map[string]string) []byte {
 	options := map[string]interface{}{}
-	if kvs["tls"] == "true" || kvs["skip-cert-verify"] != "" {
+	if kvs["tls"] == "true" {
 		tls := map[string]interface{}{"enabled": true}
 		if kvs["sni"] != "" {
 			tls["server_name"] = kvs["sni"]
@@ -320,8 +320,8 @@ func surgeVMessNativeOptions(kvs map[string]string) []byte {
 		if kvs["ws-path"] != "" {
 			transport["path"] = kvs["ws-path"]
 		}
-		if kvs["ws-headers"] != "" {
-			transport["headers"] = kvs["ws-headers"]
+		if headers := surgeWSHeaders(kvs["ws-headers"]); len(headers) > 0 {
+			transport["headers"] = headers
 		}
 		options["transport"] = transport
 	} else if kvs["network"] == "grpc" {
@@ -342,10 +342,21 @@ func surgeTrojanNativeOptions(kvs map[string]string) []byte {
 	if kvs["ws-path"] != "" {
 		transport["path"] = kvs["ws-path"]
 	}
-	if kvs["ws-headers"] != "" {
-		transport["headers"] = kvs["ws-headers"]
+	if headers := surgeWSHeaders(kvs["ws-headers"]); len(headers) > 0 {
+		transport["headers"] = headers
 	}
 	return marshalNativeOptions(map[string]interface{}{"transport": transport})
+}
+
+func surgeWSHeaders(value string) map[string]string {
+	result := map[string]string{}
+	for _, entry := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '|' }) {
+		key, val, ok := strings.Cut(strings.TrimSpace(entry), ":")
+		if ok && strings.TrimSpace(key) != "" {
+			result[strings.TrimSpace(key)] = strings.TrimSpace(val)
+		}
+	}
+	return result
 }
 
 func surgeOptionalBool(values map[string]string, keys ...string) (bool, bool) {

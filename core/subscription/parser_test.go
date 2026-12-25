@@ -126,6 +126,58 @@ func TestParseClashPreservesTransportTLSAndUnsupportedWarnings(t *testing.T) {
 	}
 }
 
+func TestParseClashPreservesPluginAndTrojanGRPC(t *testing.T) {
+	content := `proxies:
+  - name: ss-plugin
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: cdn.example.com
+  - name: trojan-grpc
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: secret
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tunnel
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ss map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &ss); err != nil {
+		t.Fatal(err)
+	}
+	if ss["plugin_opts"] != "host=cdn.example.com;mode=tls" {
+		t.Fatalf("plugin options=%v", ss)
+	}
+	var trojan map[string]interface{}
+	if err := json.Unmarshal(r.Lines[1].NativeOptions, &trojan); err != nil {
+		t.Fatal(err)
+	}
+	if trojan["transport"].(map[string]interface{})["service_name"] != "tunnel" {
+		t.Fatalf("trojan options=%v", trojan)
+	}
+}
+
+func TestParseBase64UnsupportedURIWarning(t *testing.T) {
+	content := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:secret")) + "@ss.example.com:443\nvless://opaque-user@vless.example.com:443"
+	r, err := Parse("", content, "base64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 1 || r.ImportWarnings[0].Value != "vless" {
+		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
+	}
+}
+
 func TestParseSurge(t *testing.T) {
 	content := `
 [General]

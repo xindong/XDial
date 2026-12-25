@@ -3,6 +3,7 @@ package subscription
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -268,7 +269,8 @@ func clashVMessNativeOptions(p map[string]interface{}) []byte {
 
 func clashTrojanNativeOptions(p map[string]interface{}) []byte {
 	options := map[string]interface{}{}
-	if strings.ToLower(getString(p, "network")) == "ws" {
+	network := strings.ToLower(getString(p, "network"))
+	if network == "ws" {
 		transport := map[string]interface{}{"type": "ws"}
 		if raw, ok := p["ws-opts"].(map[string]interface{}); ok {
 			if path := getString(raw, "path"); path != "" {
@@ -276,6 +278,14 @@ func clashTrojanNativeOptions(p map[string]interface{}) []byte {
 			}
 			if headers, ok := raw["headers"]; ok {
 				transport["headers"] = headers
+			}
+		}
+		options["transport"] = transport
+	} else if network == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if raw, ok := p["grpc-opts"].(map[string]interface{}); ok {
+			if service := getString(raw, "grpc-service-name"); service != "" {
+				transport["service_name"] = service
 			}
 		}
 		options["transport"] = transport
@@ -287,10 +297,32 @@ func clashNativeOptions(p map[string]interface{}, keys ...string) []byte {
 	options := map[string]interface{}{}
 	for _, key := range keys {
 		if value, ok := p[key]; ok {
+			if key == "plugin-opts" {
+				if opts := clashPluginOptions(value); opts != "" {
+					options["plugin_opts"] = opts
+				}
+				continue
+			}
 			options[strings.ReplaceAll(key, "-", "_")] = value
 		}
 	}
 	return marshalNativeOptions(options)
+}
+
+func clashPluginOptions(value interface{}) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	fields, ok := value.(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for key, value := range fields {
+		parts = append(parts, fmt.Sprintf("%s=%v", strings.ReplaceAll(key, "_", "-"), value))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ";")
 }
 
 func marshalNativeOptions(options map[string]interface{}) []byte {

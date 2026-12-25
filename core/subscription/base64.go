@@ -11,11 +11,12 @@ import (
 	"github.com/kafeifei/xdial/core/config"
 )
 
-func parseBase64(content string) ([]config.Line, error) {
+func parseBase64(content string) (*ParseResult, error) {
 	decoded := tryBase64Decode(strings.TrimSpace(content))
 	textLines := strings.Split(decoded, "\n")
 
 	var results []config.Line
+	var warnings []config.SubscriptionRule
 	for _, line := range textLines {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -24,12 +25,15 @@ func parseBase64(content string) ([]config.Line, error) {
 		ln, ok := uriToLine(line)
 		if ok {
 			results = append(results, ln)
+		} else {
+			protocol := strings.SplitN(line, "://", 2)[0]
+			warnings = append(warnings, unsupportedProxyWarning(protocol, protocol))
 		}
 	}
 	if len(results) == 0 {
 		return nil, fmt.Errorf("no supported URIs found")
 	}
-	return results, nil
+	return &ParseResult{Lines: results, ImportWarnings: warnings}, nil
 }
 
 func tryBase64Decode(s string) string {
