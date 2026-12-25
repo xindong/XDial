@@ -3,10 +3,12 @@
 package libbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +55,61 @@ func TestAndroidRefreshPreservesCacheOnFailureAndCancellation(t *testing.T) {
 				t.Fatalf("stale rule was not exposed: %+v", result)
 			}
 		})
+	}
+}
+
+func TestAndroidRefreshPreservesCacheWhenScenarioTotalExceedsQuota(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.json")
+	paddedRule := func(size int, marker string) []byte {
+		prefix := `{"version":3,"rules":[{"domain":["` + marker
+		suffix := `"]}]}`
+		return []byte(prefix + strings.Repeat("a", size-len(prefix)-len(suffix)) + suffix)
+	}
+	old := paddedRule(450_000, "old-")
+	if err := writeNERuleSetCache(path, old); err != nil {
+		t.Fatal(err)
+	}
+	newContent := paddedRule(700_000, "new-")
+	result := refreshAndroidRuleCopiesWithBudget(context.Background(), []pendingNERuleSetRefresh{{LocalPath: path, InputFormat: "source", StoredFormat: "source"}}, func(pendingNERuleSetRefresh) ([]byte, error) {
+		return newContent, nil
+	}, func() bool { return true }, 900_000)
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Updated != 0 || result.Failed != 1 || string(stored) != string(old) {
+		t.Fatalf("quota failure overwrote cache: result=%+v size=%d", result, len(stored))
+	}
+}
+
+func TestAndroidRefreshFailureDoesNotReleaseQuotaForLaterItem(t *testing.T) {
+	root := t.TempDir()
+	firstPath := filepath.Join(root, "first.json")
+	secondPath := filepath.Join(root, "second.json")
+	old := bytes.Repeat([]byte{'o'}, 450_000)
+	for _, path := range []string{firstPath, secondPath} {
+		if err := writeNERuleSetCache(path, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newContent := bytes.Repeat([]byte{'n'}, 700_000)
+	result := refreshAndroidRuleCopiesWithBudgetAndPaths(
+		context.Background(),
+		[]pendingNERuleSetRefresh{{LocalPath: firstPath}, {LocalPath: secondPath}},
+		func(item pendingNERuleSetRefresh) ([]byte, error) {
+			if item.LocalPath == firstPath {
+				return nil, errors.New("simulated write-path failure")
+			}
+			return newContent, nil
+		},
+		func() bool { return true },
+		900_000,
+		[]string{firstPath, secondPath},
+	)
+	first, firstErr := os.ReadFile(firstPath)
+	second, secondErr := os.ReadFile(secondPath)
+	if result.Updated != 0 || result.Failed != 2 || firstErr != nil || secondErr != nil || !bytes.Equal(first, old) || !bytes.Equal(second, old) {
+		t.Fatalf("failed refresh released quota or overwrote cache: result=%+v first=%v second=%v", result, firstErr, secondErr)
 	}
 }
 
