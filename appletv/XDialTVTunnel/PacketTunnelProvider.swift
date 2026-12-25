@@ -2466,13 +2466,6 @@ extension PacketTunnelProvider {
         }
     }
 
-    private func isCurrentRunningGeneration(_ generation: UInt64) -> Bool {
-        lifecycleLock.lock()
-        let current = activeGeneration == generation && attemptPhase == .running
-        lifecycleLock.unlock()
-        return current
-    }
-
     private func finishScenarioSwitch(
         from source: StartBundle,
         to scenarioID: String,
