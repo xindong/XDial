@@ -1784,7 +1784,7 @@ func (l *Libbox) coldStart(
 			lineRuntimeCapabilityAnyConnect,
 			true,
 			func() (lineRuntimeCapability, error) {
-				return l.createAnyConnectRuntimeCapability(config)
+				return l.createAnyConnectRuntimeCapabilityContext(baseCtx, config)
 			},
 		)
 		if startErr == nil {
@@ -2050,6 +2050,9 @@ func (l *Libbox) createAnyConnectRuntimeCapabilityContext(ctx context.Context, c
 			releaseAnyConnectSession()
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	connectStarted := time.Now()
 	var vpnInfo *engine.VPNInfo
 	var err error
@@ -2523,7 +2526,7 @@ func (l *Libbox) prepareSwitchContext(
 		if targetAnyConnectConfig != nil {
 			config := *targetAnyConnectConfig
 			factory = func() (lineRuntimeCapability, error) {
-				return l.createAnyConnectRuntimeCapability(config)
+				return l.createAnyConnectRuntimeCapabilityContext(baseCtx, config)
 			}
 		}
 		var pooled lineRuntimeCapability

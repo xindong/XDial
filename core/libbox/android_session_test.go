@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kafeifei/xdial/core/engine"
 )
 
 type androidLookupFunc func(string, *AndroidServerAnswer) AndroidLookupCancel
@@ -70,6 +72,32 @@ func TestAnyConnectSessionLeaseSerializesOwners(t *testing.T) {
 	if err := acquireAnyConnectSession(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("second owner acquired the session lease: %v", err)
 	}
+}
+
+func TestAnyConnectFactoryCancellationWhileQueued(t *testing.T) {
+	if err := acquireAnyConnectSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := New(nil).createAnyConnectRuntimeCapabilityContext(ctx, engine.VPNConfig{})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("queued factory returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued factory did not honor cancellation")
+	}
+	releaseAnyConnectSession()
+	if err := acquireAnyConnectSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	releaseAnyConnectSession()
 }
 
 const androidVPNLookupProfile = `{"lines":[{"id":"vpn","type":"vpn","enabled":true,"vpn_server":"https://gateway.example.invalid","vpn_username":"fixture","vpn_password":"fixture"}],"scenarios":[{"id":"s","default_line_id":"vpn"}],"active_scenario_id":"s"}`
