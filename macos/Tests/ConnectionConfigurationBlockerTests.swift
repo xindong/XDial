@@ -13,6 +13,7 @@ final class ConnectionConfigurationBlockerTests: XCTestCase {
     private func profile(_ lines: [Line]) -> Profile {
         var profile = Profile()
         profile.lines = [Line(id: "direct", name: "直连", type: "direct")] + lines
+        profile.ruleSets = [RuleSet(id: "rule", name: "规则", type: "manual")]
         return profile
     }
 

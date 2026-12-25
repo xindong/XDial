@@ -244,12 +244,16 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		return fmt.Errorf("Underlay 不兼容: %w", err)
 	}
 	slog.Info("captured system Underlay", "interface", underlayInterface)
-	plan, err := config.BuildConnectionPlan(profile)
+	effectiveProfile, err := config.ExpandRuleSetGroups(profile)
+	if err != nil {
+		return err
+	}
+	plan, err := config.BuildConnectionPlan(effectiveProfile)
 	if err != nil {
 		return err
 	}
 
-	vpnLine := profile.ActiveVPNLine()
+	vpnLine := effectiveProfile.ActiveVPNLine()
 	planVPNID, err := config.ActiveVPNLineID(plan)
 	if (vpnLine == nil) != (planVPNID == "") || (vpnLine != nil && vpnLine.ID != planVPNID) {
 		return fmt.Errorf("active AnyConnect line does not match connection plan: profile=%q plan=%q", engineLineID(vpnLine), planVPNID)
