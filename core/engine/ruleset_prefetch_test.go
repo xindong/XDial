@@ -580,6 +580,24 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 	}
 }
 
+func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		config.Line{ID: "group", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"proxy"}, GroupDefault: "proxy"},
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+	profile.RuleSets[0].FetchLineID = "group"
+	targets := ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "group" {
+		t.Fatalf("selector fetch target = %+v, want sing-box managed group", targets)
+	}
+}
+
 func TestPrepareRuleSetsDoesNotSkipSubscriptionBindingWithDirectFetch(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
