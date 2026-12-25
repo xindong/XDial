@@ -49,6 +49,13 @@ func prepareForTest(t *testing.T, profile *config.Profile, dir string) (*config.
 	return prepareRuleSets(ctx, profile, dir, newRuleSetFetcher(nil, nil))
 }
 
+func prepareForTestWithFetcher(t *testing.T, profile *config.Profile, dir string, fetcher *ruleSetFetcher) (*config.Profile, []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return prepareRuleSets(ctx, profile, dir, fetcher)
+}
+
 // 绑到 direct 的规则集描述的往往正是 Underlay 取不到的内容；为避免 sing-box
 // 首次下载失败导致整个启动失败，daemon 先抓成本地文件。
 func TestPrepareRuleSetsMaterializesDirectBoundSet(t *testing.T) {
@@ -83,6 +90,47 @@ func TestPrepareRuleSetsMaterializesDirectBoundSet(t *testing.T) {
 		t.Fatalf("caller profile was mutated: %s", profile.RuleSets[0].URL)
 	}
 }
+
+func TestPrepareRuleSetsUsesFetchLineInsteadOfTrafficBinding(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	var directHits, vpnHits atomic.Int32
+	recordingTransport := func(hits *atomic.Int32) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return http.DefaultTransport.RoundTrip(req)
+		})
+	}
+	fetcher := &ruleSetFetcher{
+		direct: &http.Client{Transport: recordingTransport(&directHits)},
+		vpn:    &http.Client{Transport: recordingTransport(&vpnHits)},
+	}
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		config.Line{ID: "vpn", Type: config.LineTypeVPN, Enabled: true},
+		config.RuleBinding{LineID: "vpn"},
+	)
+	profile.Lines = append(profile.Lines, directRuleSetLine())
+	profile.RuleSets[0].FetchLineID = "direct"
+
+	prepared, problems := prepareForTestWithFetcher(t, profile, t.TempDir(), fetcher)
+	if len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+	if !strings.HasPrefix(prepared.RuleSets[0].URL, "file://") {
+		t.Fatalf("rule set was not materialized: %s", prepared.RuleSets[0].URL)
+	}
+	if directHits.Load() != 1 || vpnHits.Load() != 0 {
+		t.Fatalf("fetch hits = direct:%d vpn:%d, want direct:1 vpn:0", directHits.Load(), vpnHits.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // 生成器只认 file:// 才输出 type:local，这里把两步接起来验证真实产物。
 func TestPreparedRuleSetGeneratesLocalResource(t *testing.T) {

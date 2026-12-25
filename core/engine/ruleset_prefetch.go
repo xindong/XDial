@@ -114,7 +114,7 @@ func cloneProfileRuleSets(profile *config.Profile) *config.Profile {
 
 type ruleSetPrefetchTarget struct {
 	ruleSetID string
-	// viaVPN 表示该规则集绑定在 AnyConnect 线路上，下载要经隧道走。
+	// viaVPN 表示该规则集的 fetch_line_id 指向 AnyConnect 线路，下载要经隧道走。
 	viaVPN bool
 }
 
@@ -143,7 +143,9 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		if binding.SubscriptionID != "" {
 			continue
 		}
-		line := profile.FindLine(binding.LineID)
+		// 规则匹配到哪条线路与规则资源从哪条线路获取是两个独立的选择。
+		// 预取必须遵守 fetch_line_id，不能沿用承载用户流量的 binding.LineID。
+		line := profile.FindLine(ruleSet.EffectiveFetchLineID())
 		if line != nil && line.Enabled {
 			switch line.Type {
 			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
