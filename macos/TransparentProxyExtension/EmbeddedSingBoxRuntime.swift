@@ -3167,7 +3167,8 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
         )
         fatalFailure = failure
         EngineFatalCleanupPolicy.cancelBackgroundDownload(
-            currentCancellation
+            currentCancellation,
+            fatalFailure: failure
         ) { [weak self] in
             self?.engine = nil
             self?.backgroundCancellation = nil

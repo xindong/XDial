@@ -8,5 +8,25 @@ final class EngineFatalCleanupPolicyTests: XCTestCase {
             observedCancellation = cancellation.isCancelled
         }
         XCTAssertTrue(observedCancellation)
+        XCTAssertNil(cancellation.fatalFailure)
+    }
+
+    func testFatalCancellationPreservesFailureForStartupObservers() {
+        let cancellation = ConnectionCancellation()
+        let failure = ConnectionRuntimeFailure(
+            code: "data-plane-failed",
+            message: "engine stopped",
+            taskID: ConnectionRuntimeFailure.dataPlaneTaskID,
+            evidence: nil
+        )
+
+        EngineFatalCleanupPolicy.cancelBackgroundDownload(
+            cancellation,
+            fatalFailure: failure
+        ) {}
+
+        XCTAssertTrue(cancellation.isCancelled)
+        XCTAssertEqual(cancellation.fatalFailure?.code, failure.code)
+        XCTAssertEqual(cancellation.fatalFailure?.message, failure.message)
     }
 }
