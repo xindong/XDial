@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -133,7 +134,13 @@ func fetchStrictBytesWithNetworkContext(parent context.Context, rawURL string, m
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, fmt.Errorf("remote fetch failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

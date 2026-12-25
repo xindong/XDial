@@ -2,12 +2,30 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
 )
+
+func TestStrictFetchDoesNotExposeURLQueryOnDialFailure(t *testing.T) {
+	_, err := FetchStrictBytesWithNetworkContext(
+		context.Background(),
+		"https://rules.example.invalid/rules.srs?token=fixture-secret",
+		1024,
+		func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		},
+		func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("simulated timeout")
+		},
+	)
+	if err == nil || strings.Contains(err.Error(), "fixture-secret") || strings.Contains(err.Error(), "rules.srs") {
+		t.Fatalf("strict fetch error leaked URL: %v", err)
+	}
+}
 
 func TestStrictRedirectRejectsUnsafeTarget(t *testing.T) {
 	for _, target := range []string{
