@@ -106,6 +106,9 @@ final class ConnectionTransactionTests: XCTestCase {
 
     func testFailurePointSurvivesRollbackReport() {
         var report = makeReport()
+        let evidence = ConnectionFailureEvidence(
+            underlayCapture: .missingPathUpdate
+        )
         report.updateTask(
             id: "line:tailscale",
             state: .running
@@ -113,7 +116,8 @@ final class ConnectionTransactionTests: XCTestCase {
         report.fail(
             code: "tailscale-egress-unavailable",
             message: "Exit Node 无法承载真实流量",
-            taskID: "line:tailscale"
+            taskID: "line:tailscale",
+            evidence: evidence
         )
         report.setState(.rollingBack)
         report.rollbackSessionTasks(
@@ -127,6 +131,7 @@ final class ConnectionTransactionTests: XCTestCase {
             .failed
         )
         XCTAssertEqual(report.error?.taskID, "line:tailscale")
+        XCTAssertEqual(report.error?.evidence, evidence)
         XCTAssertEqual(
             report.events.map(\.sequence),
             Array(1 ... report.events.count)
