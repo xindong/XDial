@@ -69,6 +69,67 @@ proxies:
 	}
 }
 
+func TestParseClashQuotedPort(t *testing.T) {
+	content := `
+proxies:
+  - name: quoted-port
+    type: ss
+    server: example.com
+    port: "8388"
+    cipher: aes-256-gcm
+    password: secret
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatalf("Parse clash: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one line, got %d", len(r.Lines))
+	}
+	assertLine(t, r.Lines[0], "quoted-port", config.LineTypeShadowsocks, "example.com", 8388)
+}
+
+func TestParseClashInvalidPortSkipsProxy(t *testing.T) {
+	content := `
+proxies:
+  - name: invalid-port
+    type: ss
+    server: example.com
+    port: "eight-eight"
+    cipher: aes-256-gcm
+    password: secret
+`
+	if _, err := Parse("", content, "clash"); err == nil {
+		t.Fatal("expected invalid port to leave no supported proxies")
+	}
+}
+
+func TestParseClashOutOfRangeQuotedPortSkipsProxy(t *testing.T) {
+	content := `
+proxies:
+  - name: out-of-range
+    type: ss
+    server: invalid.example.com
+    port: "65536"
+    cipher: aes-256-gcm
+    password: secret
+  - name: valid
+    type: ss
+    server: valid.example.com
+    port: "8388"
+    cipher: aes-256-gcm
+    password: secret
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatalf("Parse clash: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one valid line, got %d", len(r.Lines))
+	}
+	assertLine(t, r.Lines[0], "valid", config.LineTypeShadowsocks, "valid.example.com", 8388)
+}
+
 func TestParseSurge(t *testing.T) {
 	content := `
 [General]
