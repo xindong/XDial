@@ -61,3 +61,24 @@ enum ConfigurationDataDeletion {
         }
     }
 }
+
+enum SystemDataDeletion {
+    static var paths: [String] {
+        let supportPath = "/Library/Application Support/"
+            + XDialBuildIdentity.applicationSupportDirectoryName
+        let extensionPath = "/private/var/root/Library/Group Containers/"
+            + XDialBuildIdentity.appGroupIdentifier + "/NetworkExtension"
+        return [supportPath, extensionPath, XDialBuildIdentity.engineRuntimePath,
+                XDialBuildIdentity.daemonLogPath, XDialBuildIdentity.daemonSocketPath]
+    }
+
+    static func run(runAdminShell: (String) -> Bool) throws {
+        let shell = paths.map { "'\($0)'" }.joined(separator: " ")
+        guard runAdminShell("rm -rf \(shell)") else {
+            throw NSError(domain: "XDial", code: 4, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "删除 XDial 配置、密码和扩展状态失败（用户取消授权或权限不足），已停止卸载"
+            ])
+        }
+    }
+}
