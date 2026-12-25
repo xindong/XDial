@@ -152,12 +152,16 @@ final class MobileIntentHost: XDialIntentHosting {
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        // 关闭针对连接意图。即使系统正在断开隧道，也要取消已启用或正在保存的接管。
-        if app.hasFormalTunnel || app.systemOnDemandState == .active || app.isArmingOnDemand
-            || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
+        let hasFormalConnection = app.hasFormalTunnel || app.systemOnDemandState == .active
+            || app.isArmingOnDemand || app.engine.status == "connecting"
+            || app.engine.status == "reconnecting" || app.hasPendingAutomaticReconnect
+        if hasFormalConnection || app.tailscaleSetupLineID == nil {
+            // Always use the manual disconnect transaction when a formal tunnel
+            // is active, and when no setup is running. This also clears a retry
+            // queued while the engine already reports disconnected.
             app.disconnect()
             _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
-        } else if app.tailscaleSetupLineID != nil {
+        } else {
             await withCheckedContinuation { continuation in
                 app.finishTailscaleSetup { continuation.resume() }
             }
@@ -168,18 +172,25 @@ final class MobileIntentHost: XDialIntentHosting {
         guard let scenario = app.profile.scenarios.first(where: { $0.id == id }) else {
             throw XDialIntentError.failed(app.tr("场景已不存在。", "The scenario no longer exists."))
         }
-        if app.profile.activeScenarioID == id { return }
         await app.refreshTunnelProfileStatusAndWait()
-        guard app.canMutateConfiguration else {
-            throw XDialIntentError.failed(app.tr(
-                "XDial 连接中，请先断开再切换到「\(scenario.name)」。",
-                "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
-            ))
+        if app.profile.activeScenarioID != id {
+            guard app.canMutateConfiguration else {
+                throw XDialIntentError.failed(app.tr(
+                    "XDial 连接中，请先断开再切换到「\(scenario.name)」。",
+                    "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
+                ))
+            }
+            guard app.selectScenario(id) else {
+                throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
+            }
         }
-        app.profile.activeScenarioID = id
-        guard app.save() else {
-            throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
+        // Shortcuts are explicit manual choices. Apply the same policy update
+        // as the home screen so the extension observes the change immediately.
+        if ScenarioAutoPilot.isAutoEnabled {
+            ScenarioAutoPilot.disableAutomaticSelection()
+            app.cloudPreferencesDidChange()
         }
+        app.updateScenarioAutoPolicy()
     }
 
     // MARK: Helpers

@@ -25,7 +25,7 @@ func TestAndroidRefreshPreservesCacheOnFailureAndCancellation(t *testing.T) {
 			defer cancel()
 			current := true
 			calls := 0
-			result := refreshAndroidRuleCopies(ctx, []pendingNERuleSetRefresh{{LocalPath: path, InputFormat: "source", StoredFormat: "source", FetchLineID: "specified"}}, func(item pendingNERuleSetRefresh) ([]byte, error) {
+			result := refreshAndroidRuleCopies(ctx, []pendingNERuleSetRefresh{{RuleSetID: "stale", LocalPath: path, InputFormat: "source", StoredFormat: "source", FetchLineID: "specified"}}, func(item pendingNERuleSetRefresh) ([]byte, error) {
 				calls++
 				if item.FetchLineID != "specified" {
 					t.Fatal("changed acquisition Line")
@@ -48,6 +48,9 @@ func TestAndroidRefreshPreservesCacheOnFailureAndCancellation(t *testing.T) {
 			}
 			if calls != 1 || result.Updated != 0 || result.Failed+result.Deferred != 1 {
 				t.Fatal(result, calls)
+			}
+			if len(result.Expired) != 1 || result.Expired[0] != "stale" {
+				t.Fatalf("stale rule was not exposed: %+v", result)
 			}
 		})
 	}

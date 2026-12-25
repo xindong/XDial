@@ -846,6 +846,13 @@ final class AppState: ObservableObject {
         !isBusy && !hasActiveTunnel && isConnectionConfigured
     }
 
+    /// A delayed foreground retry is still a formal connection transaction.
+    /// Disconnect intents must cancel it even while an independent Tailscale
+    /// setup is holding the setup line.
+    var hasPendingAutomaticReconnect: Bool {
+        autoReconnectTask != nil
+    }
+
     /// 当前数据面只有一个 AnyConnect bridge；一个场景可以多处引用同一线路，
     /// 但不能同时引用不同的 AnyConnect 线路，否则所有 tag 会被折叠到错误凭据上。
     var activeAnyConnectLineIDs: Set<String> {
