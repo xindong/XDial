@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -109,28 +110,43 @@ func fetchStrictBytesWithNetworkContext(parent context.Context, rawURL string, m
 		Timeout:       30 * time.Second,
 		CheckRedirect: strictRedirectPolicy,
 	}
-	if source {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if err := strictRedirectPolicy(req, via); err != nil {
-				return err
-			}
-			return ValidateProfileSourceURL(req.URL.String())
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := strictRedirectPolicy(req, via); err != nil {
+			return err
 		}
+		return ValidateProfileSourceURL(req.URL.String())
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	if err := validateStrictRemoteURL(rawURL); err != nil {
 		return nil, err
 	}
-	if source {
-		if err := ValidateProfileSourceURL(rawURL); err != nil {
-			return nil, err
-		}
+	if err := ValidateProfileSourceURL(rawURL); err != nil {
+		return nil, err
 	}
-	content, err := fetchWithClientLimit(ctx, rawURL, client, maxBytes)
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("remote content exceeds allowed size")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("remote content exceeds allowed size")
+	}
+	content := string(body)
 	return []byte(content), nil
 }
 

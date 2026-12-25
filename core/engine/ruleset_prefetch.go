@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/subscription"
+	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
 	"golang.org/x/net/proxy"
@@ -413,33 +415,74 @@ func downloadRuleSetWithRefreshClient(ctx context.Context, client *http.Client, 
 // authenticated acquisition SOCKS route. This prevents a hostname with a
 // mixed DNS answer from falling back to Direct or dialing an unapproved IP.
 func downloadRuleSetThroughProxy(ctx context.Context, dialer proxy.Dialer, rawURL, format string) ([]byte, error) {
-	lookup := net.DefaultResolver.LookupNetIP
+	lookup := func(lookupCtx context.Context, _, host string) ([]netip.Addr, error) {
+		return lookupRuleSetHostThroughProxy(lookupCtx, dialer, host)
+	}
 	dial := func(dialCtx context.Context, network, address string) (net.Conn, error) {
-		if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
-			return contextDialer.DialContext(dialCtx, network, address)
-		}
-		result := make(chan struct {
-			conn net.Conn
-			err  error
-		}, 1)
-		go func() {
-			conn, err := dialer.Dial(network, address)
-			result <- struct {
-				conn net.Conn
-				err  error
-			}{conn, err}
-		}()
-		select {
-		case <-dialCtx.Done():
-			return nil, dialCtx.Err()
-		case outcome := <-result:
-			return outcome.conn, outcome.err
-		}
+		return dialProxyContext(dialCtx, dialer, network, address)
 	}
 	if format == "source" {
 		return subscription.FetchProfileSourceBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
 	}
 	return subscription.FetchStrictBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+}
+
+func dialProxyContext(ctx context.Context, dialer proxy.Dialer, network, address string) (net.Conn, error) {
+	if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+		return contextDialer.DialContext(ctx, network, address)
+	}
+	result := make(chan struct {
+		conn net.Conn
+		err  error
+	}, 1)
+	go func() {
+		conn, err := dialer.Dial(network, address)
+		result <- struct {
+			conn net.Conn
+			err  error
+		}{conn, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case outcome := <-result:
+		return outcome.conn, outcome.err
+	}
+}
+
+// lookupRuleSetHostThroughProxy resolves the download host through the same
+// authenticated SOCKS acquisition route. The temporary sing-box session owns
+// the route, so DNS packets never use the Underlay resolver during cold start.
+func lookupRuleSetHostThroughProxy(ctx context.Context, dialer proxy.Dialer, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip}, nil
+	}
+	var addresses []netip.Addr
+	for _, qtype := range []uint16{mdns.TypeA, mdns.TypeAAAA} {
+		msg := new(mdns.Msg)
+		msg.SetQuestion(mdns.Fqdn(host), qtype)
+		conn, err := dialProxyContext(ctx, dialer, "tcp", "1.1.1.1:53")
+		if err != nil {
+			return nil, err
+		}
+		response, _, exchangeErr := (&mdns.Client{}).ExchangeWithConnContext(ctx, msg, &mdns.Conn{Conn: conn})
+		_ = conn.Close()
+		if exchangeErr != nil {
+			return nil, exchangeErr
+		}
+		for _, answer := range response.Answer {
+			switch record := answer.(type) {
+			case *mdns.A:
+				addresses = append(addresses, netip.MustParseAddr(record.A.String()))
+			case *mdns.AAAA:
+				addresses = append(addresses, netip.MustParseAddr(record.AAAA.String()))
+			}
+		}
+	}
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("remote host could not be resolved")
+	}
+	return addresses, nil
 }
 
 func validateRuleSetContent(content []byte, format string) error {

@@ -540,6 +540,8 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 	if len(tasks) == 0 {
 		return nil
 	}
+	workCtx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
+	defer cancel()
 	deadline := time.NewTimer(ruleSetFetchTimeout)
 	defer deadline.Stop()
 	var lastErr error
@@ -547,7 +549,7 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 	for {
 		next := make([]ruleSetRefreshTask, 0, len(pending))
 		for _, task := range pending {
-			if err := e.refreshRuleSet(ctx, port, task, credentials[task.ruleSetID]); err != nil {
+			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID]); err != nil {
 				lastErr = err
 				next = append(next, task)
 			}
@@ -557,8 +559,8 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		}
 		pending = next
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-workCtx.Done():
+			return workCtx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("规则刷新失败: %s", ruleSetRefreshErrorCategory(lastErr))
 		case <-time.After(250 * time.Millisecond):
