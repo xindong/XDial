@@ -21,6 +21,13 @@ func (l *Libbox) StartAndroidSession(profileJSON, configJSON string, resolver An
 		return err
 	}
 	line := profile.ActiveVPNLine()
+	planVPNID, err := config.ActiveVPNLineID(plan)
+	if err != nil {
+		return err
+	}
+	if (line == nil) != (planVPNID == "") || (line != nil && line.ID != planVPNID) {
+		return fmt.Errorf("active AnyConnect line does not match connection plan: profile=%q plan=%q", lineID(line), planVPNID)
+	}
 	tail, err := config.ActiveTailscaleLine(profile)
 	if err != nil {
 		return err
@@ -60,6 +67,13 @@ func (l *Libbox) StartAndroidSession(profileJSON, configJSON string, resolver An
 		return err
 	}
 	return l.coldStart(configJSON, vpn, identity, tailID, tailIdentity, g)
+}
+
+func lineID(line *config.Line) string {
+	if line == nil {
+		return ""
+	}
+	return line.ID
 }
 
 func (l *Libbox) StartAndroidSessionResult(profileJSON, configJSON string, resolver AndroidServerResolver) *StartupResult {

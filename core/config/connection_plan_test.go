@@ -129,6 +129,46 @@ func TestBuildConnectionPlanReportsDisabledBindingWithoutPreparingIt(t *testing.
 	}
 }
 
+func TestActiveVPNLineMatchesEffectivePlanTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ruleEnabled   bool
+		defaultLineID string
+		wantLineID    string
+	}{
+		{name: "enabled rule default direct", ruleEnabled: true, defaultLineID: "direct", wantLineID: "corp"},
+		{name: "disabled rule default direct", ruleEnabled: false, defaultLineID: "direct", wantLineID: ""},
+		{name: "enabled rule default vpn", ruleEnabled: true, defaultLineID: "corp", wantLineID: "corp"},
+		{name: "disabled rule default vpn", ruleEnabled: false, defaultLineID: "corp", wantLineID: "corp"},
+		{name: "disabled rule default other vpn", ruleEnabled: false, defaultLineID: "other-vpn", wantLineID: "other-vpn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := invBaseProfile()
+			profile.RuleSets[0].Enabled = tc.ruleEnabled
+			profile.Scenarios[0].DefaultLineID = tc.defaultLineID
+			if tc.defaultLineID == "other-vpn" {
+				profile.Lines = append(profile.Lines, Line{ID: "other-vpn", Name: "Other VPN", Type: LineTypeVPN, Enabled: true})
+			}
+			plan, err := BuildConnectionPlan(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			planID, err := ActiveVPNLineID(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := profile.ActiveVPNLine()
+			got := ""
+			if line != nil {
+				got = line.ID
+			}
+			if got != tc.wantLineID || planID != tc.wantLineID {
+				t.Fatalf("ActiveVPNLine=%q, plan=%q, want %q", got, planID, tc.wantLineID)
+			}
+		})
+	}
+}
+
 func TestBuildConnectionPlanIncludesDynamicTailscaleAndGeneratedSubscriptionRuleSet(t *testing.T) {
 	profile := invBaseProfile()
 	profile.Lines = append(profile.Lines, invTailscaleLine())

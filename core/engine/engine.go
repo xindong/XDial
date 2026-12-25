@@ -244,8 +244,16 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		return fmt.Errorf("Underlay 不兼容: %w", err)
 	}
 	slog.Info("captured system Underlay", "interface", underlayInterface)
+	plan, err := config.BuildConnectionPlan(profile)
+	if err != nil {
+		return err
+	}
 
 	vpnLine := profile.ActiveVPNLine()
+	planVPNID, err := config.ActiveVPNLineID(plan)
+	if (vpnLine == nil) != (planVPNID == "") || (vpnLine != nil && vpnLine.ID != planVPNID) {
+		return fmt.Errorf("active AnyConnect line does not match connection plan: profile=%q plan=%q", engineLineID(vpnLine), planVPNID)
+	}
 	var bridge *VPNBridge
 	var socksAddr string
 	var vpnServerIP string
@@ -412,6 +420,13 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		go e.monitorVPN(closeCh)
 	}
 	return nil
+}
+
+func engineLineID(line *config.Line) string {
+	if line == nil {
+		return ""
+	}
+	return line.ID
 }
 
 func (e *Engine) snapshotDataPlaneUnderlay(ctx context.Context) (string, error) {

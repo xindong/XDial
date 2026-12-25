@@ -330,15 +330,11 @@ func (p *Profile) ActiveVPNLine() *Line {
 	if scenario == nil {
 		return nil
 	}
-	for _, binding := range scenario.Bindings {
-		line := p.FindLine(binding.LineID)
-		if line != nil && line.Enabled && line.Type == LineTypeVPN {
-			return line
+	ids := effectiveActiveVPNLineIDs(p, scenario)
+	for index := range p.Lines {
+		if ids[p.Lines[index].ID] {
+			return &p.Lines[index]
 		}
-	}
-	line := p.FindLine(scenario.DefaultLineID)
-	if line != nil && line.Enabled && line.Type == LineTypeVPN {
-		return line
 	}
 	return nil
 }
