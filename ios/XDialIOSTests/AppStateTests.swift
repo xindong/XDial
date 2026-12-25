@@ -883,7 +883,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(app.canConnect)
     }
 
-    func testConnectedTunnelCanConfigureDifferentInactiveTailscaleLine() {
+    func testConnectedTunnelCanConfigureDifferentInactiveTailscaleLine() async {
         let engine = RuntimeSpyEngine()
         let manager = RuntimeSpyManager(engine: engine)
         let setupRuntime = TailscaleSetupRuntimeSpy()
@@ -931,11 +931,18 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.stopCallCount, 0)
         XCTAssertTrue(manager.systemOnDemandSetupSuspensions.isEmpty)
 
+        try? await MobileIntentHost(app: app).disconnect()
+
+        XCTAssertFalse(app.isConnected)
+        XCTAssertEqual(manager.stopCallCount, 1)
+        XCTAssertTrue(app.isTailscaleSetupActive)
+        XCTAssertNotNil(app.tailscaleSetupLineID)
+
         app.finishTailscaleSetup()
 
-        XCTAssertTrue(app.isConnected)
+        XCTAssertFalse(app.isConnected)
         XCTAssertNil(app.tailscaleSetupLineID)
-        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.stopCallCount, 1)
     }
 
     func testTailscaleSetupStatusAndLoginUseLocalRuntime() {
@@ -1653,7 +1660,7 @@ final class AppStateTests: XCTestCase {
 
         engine.setStatus("disconnected")
         try? await Task.sleep(for: .milliseconds(100))
-        app.disconnect()
+        try? await MobileIntentHost(app: app).disconnect()
         try? await Task.sleep(for: .milliseconds(2_300))
 
         XCTAssertEqual(manager.startCallCount, 1)

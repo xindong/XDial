@@ -152,17 +152,20 @@ final class MobileIntentHost: XDialIntentHosting {
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        if app.tailscaleSetupLineID != nil {
+        let hasFormalConnection = app.hasFormalTunnel || app.systemOnDemandState == .active
+            || app.isArmingOnDemand || app.engine.status == "connecting"
+            || app.engine.status == "reconnecting"
+        if hasFormalConnection || app.tailscaleSetupLineID == nil {
+            // Always use the manual disconnect transaction when a formal tunnel
+            // is active, and when no setup is running. This also clears a retry
+            // queued while the engine already reports disconnected.
+            app.disconnect()
+            _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
+        } else {
             await withCheckedContinuation { continuation in
                 app.finishTailscaleSetup { continuation.resume() }
             }
-            return
         }
-        // Always use the manual disconnect transaction. A retry can be queued
-        // while the engine already reports disconnected, and this also clears
-        // the connection intent that would otherwise launch it later.
-        app.disconnect()
-        _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
     }
 
     func activateScenario(id: String) async throws {
