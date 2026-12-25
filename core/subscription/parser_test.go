@@ -121,6 +121,23 @@ FINAL,Auto
 	}
 }
 
+func TestParseSurgeQuotedPasswordWithComma(t *testing.T) {
+	content := `
+[Proxy]
+Quoted = ss, example.com, 8388, encrypt-method=aes-256-gcm, password="part one,part two"
+`
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatalf("Parse surge: %v", err)
+	}
+	if len(r.Lines) != 1 {
+		t.Fatalf("expected one line, got %d", len(r.Lines))
+	}
+	if got := r.Lines[0].SSPass; got != "part one,part two" {
+		t.Fatalf("password = %q, want %q", got, "part one,part two")
+	}
+}
+
 func TestParseBase64(t *testing.T) {
 	lines := "ss://YWVzLTI1Ni1nY206c2VjcmV0MTIz@jp.example.com:8388#JP-SS\n" +
 		"trojan://trojanpass@hk.example.com:443?sni=hk.example.com#HK-Trojan\n"
