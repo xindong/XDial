@@ -1171,12 +1171,12 @@ func (l *Libbox) refreshRuleSet(refreshJSON string, expectedGeneration uint64) e
 	if _, err := validateNERuleSet(content, refresh.StoredFormat, maxNERuleSetBytes); err != nil {
 		return fmt.Errorf("rule-set refresh content is invalid")
 	}
-	if refresh.TotalBytes > 0 {
+	if total := ruleSetCacheDirectoryTotal(cleanPath); total > 0 {
 		oldSize := int64(0)
 		if info, statErr := os.Stat(cleanPath); statErr == nil {
 			oldSize = info.Size()
 		}
-		if refresh.TotalBytes-oldSize+int64(len(content)) > maxNERuleSetBytes {
+		if total-oldSize+int64(len(content)) > maxNERuleSetBytes {
 			return fmt.Errorf("remote rule sets exceed the total size limit")
 		}
 	}

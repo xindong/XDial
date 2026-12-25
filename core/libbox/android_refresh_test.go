@@ -56,15 +56,16 @@ func TestAndroidRefreshPreservesCacheOnFailureAndCancellation(t *testing.T) {
 
 func TestAndroidRefreshPreservesCacheWhenScenarioTotalExceedsQuota(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rules.json")
-	old := []byte(`{"version":3,"rules":[{"domain":["old.invalid"]}]}`)
+	paddedRule := func(size int, marker string) []byte {
+		prefix := `{"version":3,"rules":[{"domain":["` + marker
+		suffix := `"]}]}`
+		return []byte(prefix + strings.Repeat("a", size-len(prefix)-len(suffix)) + suffix)
+	}
+	old := paddedRule(450_000, "old-")
 	if err := writeNERuleSetCache(path, old); err != nil {
 		t.Fatal(err)
 	}
-	oldSize := int64(450_000)
-	if err := os.Truncate(path, oldSize); err != nil {
-		t.Fatal(err)
-	}
-	newContent := []byte(`{"version":3,"rules":[{"domain":["` + strings.Repeat("a", 700_000) + `"]}]}`)
+	newContent := paddedRule(700_000, "new-")
 	result := refreshAndroidRuleCopiesWithBudget(context.Background(), []pendingNERuleSetRefresh{{LocalPath: path, InputFormat: "source", StoredFormat: "source"}}, func(pendingNERuleSetRefresh) ([]byte, error) {
 		return newContent, nil
 	}, func() bool { return true }, 900_000)
@@ -72,7 +73,7 @@ func TestAndroidRefreshPreservesCacheWhenScenarioTotalExceedsQuota(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Updated != 0 || result.Failed != 1 || string(stored) != string(old[:]) && len(stored) != int(oldSize) {
+	if result.Updated != 0 || result.Failed != 1 || string(stored) != string(old) {
 		t.Fatalf("quota failure overwrote cache: result=%+v size=%d", result, len(stored))
 	}
 }

@@ -145,6 +145,7 @@ final class EmbeddedSingBoxRuntime {
             let storedFormat: String
             let outboundTag: String
             let resolverTag: String
+            let totalBytes: Int64?
 
             enum CodingKeys: String, CodingKey {
                 case ruleSetID = "rule_set_id"
@@ -154,6 +155,7 @@ final class EmbeddedSingBoxRuntime {
                 case storedFormat = "stored_format"
                 case outboundTag = "outbound_tag"
                 case resolverTag = "resolver_tag"
+                case totalBytes = "total_bytes"
             }
         }
 

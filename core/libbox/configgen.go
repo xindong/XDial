@@ -1678,29 +1678,10 @@ func materializeNERuleSetsWithFetchForRule(profile *config.Profile, basePath str
 // validated caches used by this active Scenario. Refreshes must reserve the
 // whole Scenario budget, including entries that are not stale.
 func activeNERuleSetCacheTotal(profile *config.Profile, basePath string) int64 {
-	scenario := profile.ActiveScenario()
-	if scenario == nil {
+	if profile == nil || profile.ActiveScenario() == nil {
 		return 0
 	}
-	var total int64
-	seen := make(map[string]bool)
-	for _, binding := range scenario.Bindings {
-		rule := profile.FindRuleSet(binding.RuleSetID)
-		if rule == nil || !rule.Enabled || rule.Type != config.RuleSetTypeURL || seen[rule.ID] {
-			continue
-		}
-		seen[rule.ID] = true
-		format := neRuleSetFormat(rule)
-		stored := format
-		if stored == "text" {
-			stored = "source"
-		}
-		path := neRuleSetCachePath(filepath.Join(basePath, "xdial-rule-sets"), "profile", rule.ID, rule.URL, format, stored)
-		if _, _, info, err := readValidatedNERuleSet(path, stored, maxNERuleSetBytes); err == nil {
-			total += info.Size()
-		}
-	}
-	return total
+	return ruleSetCacheDirectoryTotal(filepath.Join(basePath, "xdial-rule-sets"))
 }
 
 // loadOrFetchNERuleSet is the cold-cache primitive. Warm-cache startup is handled
