@@ -3275,13 +3275,28 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         startWatchdogTask?.cancel()
         startWatchdogTask = nil
         let snapshot = TunnelDiagnosticFormatter.persistedSnapshot(matchingAttemptID: attemptID)
-        if !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: snapshot?["stage"] as? String) {
+        let startupStage = snapshot?["stage"] as? String
+        if !OnDemandStartEnvelopeFailurePolicy.isTransient(stage: startupStage) {
             engine?.suppressNextAutomaticReconnect()
+        }
+        if OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: pendingOnDemandEnvelope?.isValid == true,
+            startupStage: startupStage
+        ) {
+            clearPendingStartEnvelope()
         }
         let diagnostics = snapshot.flatMap { TunnelDiagnosticFormatter.summary($0) }
         let message = "连接启动失败"
         engine?.lastError = diagnostics.map { "\(message)\n诊断：\($0)" } ?? message
         appLog("TunnelManager.start: asynchronous failure diagnostics=\(diagnostics ?? "unavailable")")
+    }
+
+    private func clearPendingStartEnvelope() {
+        pendingOnDemandEnvelope = nil
+        _ = OnDemandStartEnvelopeStore.clear()
+        #if os(iOS)
+        pendingSystemSettingsStart.clear()
+        #endif
     }
 
     // MARK: - Start / Stop (TunnelManaging)
@@ -3423,6 +3438,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 case .failure(let error):
                     manager.recordTimeline("config_generated", result: .failed, ms: generationMS,
                                            detail: error.localizedDescription)
+                    manager.clearPendingStartEnvelope()
                     manager.engine?.applySystemStatus("disconnected")
                     manager.finishStartOperation(operationID, result: .failure(error))
                 case .success(let session):
@@ -3634,6 +3650,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 guard self.isCurrentStartOperation(operationID) else { return }
                 switch result {
                 case .failure(let error):
+                    self.clearPendingStartEnvelope()
                     self.engine?.applySystemStatus("disconnected")
                     self.finishStartOperation(operationID, result: .failure(error))
                 case .success:

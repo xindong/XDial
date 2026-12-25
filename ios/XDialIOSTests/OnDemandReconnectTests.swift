@@ -220,6 +220,21 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertTrue(decoded.isValid)
     }
 
+    func testAsyncFailureClearsPendingPackageOnlyForTerminalStages() {
+        XCTAssertTrue(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: true,
+            startupStage: "engine_failed"
+        ))
+        XCTAssertFalse(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: true,
+            startupStage: "engine_network_unavailable"
+        ))
+        XCTAssertFalse(OnDemandStartEnvelopeFailurePolicy.shouldClearPendingEnvelopeAfterAsyncFailure(
+            hasPendingEnvelope: false,
+            startupStage: "engine_failed"
+        ))
+    }
+
     func testNonemptySystemOptionsDoNotMasqueradeAsManualStart() {
         XCTAssertFalse(OnDemandManualStartContract.isComplete(
             configJSON: nil,
