@@ -551,7 +551,11 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		for _, task := range pending {
 			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID]); err != nil {
 				lastErr = err
-				next = append(next, task)
+				if isTransientRuleSetRefreshError(err) {
+					next = append(next, task)
+				} else {
+					return err
+				}
 			}
 		}
 		if len(next) == 0 {
@@ -566,6 +570,22 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+func isTransientRuleSetRefreshError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	message := err.Error()
+	for _, permanent := range []string{
+		"remote address", "invalid source", "HTTP 4", "HTTP 5",
+		"remote content exceeds", "内容为空", "超过 ", "SRS", "rule set",
+	} {
+		if strings.Contains(message, permanent) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefreshTask, cred ruleSetRefreshCredential) error {
