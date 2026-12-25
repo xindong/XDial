@@ -16,9 +16,10 @@ const maxRemoteContentBytes int64 = 10 * 1024 * 1024
 var remoteHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type ParseResult struct {
-	Lines       []config.Line             `json:"lines"`
-	ProxyGroups []config.ProxyGroup       `json:"proxy_groups,omitempty"`
-	Rules       []config.SubscriptionRule `json:"rules,omitempty"`
+	Lines          []config.Line             `json:"lines"`
+	ProxyGroups    []config.ProxyGroup       `json:"proxy_groups,omitempty"`
+	Rules          []config.SubscriptionRule `json:"rules,omitempty"`
+	ImportWarnings []config.SubscriptionRule `json:"import_warnings,omitempty"`
 }
 
 func Parse(url, content, format string) (*ParseResult, error) {
@@ -50,11 +51,7 @@ func Parse(url, content, format string) (*ParseResult, error) {
 	case "surge":
 		return parseSurge(content)
 	case "base64":
-		lines, err := parseBase64(content)
-		if err != nil {
-			return nil, err
-		}
-		return &ParseResult{Lines: lines}, nil
+		return parseBase64(content)
 	default:
 		return nil, fmt.Errorf("unknown format: %s", format)
 	}

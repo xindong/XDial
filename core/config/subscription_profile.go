@@ -9,8 +9,11 @@ import (
 
 // ImportSubscriptionProfile promotes subscription resources into the Profile.
 // There is no subscription target left in the resulting Scenario.
-func ImportSubscriptionProfile(namespace string, lines []Line, groups []ProxyGroup, rules []SubscriptionRule, nodesOnly bool) (*Profile, error) {
+func ImportSubscriptionProfile(namespace string, lines []Line, groups []ProxyGroup, rules []SubscriptionRule, nodesOnly bool, importWarnings ...[]SubscriptionRule) (*Profile, error) {
 	profile := &Profile{ID: namespace, Lines: []Line{{ID: "direct", Name: "直连", Type: LineTypeDirect, Enabled: true}}}
+	if len(importWarnings) > 0 {
+		profile.ImportWarnings = append(profile.ImportWarnings, importWarnings[0]...)
+	}
 	tags := map[string]string{"DIRECT": "direct"}
 	var members []string
 	var disabledAnyTLSTFO int

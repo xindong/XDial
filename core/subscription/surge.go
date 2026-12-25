@@ -18,10 +18,17 @@ func parseSurge(content string) (*ParseResult, error) {
 	}
 
 	var results []config.Line
-	for _, line := range proxyLines {
+	var warnings []config.SubscriptionRule
+	for index, line := range proxyLines {
 		ln, ok := surgeLineToLine(line)
 		if ok {
 			results = append(results, ln)
+		} else {
+			name := strings.TrimSpace(strings.SplitN(line, "=", 2)[0])
+			if !strings.Contains(line, "=") || name == "" || strings.Contains(name, "://") {
+				name = fmt.Sprintf("line %d", index+1)
+			}
+			warnings = append(warnings, unsupportedProxyWarning(name, "surge-proxy"))
 		}
 	}
 	if len(results) == 0 {
@@ -44,7 +51,7 @@ func parseSurge(content string) (*ParseResult, error) {
 		}
 	}
 
-	return &ParseResult{Lines: results, ProxyGroups: groups, Rules: rules}, nil
+	return &ParseResult{Lines: results, ProxyGroups: groups, Rules: rules, ImportWarnings: warnings}, nil
 }
 
 func extractSurgeSections(lines []string) map[string][]string {
@@ -199,6 +206,13 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		base.SSPort = portNum
 		base.SSMethod = kvs["encrypt-method"]
 		base.SSPass = kvs["password"]
+		if plugin := kvs["plugin"]; plugin != "" {
+			name, options, ok := normalizeSSPlugin(plugin, kvs["plugin-opts"])
+			if !ok {
+				return config.Line{}, false
+			}
+			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
+		}
 		return base, true
 
 	case "vmess":
@@ -212,6 +226,7 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		base.TFO = kvs["tfo"] == "true"
 		// Surge's udp-relay enables UDP for the node. It is not sing-box's
 		// udp_over_tcp transport and must not be translated to that option.
+		base.NativeOptions = surgeVMessNativeOptions(kvs)
 		return base, true
 
 	case "trojan":
@@ -225,6 +240,7 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		}
 		base.TrojanSNI = sni
 		base.TFO = kvs["tfo"] == "true"
+		base.NativeOptions = surgeTrojanNativeOptions(kvs)
 		return base, true
 
 	case "anytls":
@@ -294,6 +310,62 @@ func surgeLineToLine(line string) (config.Line, bool) {
 	default:
 		return config.Line{}, false
 	}
+}
+
+func surgeVMessNativeOptions(kvs map[string]string) []byte {
+	options := map[string]interface{}{}
+	if kvs["tls"] == "true" {
+		tls := map[string]interface{}{"enabled": true}
+		if kvs["sni"] != "" {
+			tls["server_name"] = kvs["sni"]
+		}
+		if kvs["skip-cert-verify"] == "true" {
+			tls["insecure"] = true
+		}
+		options["tls"] = tls
+	}
+	if kvs["network"] == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if kvs["ws-path"] != "" {
+			transport["path"] = kvs["ws-path"]
+		}
+		if headers := surgeWSHeaders(kvs["ws-headers"]); len(headers) > 0 {
+			transport["headers"] = headers
+		}
+		options["transport"] = transport
+	} else if kvs["network"] == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if kvs["grpc-service-name"] != "" {
+			transport["service_name"] = kvs["grpc-service-name"]
+		}
+		options["transport"] = transport
+	}
+	return marshalNativeOptions(options)
+}
+
+func surgeTrojanNativeOptions(kvs map[string]string) []byte {
+	if kvs["network"] != "ws" {
+		return nil
+	}
+	transport := map[string]interface{}{"type": "ws"}
+	if kvs["ws-path"] != "" {
+		transport["path"] = kvs["ws-path"]
+	}
+	if headers := surgeWSHeaders(kvs["ws-headers"]); len(headers) > 0 {
+		transport["headers"] = headers
+	}
+	return marshalNativeOptions(map[string]interface{}{"transport": transport})
+}
+
+func surgeWSHeaders(value string) map[string]string {
+	result := map[string]string{}
+	for _, entry := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '|' }) {
+		key, val, ok := strings.Cut(strings.TrimSpace(entry), ":")
+		if ok && strings.TrimSpace(key) != "" {
+			result[strings.TrimSpace(key)] = strings.TrimSpace(val)
+		}
+	}
+	return result
 }
 
 // splitSurgeFields separates comma-delimited fields while preserving commas

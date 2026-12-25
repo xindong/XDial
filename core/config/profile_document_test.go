@@ -82,6 +82,36 @@ func TestProfileDocumentRoundTripAndStableRefreshIDs(t *testing.T) {
 	}
 }
 
+func TestProfileDocumentRoundTripsShadowsocksPluginOptions(t *testing.T) {
+	input := `{"outbounds":[{"type":"shadowsocks","tag":"edge","server":"192.0.2.20","server_port":443,"method":"aes-128-gcm","password":"test-only","plugin":"obfs-local","plugin_opts":"obfs=http;obfs-host=cdn.example"}],"route":{"final":"edge"}}`
+	profile, err := ImportProfileDocument([]byte(input), "plugin-source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := profile.FindLine(profile.Scenarios[0].DefaultLineID)
+	if line == nil || !strings.Contains(string(line.NativeOptions), `"plugin_opts"`) {
+		t.Fatalf("plugin options were not retained: %+v", line)
+	}
+	encoded, err := ExportProfileDocument(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := ImportProfileDocument(encoded, "plugin-copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outbound := LineOutbound(copy.FindLine(copy.Scenarios[0].DefaultLineID)); outbound["plugin"] != "obfs-local" {
+		t.Fatalf("plugin was not restored: %+v", outbound)
+	}
+}
+
+func TestProfileDocumentRejectsUnsafeShadowsocksPluginOnDraftImport(t *testing.T) {
+	input := `{"outbounds":[{"type":"shadowsocks","tag":"edge","server":"192.0.2.20","server_port":443,"method":"aes-128-gcm","password":"test-only","plugin":"obfs-local","plugin_opts":"cert=/tmp/client.crt"}],"route":{"final":"edge"},"xdial":{"requires_input":true,"schema_version":1}}`
+	if _, err := ImportProfileDocument([]byte(input), "plugin-unsafe"); err == nil {
+		t.Fatal("unsafe plugin certificate path accepted in draft import")
+	}
+}
+
 func TestNativeResourcesFingerprintTracksMemberAndProfile(t *testing.T) {
 	profile, err := ImportProfileDocument([]byte(profileDocumentFixture), "company")
 	if err != nil {

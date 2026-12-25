@@ -69,6 +69,153 @@ proxies:
 	}
 }
 
+func TestParseClashPreservesTransportTLSAndUnsupportedWarnings(t *testing.T) {
+	content := `proxies:
+  - name: ws-vmess
+    type: vmess
+    server: vmess.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000001
+    tls: true
+    servername: edge.example.com
+    network: ws
+    ws-opts:
+      path: /socket
+      headers:
+        Host: cdn.example.com
+  - name: grpc-vmess
+    type: vmess
+    server: grpc.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000002
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tunnel
+  - name: ws-trojan
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: secret
+    network: ws
+    ws-opts:
+      path: /trojan
+  - name: unsupported
+    type: vless
+    server: vless.example.com
+    port: 443
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 3 || len(r.ImportWarnings) != 1 {
+		t.Fatalf("lines=%d warnings=%d", len(r.Lines), len(r.ImportWarnings))
+	}
+	var options map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &options); err != nil {
+		t.Fatal(err)
+	}
+	if options["transport"].(map[string]interface{})["type"] != "ws" {
+		t.Fatalf("options=%v", options)
+	}
+	if options["tls"].(map[string]interface{})["server_name"] != "edge.example.com" {
+		t.Fatalf("options=%v", options)
+	}
+	if r.ImportWarnings[0].Value != "unsupported" {
+		t.Fatalf("warning=%+v", r.ImportWarnings[0])
+	}
+}
+
+func TestParseClashPreservesPluginAndTrojanGRPC(t *testing.T) {
+	content := `proxies:
+  - name: ss-plugin
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: cdn.example.com
+  - name: trojan-grpc
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: secret
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tunnel
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ss map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &ss); err != nil {
+		t.Fatal(err)
+	}
+	if ss["plugin"] != "obfs-local" {
+		t.Fatalf("plugin=%v", ss)
+	}
+	if ss["plugin_opts"] != "obfs-host=cdn.example.com;obfs=tls" {
+		t.Fatalf("plugin options=%v", ss)
+	}
+	var trojan map[string]interface{}
+	if err := json.Unmarshal(r.Lines[1].NativeOptions, &trojan); err != nil {
+		t.Fatal(err)
+	}
+	if trojan["transport"].(map[string]interface{})["service_name"] != "tunnel" {
+		t.Fatalf("trojan options=%v", trojan)
+	}
+}
+
+func TestParseClashRejectsUnsafeSSPluginAndEscapesSafeOptions(t *testing.T) {
+	content := `proxies:
+  - name: safe
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts: {mode: http, host: "cdn.example.com;edge"}
+  - name: unsafe
+    type: ss
+    server: ss.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts: {cert: /tmp/client.crt}
+`
+	r, err := Parse("", content, "clash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 1 || r.ImportWarnings[0].Value != "unsafe" {
+		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
+	}
+	var options map[string]interface{}
+	if err := json.Unmarshal(r.Lines[0].NativeOptions, &options); err != nil {
+		t.Fatal(err)
+	}
+	if options["plugin_opts"] != `obfs-host=cdn.example.com\;edge;obfs=http` {
+		t.Fatalf("options=%v", options)
+	}
+}
+
+func TestParseBase64UnsupportedURIWarning(t *testing.T) {
+	content := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:secret")) + "@ss.example.com:443\nvless://opaque-user@vless.example.com:443\nss:method:secret@ss.example.com:443"
+	r, err := Parse("", content, "base64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 1 || len(r.ImportWarnings) != 2 || r.ImportWarnings[0].Value != "vless" || r.ImportWarnings[1].Value != "unsupported" {
+		t.Fatalf("lines=%d warnings=%+v", len(r.Lines), r.ImportWarnings)
+	}
+}
+
 func TestParseSurge(t *testing.T) {
 	content := `
 [General]
@@ -563,5 +710,16 @@ func TestProviderDownloadWindowNoticeIsNotReportedAsMissingNodes(t *testing.T) {
 	_, err := Parse("", "请登录系统网站后台，或开启订阅获取。每次有效 10 分钟。token=must-not-leak", "auto")
 	if err == nil || !strings.Contains(err.Error(), "订阅下载权限") || strings.Contains(err.Error(), "must-not-leak") {
 		t.Fatalf("unexpected provider notice handling: %v", err)
+	}
+}
+
+func TestNormalizeSSPluginBooleanOptions(t *testing.T) {
+	name, options, ok := normalizeSSPlugin("v2ray-plugin", map[string]interface{}{"mux": false, "tls": false})
+	if !ok || name != "v2ray-plugin" || options != "mux=0" {
+		t.Fatalf("false options = %q %q %v", name, options, ok)
+	}
+	_, options, ok = normalizeSSPlugin("v2ray-plugin", map[string]interface{}{"mux": true, "tls": true})
+	if !ok || options != "mux=1;tls=true" {
+		t.Fatalf("true options = %q %v", options, ok)
 	}
 }

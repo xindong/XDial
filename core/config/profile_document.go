@@ -464,7 +464,7 @@ func importDocumentOutbound(raw json.RawMessage, tags map[string]string, allowIn
 	default:
 		return nil, fmt.Errorf("outbound protocol %q is not supported by this build", line.Type)
 	}
-	if err := allowDocumentKeys(fields, "type", "tag", "server", "server_port", "password", "method", "uuid", "alter_id", "tls", "transport", "multiplex", "tcp_fast_open", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session"); err != nil {
+	if err := allowDocumentKeys(fields, "type", "tag", "server", "server_port", "password", "method", "uuid", "alter_id", "tls", "transport", "multiplex", "tcp_fast_open", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "plugin", "plugin_opts"); err != nil {
 		return nil, err
 	}
 	// Preserve native options not exposed by the regular form. Generated editable
@@ -482,6 +482,9 @@ func importDocumentOutbound(raw json.RawMessage, tags map[string]string, allowIn
 		fields["tls"], _ = json.Marshal(tls)
 	}
 	line.NativeOptions, _ = json.Marshal(fields)
+	if err := ValidateNativeLineOptions(line); err != nil {
+		return nil, err
+	}
 	if !allowIncomplete && !lineHasUsableOutbound(line) {
 		return nil, fmt.Errorf("invalid %s outbound credentials or options", line.Type)
 	}

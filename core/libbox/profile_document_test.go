@@ -173,3 +173,15 @@ func TestSubscriptionImportNormalizesAnyTLSTFOAcrossFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactDocumentSecretsRemovesPathTokens(t *testing.T) {
+	value := map[string]interface{}{"transport": map[string]interface{}{"path": "/socket?token=test-only-456&x=1"}, "plugin_opts": "mode=websocket;path=/socket?token=test-only-456"}
+	redactDocumentSecrets(value)
+	encoded, _ := json.Marshal(value)
+	if strings.Contains(string(encoded), "test-only-456") || strings.Contains(string(encoded), "token=") {
+		t.Fatalf("path token leaked: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "x=1") {
+		t.Fatalf("safe query was not preserved: %s", encoded)
+	}
+}

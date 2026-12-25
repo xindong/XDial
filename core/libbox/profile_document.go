@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/sagernet/sing-box/option"
 	sbjson "github.com/sagernet/sing/common/json"
+	"net/url"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -70,7 +71,7 @@ func importProfileDocument(content, format, namespace string, nodesOnly bool, ex
 			err = expand(parsed)
 		}
 		if err == nil {
-			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly)
+			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly, parsed.ImportWarnings)
 		}
 	}
 	if err != nil {
@@ -107,6 +108,18 @@ func redactDocumentSecrets(value interface{}) {
 	case map[string]interface{}:
 		for key, child := range value {
 			lower := strings.ToLower(key)
+			if lower == "path" {
+				if path, ok := child.(string); ok {
+					value[key] = redactPathQuery(path)
+				}
+				continue
+			}
+			if lower == "plugin_opts" {
+				if options, ok := child.(string); ok {
+					value[key] = redactSIP003Options(options)
+				}
+				continue
+			}
 			if strings.Contains(lower, "password") || strings.Contains(lower, "private_key") || strings.Contains(lower, "auth_key") || strings.Contains(lower, "token") || lower == "key" || lower == "key_path" || lower == "certificate" || lower == "certificate_path" || lower == "headers" || lower == "username" || lower == "uuid" || lower == "vmess_uuid" {
 				switch child.(type) {
 				case map[string]interface{}:
@@ -137,6 +150,44 @@ func redactDocumentSecrets(value interface{}) {
 			redactDocumentSecrets(child)
 		}
 	}
+}
+
+func redactPathQuery(path string) string {
+	u, err := url.Parse(path)
+	if err != nil || u.RawQuery == "" {
+		return path
+	}
+	q := u.Query()
+	for _, key := range []string{"token", "password", "pass", "secret", "key", "auth"} {
+		q.Del(key)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func redactSIP003Options(options string) string {
+	parts := strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' })
+	for i, part := range parts {
+		key, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "path") {
+			parts[i] = key + "=" + redactPathQuery(val)
+		}
+	}
+	return strings.Join(parts, ";")
+}
+
+func containsSensitiveSIP003Option(options string) bool {
+	for _, part := range strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' }) {
+		key, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "password", "pass", "secret", "key", "key-path", "cert", "certificate", "cert-path", "token", "username":
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateProfileDocument(profileJSON string) error {
