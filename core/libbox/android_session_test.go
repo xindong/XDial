@@ -59,6 +59,19 @@ func TestAndroidServerWithoutResolverFailsClosed(t *testing.T) {
 	}
 }
 
+func TestAnyConnectSessionLeaseSerializesOwners(t *testing.T) {
+	if err := acquireAnyConnectSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer releaseAnyConnectSession()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := acquireAnyConnectSession(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second owner acquired the session lease: %v", err)
+	}
+}
+
 const androidVPNLookupProfile = `{"lines":[{"id":"vpn","type":"vpn","enabled":true,"vpn_server":"https://gateway.example.invalid","vpn_username":"fixture","vpn_password":"fixture"}],"scenarios":[{"id":"s","default_line_id":"vpn"}],"active_scenario_id":"s"}`
 
 func TestAndroidServerFailureClassification(t *testing.T) {

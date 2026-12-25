@@ -29,7 +29,11 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	parent, cancel := context.WithTimeout(l.runtimeCtx, 60*time.Second)
 	l.androidRefreshCancel = cancel
 	generation := l.boxGeneration
-	host := &androidRuleSession{activeVPN: l.activeAnyConnectCapability, vpnIdentity: l.anyConnectRuntimeIdentity}
+	host := &androidRuleSession{
+		resolver:    l.androidResolver,
+		activeVPN:   l.activeAnyConnectCapability,
+		vpnIdentity: l.anyConnectRuntimeIdentity,
+	}
 	l.runtimeUsers.Add(1)
 	l.mu.Unlock()
 	defer l.runtimeUsers.Done()

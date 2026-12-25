@@ -23,6 +23,7 @@ func (l *Libbox) PrepareAndroidSwitch(profileJSON, systemDNSJSON, basePath, inte
 	if l.androidRefreshCancel != nil {
 		l.androidRefreshCancel()
 	}
+	l.androidResolver = resolver
 	parent, cancel := context.WithCancel(l.runtimeCtx)
 	l.androidSwitchCancel = cancel
 	l.runtimeUsers.Add(1)

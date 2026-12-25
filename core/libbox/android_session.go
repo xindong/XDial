@@ -12,6 +12,9 @@ import (
 // The host supplies TUN/protection/interface facts before calling it. Credentials
 // remain in memory; no platform UI duplicates active-Line selection rules.
 func (l *Libbox) StartAndroidSession(profileJSON, configJSON string, resolver AndroidServerResolver) error {
+	l.mu.Lock()
+	l.androidResolver = resolver
+	l.mu.Unlock()
 	profile, err := config.ParseRuntimeProfile([]byte(profileJSON))
 	if err != nil {
 		return err
