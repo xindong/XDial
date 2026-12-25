@@ -168,17 +168,18 @@ final class MobileIntentHost: XDialIntentHosting {
         guard let scenario = app.profile.scenarios.first(where: { $0.id == id }) else {
             throw XDialIntentError.failed(app.tr("场景已不存在。", "The scenario no longer exists."))
         }
-        if app.profile.activeScenarioID == id { return }
         await app.refreshTunnelProfileStatusAndWait()
+        // A shortcut is an explicit manual choice even when it repeats the
+        // current scenario. It must turn off automatic selection in that case
+        // as well, before the no-op check below.
+        ScenarioAutoPilot.disableAutomaticSelection()
+        if app.profile.activeScenarioID == id { return }
         guard app.canMutateConfiguration else {
             throw XDialIntentError.failed(app.tr(
                 "XDial 连接中，请先断开再切换到「\(scenario.name)」。",
                 "XDial is connected. Disconnect before switching to \"\(scenario.name)\"."
             ))
         }
-        // Match the Home screen's manual selection flow so a later automatic
-        // survey cannot immediately move the user away from this scenario.
-        ScenarioAutoPilot.disableAutomaticSelection()
         guard app.selectScenario(id) else {
             throw XDialIntentError.failed(app.tr("场景切换未能保存。", "The scenario change could not be saved."))
         }

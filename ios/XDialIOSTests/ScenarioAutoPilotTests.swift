@@ -3,6 +3,7 @@ import CoreLocation
 @testable import XDial
 
 final class ScenarioAutoPilotTests: XCTestCase {
+    @MainActor
     func testManualScenarioSelectionDisablesAutomaticSelection() {
         let suite = "ScenarioAutoPilotTests.manualSelection.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
