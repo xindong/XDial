@@ -2404,25 +2404,27 @@ extension PacketTunnelProvider {
     ) {
         lifecycleLock.lock()
         let generation = activeGeneration
-        let running = attemptPhase == .running
-        lifecycleLock.unlock()
-        guard running else {
+        guard attemptPhase == .running else {
+            lifecycleLock.unlock()
             completion(.failure(scenarioError("连接尚未建立")))
             return
         }
         scenarioLock.lock()
         guard !scenarioSwitchActive else {
             scenarioLock.unlock()
+            lifecycleLock.unlock()
             completion(.failure(scenarioError("正在切换场景，请稍后再试")))
             return
         }
         guard let source = runningBundle else {
             scenarioLock.unlock()
+            lifecycleLock.unlock()
             completion(.failure(scenarioError("当前连接由旧版 XDial 建立，请重新连接后再切换")))
             return
         }
         if source.scenarioID == scenarioID && !reapply {
             scenarioLock.unlock()
+            lifecycleLock.unlock()
             completion(.success(currentScenarioState()))
             return
         }
@@ -2430,7 +2432,12 @@ extension PacketTunnelProvider {
         scenarioSwitchGeneration = generation
         let sourceRemote = runningRemoteAddress
         scenarioLock.unlock()
-        updateScenarioState { $0.switchingTo = scenarioID }
+        // Keep generation validation, switch ownership, and the durable
+        // switchingTo marker in one lifecycle critical section. A disconnect
+        // or reconnect cannot interleave between these steps and leave a
+        // stale target in the new connection's state.
+        updateScenarioStateLocked { $0.switchingTo = scenarioID }
+        lifecycleLock.unlock()
         let from = ScenarioNetworkIdentity.opaqueToken(source.scenarioID)
         let to = ScenarioNetworkIdentity.opaqueToken(scenarioID)
         recordDiagnostic("scenario_switch_begin", detail:
