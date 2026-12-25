@@ -1,46 +1,28 @@
 package com.xd.xdial.android;
 
-import android.net.LinkAddress;
-import android.net.LinkProperties;
-import android.net.IpPrefix;
-import android.net.RouteInfo;
-import java.net.InetAddress;
+import java.util.Arrays;
+import java.util.Collections;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
 public final class NetworkFingerprintTest {
- private static LinkProperties links(String iface,String address,String dns) throws Exception {
-  LinkProperties result=new LinkProperties();
-  result.setInterfaceName(iface);
-  result.addLinkAddress(new LinkAddress(InetAddress.getByName(address),24));
-  result.addDnsServer(InetAddress.getByName(dns));
-  return result;
+ private static String fingerprint(long handle,String iface,String address,String dns,String route){
+  return NetworkFingerprint.from(handle,iface,Collections.singletonList(address),
+   Collections.singletonList(dns),Collections.singletonList(route));
  }
 
- @Test public void ignoresOrderingOfStableFacts() throws Exception {
-  LinkProperties first=links("rmnet0","192.0.2.10","192.0.2.53");
-  LinkProperties second=links("rmnet0","192.0.2.10","192.0.2.53");
-  first.addLinkAddress(new LinkAddress(InetAddress.getByName("192.0.2.11"),24));
-  second.addLinkAddress(new LinkAddress(InetAddress.getByName("192.0.2.11"),24));
-  first.addDnsServer(InetAddress.getByName("192.0.2.54"));
-  second.addDnsServer(InetAddress.getByName("192.0.2.54"));
-  assertEquals(NetworkFingerprint.from(first),NetworkFingerprint.from(second));
+ @Test public void ignoresOrderingOfStableFacts(){
+  String first=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.11/24","192.0.2.10/24"),Arrays.asList("192.0.2.54","192.0.2.53"),Arrays.asList("0.0.0.0/0 via 192.0.2.1 dev rmnet0","192.0.2.0/24 via 0.0.0.0 dev rmnet0"));
+  String second=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.10/24","192.0.2.11/24"),Arrays.asList("192.0.2.53","192.0.2.54"),Arrays.asList("192.0.2.0/24 via 0.0.0.0 dev rmnet0","0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+  assertEquals(first,second);
  }
 
- @Test public void changesWhenInterfaceOrAddressChanges() throws Exception {
-  String original=NetworkFingerprint.from(links("rmnet0","192.0.2.10","192.0.2.53"));
-  assertNotEquals(original,NetworkFingerprint.from(links("rmnet1","192.0.2.10","192.0.2.53")));
-  assertNotEquals(original,NetworkFingerprint.from(links("rmnet0","192.0.2.11","192.0.2.53")));
- }
-
- @Test public void includesRoutesInTheIdentity() throws Exception {
-  LinkProperties first=links("rmnet0","192.0.2.10","192.0.2.53");
-  LinkProperties second=links("rmnet0","192.0.2.10","192.0.2.53");
-  first.addRoute(new RouteInfo(new IpPrefix(InetAddress.getByName("0.0.0.0"),0),
-   InetAddress.getByName("192.0.2.1"),"rmnet0"));
-  second.addRoute(new RouteInfo(new IpPrefix(InetAddress.getByName("0.0.0.0"),0),
-   InetAddress.getByName("192.0.2.254"),"rmnet0"));
-  assertNotEquals(NetworkFingerprint.from(first),NetworkFingerprint.from(second));
+ @Test public void changesWhenHandleInterfaceAddressOrRouteChanges(){
+  String original=fingerprint(7,"rmnet0","192.0.2.10/24","192.0.2.53","0.0.0.0/0 via 192.0.2.1 dev rmnet0");
+  assertNotEquals(original,fingerprint(8,"rmnet0","192.0.2.10/24","192.0.2.53","0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+  assertNotEquals(original,fingerprint(7,"rmnet1","192.0.2.10/24","192.0.2.53","0.0.0.0/0 via 192.0.2.1 dev rmnet1"));
+  assertNotEquals(original,fingerprint(7,"rmnet0","192.0.2.11/24","192.0.2.53","0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+  assertNotEquals(original,fingerprint(7,"rmnet0","192.0.2.10/24","192.0.2.53","0.0.0.0/0 via 192.0.2.254 dev rmnet0"));
  }
 }

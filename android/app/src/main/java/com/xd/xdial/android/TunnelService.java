@@ -6,6 +6,9 @@ import android.content.res.Configuration;
 import android.net.*;
 import android.os.*;
 import java.net.NetworkInterface;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 import org.json.*;
 import libbox.*;
@@ -271,7 +274,24 @@ public final class TunnelService extends VpnService {
   // Keep only stable network facts. LinkProperties.toString() also includes
   // mutable transport tuning such as TCP buffers, which must not force a
   // connection rebuild during an otherwise unchanged mobile-network handover.
-  updatePath(usable?NetworkFingerprint.from(links):"",becameValidated);
+  updatePath(usable?networkFingerprint():"",becameValidated);
+ }
+ private String networkFingerprint(){
+  List<String> addresses=new ArrayList<>();
+  for(LinkAddress address:links.getLinkAddresses()){
+   InetAddress value=address.getAddress();
+   addresses.add(value.getHostAddress()+"/"+address.getPrefixLength());
+  }
+  List<String> dns=new ArrayList<>();
+  for(InetAddress server:links.getDnsServers())dns.add(server.getHostAddress());
+  List<String> routes=new ArrayList<>();
+  for(RouteInfo route:links.getRoutes()){
+   String destination=route.getDestination()==null?"":route.getDestination().toString();
+   String gateway=route.getGateway()==null?"":route.getGateway().getHostAddress();
+   String iface=route.getInterface()==null?"":route.getInterface();
+   routes.add(destination+" via "+gateway+" dev "+iface);
+  }
+  return NetworkFingerprint.from(underlay.getNetworkHandle(),links.getInterfaceName(),addresses,dns,routes);
  }
  private void updatePath(String path,boolean becameValidated){
   if(stopRequested||destroyed||!active)return;
