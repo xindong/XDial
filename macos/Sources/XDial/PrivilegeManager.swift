@@ -635,17 +635,17 @@ enum PrivilegeManager {
             try cleanupLegacy()
         }
         if deleteData {
-            // /Library/Application Support/XDial 是 root 属主，得借 root daemon 或
-            // 管理员权限删；daemon 已被注销，这里只能走一次管理员授权。
-            let supportPath = "/Library/Application Support/"
-                + XDialBuildIdentity.applicationSupportDirectoryName
-            _ = runAdminShell(
-                "rm -rf '\(supportPath)' "
-                    + "'\(XDialBuildIdentity.engineRuntimePath)' "
-                    + "'\(XDialBuildIdentity.daemonLogPath)' "
-                    + "'\(socketPath)'"
-            )
+            try removeSystemData()
         }
+    }
+
+    /// Remove root-owned data after the helper has been unregistered. This is
+    /// kept separate so cancellation or a failed privileged command can stop
+    /// the uninstall before the app bundle is moved to the Trash.
+    static func removeSystemData(
+        runAdminShell: (String) -> Bool = PrivilegeManager.runAdminShell
+    ) throws {
+        try SystemDataDeletion.run(runAdminShell: runAdminShell)
     }
 
     // MARK: - Daemon 探测（阻塞式，只在后台线程调用）
