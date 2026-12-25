@@ -769,7 +769,15 @@ final class ConfigurationSync: ObservableObject {
             }
         } else if observedProfileHash != combined {
             observedProfileHash = combined
-            localProfileUpdatedAt = explicitModifiedAt > 0 ? explicitModifiedAt : now
+            // A profile can change without a user save, for example when a new
+            // bundled preset is merged during launch. Such a change must keep
+            // the last synchronization timestamp. Otherwise it can appear newer
+            // than an edit or deletion made on another device.
+            if explicitModifiedAt > 0 {
+                localProfileUpdatedAt = explicitModifiedAt
+            } else if localProfileUpdatedAt == 0 {
+                localProfileUpdatedAt = now
+            }
         }
 
         observeLocalPreferences(configuration.settings, now: now)

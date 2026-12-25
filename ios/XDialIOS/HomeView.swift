@@ -946,6 +946,7 @@ struct HomeView: View {
                 // 马上用选中的场景连接（见 AppState.updateWiFiVPNPolicy）。
                 if app.onDemandStandby { app.selectScenario(scenario.id) }
                 if autoScenario {
+                    ScenarioAutoPilot.disableAutomaticSelection()
                     autoScenario = false
                     app.cloudPreferencesDidChange()
                 }

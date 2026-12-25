@@ -883,7 +883,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(app.canConnect)
     }
 
-    func testConnectedTunnelCanConfigureDifferentInactiveTailscaleLine() {
+    func testConnectedTunnelCanConfigureDifferentInactiveTailscaleLine() async {
         let engine = RuntimeSpyEngine()
         let manager = RuntimeSpyManager(engine: engine)
         let setupRuntime = TailscaleSetupRuntimeSpy()
@@ -901,6 +901,7 @@ final class AppStateTests: XCTestCase {
             enabled: false
         ))
         app.profile = profile
+        app.autoReconnectEnabled = true
         app.connect()
 
         XCTAssertEqual(engine.status, "connected")
@@ -931,11 +932,23 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.stopCallCount, 0)
         XCTAssertTrue(manager.systemOnDemandSetupSuspensions.isEmpty)
 
+        engine.setStatus("disconnected")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(app.hasPendingAutomaticReconnect)
+        try? await MobileIntentHost(app: app).disconnect()
+        try? await Task.sleep(for: .milliseconds(2_300))
+
+        XCTAssertFalse(app.isConnected)
+        XCTAssertEqual(manager.stopCallCount, 1)
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertTrue(app.isTailscaleSetupActive)
+        XCTAssertNotNil(app.tailscaleSetupLineID)
+
         app.finishTailscaleSetup()
 
-        XCTAssertTrue(app.isConnected)
+        XCTAssertFalse(app.isConnected)
         XCTAssertNil(app.tailscaleSetupLineID)
-        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.stopCallCount, 1)
     }
 
     func testTailscaleSetupStatusAndLoginUseLocalRuntime() {
@@ -1639,6 +1652,25 @@ final class AppStateTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(2_300))
         XCTAssertEqual(manager.stopCallCount, 1)
         XCTAssertEqual(manager.startCallCount, 2)
+    }
+
+    func testManualDisconnectCancelsAnAutomaticRetryThatHasNotStarted() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.autoReconnectEnabled = true
+        app.connect()
+        await Task.yield()
+        XCTAssertEqual(manager.startCallCount, 1)
+
+        engine.setStatus("disconnected")
+        try? await Task.sleep(for: .milliseconds(100))
+        try? await MobileIntentHost(app: app).disconnect()
+        try? await Task.sleep(for: .milliseconds(2_300))
+
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.stopCallCount, 1)
     }
 
     func testAcceptanceFailureSuppressesAutomaticReconnect() async {
@@ -4291,9 +4323,78 @@ final class FirstCloudConfigurationTests: XCTestCase {
         sync.refreshLocalObservation(for: cloud, now: 400)
         XCTAssertEqual(persistence.defaults.double(forKey: key), 200)
 
-        savedAt = nil
+        // A real user edit records its save time before the next observation.
+        savedAt = Date(timeIntervalSince1970: 500)
         sync.refreshLocalObservation(for: offline, now: 500)
         XCTAssertEqual(persistence.defaults.double(forKey: key), 500)
+    }
+
+    func testUnattributedPresetChangeKeepsSyncTimestampAgainstRemoteEdit() throws {
+        let persistence = makePersistence()
+        let sync = ConfigurationSync(defaults: persistence.defaults)
+        let base = cloudCopy()
+        sync.rememberLocalObservation(base, profileUpdatedAt: 100, settingsUpdatedAt: [:])
+
+        var presetUpdated = base
+        presetUpdated.profile.ruleSets.append(
+            RuleSet(id: "preset-rule", name: "Preset", type: "manual", domains: ["preset.example"])
+        )
+        sync.refreshLocalObservation(for: presetUpdated, now: 300)
+        XCTAssertEqual(persistence.defaults.double(forKey: "xdial.cloud.v1.localProfileUpdatedAt"), 100)
+
+        var remote = base
+        remote.profile.lines[1].vpnPassword = "edited-on-other-device"
+        let state = ConfigurationSync.SyncState(
+            tag: "base",
+            profileHash: try ConfigurationSync.profileDigest(base.profile),
+            libraryHash: nil,
+            entityHashes: try ConfigurationSync.entityDigests(for: base.profile),
+            syncedSettings: base.settings
+        )
+        let resolution = try ConfigurationSync.resolve(
+            state: state,
+            local: try makeLocalSnapshot(presetUpdated, profileUpdatedAt: 100),
+            remote: makeRemoteSnapshot(tag: "remote", remote, recordModifiedAt: 200)
+        )
+        guard case .applyAndUpload(let winner) = resolution.action else {
+            return XCTFail("Expected the remote edit and local preset update to merge")
+        }
+        XCTAssertEqual(winner.profile.lines[1].vpnPassword, "edited-on-other-device")
+        XCTAssertTrue(winner.profile.ruleSets.contains { $0.id == "preset-rule" })
+    }
+
+    func testUnattributedPresetChangeDoesNotResurrectRemoteDeletion() throws {
+        let persistence = makePersistence()
+        let sync = ConfigurationSync(defaults: persistence.defaults)
+        let base = cloudCopy()
+        sync.rememberLocalObservation(base, profileUpdatedAt: 100, settingsUpdatedAt: [:])
+
+        var presetUpdated = base
+        presetUpdated.profile.ruleSets.append(
+            RuleSet(id: "preset-rule", name: "Preset", type: "manual", domains: ["preset.example"])
+        )
+        sync.refreshLocalObservation(for: presetUpdated, now: 300)
+        XCTAssertEqual(persistence.defaults.double(forKey: "xdial.cloud.v1.localProfileUpdatedAt"), 100)
+
+        var remote = base
+        remote.profile.lines.removeAll { $0.id == "vpn" }
+        let state = ConfigurationSync.SyncState(
+            tag: "base",
+            profileHash: try ConfigurationSync.profileDigest(base.profile),
+            libraryHash: nil,
+            entityHashes: try ConfigurationSync.entityDigests(for: base.profile),
+            syncedSettings: base.settings
+        )
+        let resolution = try ConfigurationSync.resolve(
+            state: state,
+            local: try makeLocalSnapshot(presetUpdated, profileUpdatedAt: 100),
+            remote: makeRemoteSnapshot(tag: "remote", remote, recordModifiedAt: 200)
+        )
+        guard case .applyAndUpload(let merged) = resolution.action else {
+            return XCTFail("Expected the remote deletion and local preset addition to merge")
+        }
+        XCTAssertFalse(merged.profile.lines.contains { $0.id == "vpn" })
+        XCTAssertTrue(merged.profile.ruleSets.contains { $0.id == "preset-rule" })
     }
 
     func testOfflinePreferenceEditSurvivesRestartWithoutBecomingNewerThanCloud() throws {
