@@ -32,11 +32,30 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"unsafe"
 
 	"github.com/kafeifei/xdial/core/libbox"
 )
+
+type harmonyCoreCallback struct {
+	handle uint32
+}
+
+func (c *harmonyCoreCallback) OnStatusChanged(statusJSON string) {
+	if !strings.Contains(statusJSON, `"status":"disconnected"`) {
+		return
+	}
+	registry.Lock()
+	r := runs[c.handle]
+	registry.Unlock()
+	if r != nil && !r.stopExpected.Load() {
+		r.intent.RequestConnection(false)
+	}
+}
+
+func (c *harmonyCoreCallback) OnError(_ int, _ string) {}
 
 var registry = struct {
 	sync.Mutex
@@ -52,7 +71,7 @@ func XDialCreate() C.uint {
 		registry.next++
 		id := registry.next
 		if id != 0 && registry.cores[id] == nil {
-			registry.cores[id] = libbox.New(nil)
+			registry.cores[id] = libbox.New(&harmonyCoreCallback{handle: id})
 			return C.uint(id)
 		}
 	}
@@ -78,7 +97,7 @@ func releaseHandle(id uint32) error {
 	r := runs[id]
 	delete(runs, id)
 	registry.Unlock()
-	if r != nil {
+	if r != nil && !r.stopExpected.Load() {
 		r.intent.RequestConnection(false)
 	}
 	if core == nil {

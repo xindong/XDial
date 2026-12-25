@@ -995,3 +995,45 @@ func TestScenarioTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestStoppedEngineRearmsRecovery(t *testing.T) {
+	core := libbox.New(nil)
+	defer core.Stop()
+	link := testLink(99)
+	r := newRun(preparation{}, session{}, link)
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, true, false, monotonicMS())
+	if r.intent.NextAttempt(monotonicMS()) != 0 {
+		t.Fatal("connected engine unexpectedly scheduled another attempt")
+	}
+	rearmStoppedEngine(r, core, true)
+	if next := r.intent.NextAttempt(monotonicMS()); next == 0 {
+		t.Fatal("stopped engine did not rearm recovery")
+	}
+}
+
+func TestHarmonyCoreCallbackMarksDisconnectedIntent(t *testing.T) {
+	const id = 1<<31 + 7
+	link := testLink(100)
+	r := newRun(preparation{}, session{}, link)
+	registry.Lock()
+	runs[id] = r
+	registry.Unlock()
+	t.Cleanup(func() {
+		registry.Lock()
+		delete(runs, id)
+		registry.Unlock()
+	})
+	first := r.intent.NextAttempt(monotonicMS())
+	if first == 0 {
+		t.Fatal("initial recovery attempt was not available")
+	}
+	r.intent.CompleteAttempt(first, true, false, monotonicMS())
+	(&harmonyCoreCallback{handle: id}).OnStatusChanged(`{"status":"disconnected"}`)
+	if strings.Contains(r.intent.Snapshot(), `"desired":true`) {
+		t.Fatal("disconnect callback left recovery intent enabled")
+	}
+}
