@@ -39,6 +39,14 @@ func TestResolverAdmission(t *testing.T) {
 	}
 }
 
+func TestRecordCommittedUnderlayAfterSwitch(t *testing.T) {
+	s := &Service{underlay: "old-network"}
+	s.recordCommittedUnderlay("new-network")
+	if s.underlay != "new-network" {
+		t.Fatalf("committed underlay = %q, want %q", s.underlay, "new-network")
+	}
+}
+
 // Every network/admin action below is guarded by the disposable guest marker.
 func isolated(t *testing.T) {
 	t.Helper()
