@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,6 +23,8 @@ import (
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/subscription"
+	"github.com/sagernet/sing-box/common/srs"
+	"github.com/sagernet/sing-box/option"
 )
 
 const (
@@ -32,6 +38,7 @@ const (
 	ruleSetCacheTTL = 24 * time.Hour
 	// ruleSetMaxBytes 单个规则集大小上限，挡住填错 URL 时把磁盘写满。
 	ruleSetMaxBytes = 20 << 20
+	ruleSetMaxRules = 1 << 16
 )
 
 // srsMagic 是 sing-box 二进制规则集的文件头（common/srs.MagicBytes）。校验它是
@@ -401,14 +408,52 @@ func downloadRuleSetWithRefreshClient(ctx context.Context, client *http.Client, 
 }
 
 func validateRuleSetContent(content []byte, format string) error {
-	if format == "source" {
-		if !json.Valid(content) {
-			return fmt.Errorf("内容不是合法 JSON")
+	var compat option.PlainRuleSetCompat
+	var err error
+	switch format {
+	case "source":
+		err = json.Unmarshal(content, &compat)
+	case "binary":
+		if err = validateBinaryRuleSetSize(content); err != nil {
+			return err
 		}
-		return nil
+		compat, err = srs.Read(bytes.NewReader(content), false)
+	default:
+		return fmt.Errorf("不支持的规则集格式 %q", format)
 	}
-	if len(content) < len(srsMagic) || string(content[:len(srsMagic)]) != string(srsMagic) {
-		return fmt.Errorf("内容不是 sing-box 二进制规则集")
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	plain, err := compat.Upgrade()
+	if err != nil {
+		return fmt.Errorf("规则集语义无效: %w", err)
+	}
+	if len(plain.Rules) == 0 {
+		return fmt.Errorf("规则集语义无效: 没有规则")
+	}
+	for _, rule := range plain.Rules {
+		if !rule.IsValid() {
+			return fmt.Errorf("规则集语义无效: 包含空规则")
+		}
+	}
+	return nil
+}
+
+func validateBinaryRuleSetSize(content []byte) error {
+	if len(content) < 4 {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: 文件头不完整")
+	}
+	reader, err := zlib.NewReader(bytes.NewReader(content[4:]))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	defer reader.Close()
+	count, err := binary.ReadUvarint(bufio.NewReader(reader))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	if count > ruleSetMaxRules {
+		return fmt.Errorf("规则数量超过 %d 条上限", ruleSetMaxRules)
 	}
 	return nil
 }
