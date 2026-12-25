@@ -76,7 +76,11 @@ func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP s
 			return fmt.Errorf("invalid socks addr: %s", socksAddr)
 		}
 	}
-	if profile.ActiveVPNLine() != nil && port == 0 {
+	// The acquisition session deliberately uses a direct-only cloned scenario.
+	// Do not apply the user's formal AnyConnect ingress requirement before that
+	// clone is generated, otherwise a proxy-fetched rule cannot cold-start while
+	// the user's traffic scenario happens to use AnyConnect.
+	if !refreshOnly && profile.ActiveVPNLine() != nil && port == 0 {
 		return fmt.Errorf("active AnyConnect line requires a SOCKS address")
 	}
 
