@@ -149,6 +149,18 @@ func TestPrepareRuleSetsMaterializesDirectBoundSet(t *testing.T) {
 	}
 }
 
+func TestStrictRuleSetFetcherRejectsPlainHTTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+	_, _, _, err := prepareRuleSetsWithRefresh(context.Background(), profile, t.TempDir(), newStrictRuleSetFetcher(nil, nil))
+	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("strict prefetch error = %v, want HTTPS rejection", err)
+	}
+}
+
 func TestPrepareRuleSetsUsesFetchLineInsteadOfTrafficBinding(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(srsPayload())

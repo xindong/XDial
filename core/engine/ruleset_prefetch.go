@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -232,10 +233,13 @@ func cachedRuleSetIsFresh(localPath string) bool {
 // ruleSetFetcher 持有两条下载路径：启动前 Underlay，以及经 AnyConnect 隧道。
 type ruleSetFetcher struct {
 	direct *http.Client
+	strict bool
 	// vpn 为 nil 表示本次连接没有 AnyConnect 隧道可用。
 	vpn *http.Client
 	// vpnLineID 标识 vpn 客户端实际承载的线路，避免 fetch-only VPN 误借另一条隧道。
 	vpnLineID string
+	vpnDial   tunnelDialer
+	vpnDNS    string
 }
 
 // tunnelDialer 是"经 AnyConnect 隧道拨一个 IP:端口"，实现就是 VPNBridge.DialTCP。
@@ -252,9 +256,17 @@ func newRuleSetFetcher(bridge *VPNBridge, enterpriseDNS []string) *ruleSetFetche
 		}},
 	}
 	if bridge != nil {
+		fetcher.vpnDial = bridge.DialTCP
+		fetcher.vpnDNS = tunnelDNSServer(enterpriseDNS)
 		transport := newTunnelTransport(bridge.DialTCP, tunnelDNSServer(enterpriseDNS))
 		fetcher.vpn = &http.Client{Transport: transport}
 	}
+	return fetcher
+}
+
+func newStrictRuleSetFetcher(bridge *VPNBridge, enterpriseDNS []string) *ruleSetFetcher {
+	fetcher := newRuleSetFetcher(bridge, enterpriseDNS)
+	fetcher.strict = true
 	return fetcher
 }
 
@@ -332,7 +344,7 @@ func (f *ruleSetFetcher) materialize(
 		}
 	}
 
-	content, err := f.download(ctx, ruleSet.URL, viaVPN, fetchLineID)
+	content, err := f.download(ctx, ruleSet.URL, viaVPN, fetchLineID, format)
 	if err == nil {
 		err = validateRuleSetContent(content, format)
 	}
@@ -351,7 +363,7 @@ func (f *ruleSetFetcher) materialize(
 	return localPath, format, nil
 }
 
-func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool, fetchLineID string) ([]byte, error) {
+func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool, fetchLineID, format string) ([]byte, error) {
 	if !viaVPN && fetchLineID != "direct" {
 		return nil, fmt.Errorf("规则指定获取线路 %q 不支持启动前下载", fetchLineID)
 	}
@@ -364,6 +376,26 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 			return nil, fmt.Errorf("AnyConnect 隧道与规则指定线路不匹配")
 		}
 		client = f.vpn
+	}
+	if f.strict {
+		lookup := net.DefaultResolver.LookupNetIP
+		dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		if viaVPN {
+			if f.vpnDial == nil || f.vpnDNS == "" {
+				return nil, fmt.Errorf("经隧道获取规则时没有可用的隧道内 DNS")
+			}
+			resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return f.vpnDial(ctx, f.vpnDNS)
+			}}
+			lookup = resolver.LookupNetIP
+			dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				return f.vpnDial(ctx, address)
+			}
+		}
+		if format == "source" {
+			return subscription.FetchProfileSourceBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+		}
+		return subscription.FetchStrictBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
 	}
 	return downloadRuleSetWithClient(ctx, client, rawURL)
 }
@@ -378,7 +410,13 @@ func downloadRuleSetWithClient(ctx context.Context, client *http.Client, rawURL 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, fmt.Errorf("rule set download failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
