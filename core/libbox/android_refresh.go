@@ -11,9 +11,10 @@ import (
 )
 
 type androidRefreshReport struct {
-	Updated  int `json:"updated"`
-	Failed   int `json:"failed"`
-	Deferred int `json:"deferred"`
+	Updated  int      `json:"updated"`
+	Failed   int      `json:"failed"`
+	Deferred int      `json:"deferred"`
+	Expired  []string `json:"expired_rule_sets,omitempty"`
 }
 
 // RefreshAndroidRuleSets is called only after traffic readiness/commit. It
@@ -54,12 +55,7 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 			}
 			return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, servers, item.URL, maxNERuleSetBytes)
 		}
-		resource, err := l.newAndroidAcquisition(parent, profile, item.FetchLineID, systemDNSJSON, basePath)
-		if err != nil {
-			return nil, err
-		}
-		defer resource.instance.Close()
-		return resource.fetch(item.URL, maxNERuleSetBytes)
+		return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, nil, item.URL, maxNERuleSetBytes)
 	}, func() bool { return l.probeGenerationIsCurrent(generation) })
 	data, err := json.Marshal(result)
 	return string(data), err
@@ -70,11 +66,15 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 	for index, item := range pending {
 		if ctx.Err() != nil || !current() {
 			result.Deferred += len(pending) - index
+			for _, rest := range pending[index:] {
+				appendExpiredRuleSet(&result, rest.RuleSetID)
+			}
 			break
 		}
 		content, err := fetch(item)
 		if errors.Is(err, config.ErrAndroidAcquisitionProtocolNeedsLease) {
 			result.Deferred++
+			appendExpiredRuleSet(&result, item.RuleSetID)
 			continue
 		}
 		if err == nil && item.InputFormat == "text" {
@@ -85,6 +85,9 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 		}
 		if ctx.Err() != nil || !current() {
 			result.Deferred += len(pending) - index
+			for _, rest := range pending[index:] {
+				appendExpiredRuleSet(&result, rest.RuleSetID)
+			}
 			break
 		}
 		if err == nil {
@@ -92,9 +95,19 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 		}
 		if err != nil {
 			result.Failed++
+			appendExpiredRuleSet(&result, item.RuleSetID)
 		} else {
 			result.Updated++
 		}
 	}
 	return result
+}
+
+func appendExpiredRuleSet(report *androidRefreshReport, id string) {
+	for _, existing := range report.Expired {
+		if existing == id {
+			return
+		}
+	}
+	report.Expired = append(report.Expired, id)
 }

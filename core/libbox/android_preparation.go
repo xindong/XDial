@@ -297,6 +297,9 @@ func (l *Libbox) fetchAndroidRule(ctx context.Context, host *androidRuleSession,
 		if err := owner.SetSocketProtector(platform.socketProtector); err != nil {
 			return "", err
 		}
+		if host.resolver == nil {
+			return ResolveServerIPv4(server)
+		}
 		return resolveAndroidServerContext(ctx, server, host.resolver)
 	})
 }
