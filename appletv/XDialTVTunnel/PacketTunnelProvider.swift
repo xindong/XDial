@@ -2577,7 +2577,8 @@ extension PacketTunnelProvider {
         return ScenarioSwitchNetworkTransaction.run {
             if remoteChanges, let error = applyRunningNetworkSettings(
                 buildNetworkSettings(remoteAddress: targetRemote, alsoExcluding: [sourceRemote]),
-                generation: generation
+                generation: generation,
+                deadline: deadline
             ) {
                 throw error
             }
@@ -2605,7 +2606,9 @@ extension PacketTunnelProvider {
             // and deadline failures. Successful commits drop the old server exclusion.
             _ = applyRunningNetworkSettings(
                 buildNetworkSettings(remoteAddress: committed ? targetRemote : sourceRemote),
-                generation: generation
+                generation: generation,
+                deadline: deadline,
+                recovery: true
             )
         }
     }
@@ -2885,12 +2888,20 @@ extension PacketTunnelProvider {
     /// 连接运行期间更新系统隧道设置（AnyConnect 服务器地址变化时）。在引擎队列上同步等待。
     private func applyRunningNetworkSettings(
         _ settings: NEPacketTunnelNetworkSettings,
-        generation: UInt64
+        generation: UInt64,
+        deadline: ScenarioSwitchDeadline,
+        recovery: Bool = false
     ) -> Error? {
         let settingsBox = UncheckedSendableBox(settings)
         for attempt in 1...3 {
             let result = OneShotNetworkSettingsResult()
             let done = DispatchSemaphore(value: 0)
+            let timeoutMS: Int
+            do {
+                timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
+            } catch {
+                return error
+            }
             networkSettingsSubmissionLock.lock()
             lifecycleLock.lock()
             guard activeGeneration == generation, attemptPhase == .running else {
@@ -2908,7 +2919,7 @@ extension PacketTunnelProvider {
                 self.setTunnelNetworkSettings(settingsBox.value) { error in
                     if result.finish(error) { finished.signal() }
                 }
-                if finished.wait(timeout: .now() + 15) == .timedOut {
+                if finished.wait(timeout: .now() + Double(timeoutMS) / 1_000) == .timedOut {
                     _ = result.finish(self.providerError(31, "应用系统网络设置超时"))
                 }
                 done.signal()

@@ -11,6 +11,7 @@ struct ScenarioSwitchDeadline: Sendable {
     static let requestKey = "scenario_deadline_uptime"
     static let operationSeconds: TimeInterval = 60
     static let replySeconds: TimeInterval = 90
+    static let networkSettingsAttemptSeconds: TimeInterval = 15
     let uptime: TimeInterval
 
     init(requested: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -23,6 +24,23 @@ struct ScenarioSwitchDeadline: Sendable {
         guard remaining >= 0.001 else {
             throw NSError(domain: "XDial.ScenarioSwitch", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "场景切换超时，未提交新场景"])
+        }
+        return Int(remaining * 1_000)
+    }
+
+    /// Network-settings retries share one absolute deadline. Recovery runs in
+    /// the reply window after the main operation deadline, so a failed switch
+    /// still gets a bounded attempt to restore the source route.
+    func networkSettingsTimeoutMS(
+        recovery: Bool = false,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) throws -> Int {
+        let recoveryWindow = Self.replySeconds - Self.operationSeconds
+        let end = uptime + (recovery ? max(0, recoveryWindow) : 0)
+        let remaining = min(Self.networkSettingsAttemptSeconds, end - now)
+        guard remaining >= 0.001 else {
+            throw NSError(domain: "XDial.ScenarioSwitch", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "场景切换超时，未能完成系统网络设置"])
         }
         return Int(remaining * 1_000)
     }
