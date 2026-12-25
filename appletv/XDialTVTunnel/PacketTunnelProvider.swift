@@ -715,7 +715,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         activeGeneration &+= 1
         let generation = activeGeneration
         attemptPhase = .starting
+        #if os(iOS)
         invalidateScenarioSwitchState()
+        #endif
         activeGenerationUsesSecureEnvelope = false
         startCompletion = completion
         let settingsBarrier = enqueueNetworkSettingsBarrierLocked()
@@ -865,7 +867,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         activeGenerationUsesSecureEnvelope = false
         invalidateRuleSetRefreshesLocked()
         activeGeneration &+= 1
+        #if os(iOS)
         invalidateScenarioSwitchState()
+        #endif
         let settingsBarrier = enqueueNetworkSettingsBarrierLocked()
         enqueueEngineCleanupLocked(engine, after: settingsBarrier)
         lifecycleLock.unlock()
@@ -920,7 +924,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         activeGenerationUsesSecureEnvelope = false
         invalidateRuleSetRefreshesLocked()
         activeGeneration &+= 1
+        #if os(iOS)
         invalidateScenarioSwitchState()
+        #endif
         let settingsBarrier = enqueueNetworkSettingsBarrierLocked()
         enqueueEngineCleanupLocked(
             engine,
@@ -1053,7 +1059,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         activeGenerationUsesSecureEnvelope = false
         invalidateRuleSetRefreshesLocked()
         activeGeneration &+= 1
+        #if os(iOS)
         invalidateScenarioSwitchState()
+        #endif
         let settingsBarrier = enqueueNetworkSettingsBarrierLocked()
         enqueueEngineCleanupLocked(engine, after: settingsBarrier)
         lifecycleLock.unlock()
