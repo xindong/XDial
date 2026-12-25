@@ -350,6 +350,18 @@ final class OnDemandReconnectTests: XCTestCase {
         ))
     }
 
+    func testSystemSettingsDisconnectRevokesSuspendedRestoreIntent() {
+        XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+            hasPendingEnvelope: true, hasRecoveryIntent: true
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+            hasPendingEnvelope: true, hasRecoveryIntent: false
+        ))
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldRestoreSuspendedIntent(
+            hasPendingEnvelope: false, hasRecoveryIntent: true
+        ))
+    }
+
     func testFailedStartClearsItsPackageBeforeAutoReconnectCanBeReenabled() {
         XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldClearPendingEnvelopeAfterStartFailure(
             savedForNetworkRecovery: false,
