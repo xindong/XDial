@@ -160,6 +160,7 @@ type transparentProxyRuleSetRefresh struct {
 	StoredFormat string `json:"stored_format"`
 	OutboundTag  string `json:"outbound_tag"`
 	ResolverTag  string `json:"resolver_tag"`
+	TotalBytes   int64  `json:"total_bytes,omitempty"`
 }
 
 type pendingNERuleSetRefresh struct {
@@ -564,7 +565,7 @@ func GenerateTransparentProxyRuleSetBootstrapWithCapabilities(
 		if outboundTag == "" {
 			return "", fmt.Errorf("RuleSet bootstrap Line has no runtime outbound")
 		}
-		refreshes, err := transparentProxyRuleSetRefreshes(group.Refreshes, lineOutbounds)
+		refreshes, err := transparentProxyRuleSetRefreshes(group.Refreshes, lineOutbounds, activeNERuleSetCacheTotal(profile, basePath))
 		if err != nil {
 			return "", err
 		}
@@ -1037,6 +1038,7 @@ func opaqueLineRuntimeIdentity(material interface{}) (string, error) {
 func transparentProxyRuleSetRefreshes(
 	pending []pendingNERuleSetRefresh,
 	lineOutbounds map[string]string,
+	totalBytes int64,
 ) ([]transparentProxyRuleSetRefresh, error) {
 	refreshes := make([]transparentProxyRuleSetRefresh, 0, len(pending))
 	for _, item := range pending {
@@ -1059,6 +1061,7 @@ func transparentProxyRuleSetRefreshes(
 			StoredFormat: item.StoredFormat,
 			OutboundTag:  outboundTag,
 			ResolverTag:  resolverTag,
+			TotalBytes:   totalBytes,
 		})
 	}
 	return refreshes, nil
@@ -1351,6 +1354,7 @@ func neRuleSetRefreshes(
 			StoredFormat: item.StoredFormat,
 			OutboundTag:  outboundTag,
 			ResolverTag:  resolverTag,
+			TotalBytes:   activeNERuleSetCacheTotal(profile, filepath.Dir(filepath.Dir(item.LocalPath))),
 		})
 	}
 	if len(refreshes) == 0 {
@@ -1668,6 +1672,35 @@ func materializeNERuleSetsWithFetchForRule(profile *config.Profile, basePath str
 		)
 	}
 	return pendingRefreshes, nil
+}
+
+// activeNERuleSetCacheTotal reports the bytes currently occupied by the
+// validated caches used by this active Scenario. Refreshes must reserve the
+// whole Scenario budget, including entries that are not stale.
+func activeNERuleSetCacheTotal(profile *config.Profile, basePath string) int64 {
+	scenario := profile.ActiveScenario()
+	if scenario == nil {
+		return 0
+	}
+	var total int64
+	seen := make(map[string]bool)
+	for _, binding := range scenario.Bindings {
+		rule := profile.FindRuleSet(binding.RuleSetID)
+		if rule == nil || !rule.Enabled || rule.Type != config.RuleSetTypeURL || seen[rule.ID] {
+			continue
+		}
+		seen[rule.ID] = true
+		format := neRuleSetFormat(rule)
+		stored := format
+		if stored == "text" {
+			stored = "source"
+		}
+		path := neRuleSetCachePath(filepath.Join(basePath, "xdial-rule-sets"), "profile", rule.ID, rule.URL, format, stored)
+		if _, _, info, err := readValidatedNERuleSet(path, stored, maxNERuleSetBytes); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
 }
 
 // loadOrFetchNERuleSet is the cold-cache primitive. Warm-cache startup is handled

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -41,7 +42,8 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	if err != nil {
 		return "", fmt.Errorf("rule refresh cache unavailable")
 	}
-	result := refreshAndroidRuleCopies(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
+	totalBytes := activeNERuleSetCacheTotal(profile, basePath)
+	result := refreshAndroidRuleCopiesWithBudget(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
 		// A refresh may overlap a switch. Only borrow an already active
 		// AnyConnect session, never start a competing sslcon owner here.
 		if line := profile.FindLine(item.FetchLineID); line != nil && line.Type == config.LineTypeVPN {
@@ -60,12 +62,16 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 		}
 		defer resource.instance.Close()
 		return resource.fetch(item.URL, maxNERuleSetBytes)
-	}, func() bool { return l.probeGenerationIsCurrent(generation) })
+	}, func() bool { return l.probeGenerationIsCurrent(generation) }, totalBytes)
 	data, err := json.Marshal(result)
 	return string(data), err
 }
 
 func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRefresh, fetch func(pendingNERuleSetRefresh) ([]byte, error), current func() bool) androidRefreshReport {
+	return refreshAndroidRuleCopiesWithBudget(ctx, pending, fetch, current, 0)
+}
+
+func refreshAndroidRuleCopiesWithBudget(ctx context.Context, pending []pendingNERuleSetRefresh, fetch func(pendingNERuleSetRefresh) ([]byte, error), current func() bool, totalBytes int64) androidRefreshReport {
 	var result androidRefreshReport
 	for index, item := range pending {
 		if ctx.Err() != nil || !current() {
@@ -86,6 +92,18 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 		if ctx.Err() != nil || !current() {
 			result.Deferred += len(pending) - index
 			break
+		}
+		if err == nil && totalBytes > 0 {
+			oldSize := int64(0)
+			if info, statErr := os.Stat(item.LocalPath); statErr == nil {
+				oldSize = info.Size()
+			}
+			candidate := totalBytes - oldSize + int64(len(content))
+			if candidate > maxNERuleSetBytes {
+				err = fmt.Errorf("remote rule sets exceed the total size limit")
+			} else {
+				totalBytes = candidate
+			}
 		}
 		if err == nil {
 			err = writeNERuleSetCache(item.LocalPath, content)
