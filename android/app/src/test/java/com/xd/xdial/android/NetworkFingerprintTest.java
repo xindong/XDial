@@ -12,10 +12,16 @@ public final class NetworkFingerprintTest {
    Collections.singletonList(dns),Collections.singletonList(route));
  }
 
- @Test public void ignoresOrderingOfStableFacts(){
-  String first=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.11/24","192.0.2.10/24"),Arrays.asList("192.0.2.54","192.0.2.53"),Arrays.asList("0.0.0.0/0 via 192.0.2.1 dev rmnet0","192.0.2.0/24 via 0.0.0.0 dev rmnet0"));
-  String second=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.10/24","192.0.2.11/24"),Arrays.asList("192.0.2.53","192.0.2.54"),Arrays.asList("192.0.2.0/24 via 0.0.0.0 dev rmnet0","0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+ @Test public void ignoresAddressAndRouteOrdering(){
+  String first=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.11/24","192.0.2.10/24"),Collections.singletonList("192.0.2.53"),Arrays.asList("0.0.0.0/0 via 192.0.2.1 dev rmnet0","192.0.2.0/24 via 0.0.0.0 dev rmnet0"));
+  String second=NetworkFingerprint.from(7,"rmnet0",Arrays.asList("192.0.2.10/24","192.0.2.11/24"),Collections.singletonList("192.0.2.53"),Arrays.asList("192.0.2.0/24 via 0.0.0.0 dev rmnet0","0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
   assertEquals(first,second);
+ }
+
+ @Test public void preservesDnsPriorityOrdering(){
+  String first=NetworkFingerprint.from(7,"rmnet0",Collections.singletonList("192.0.2.10/24"),Arrays.asList("192.0.2.53","192.0.2.54"),Collections.singletonList("0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+  String second=NetworkFingerprint.from(7,"rmnet0",Collections.singletonList("192.0.2.10/24"),Arrays.asList("192.0.2.54","192.0.2.53"),Collections.singletonList("0.0.0.0/0 via 192.0.2.1 dev rmnet0"));
+  assertNotEquals(first,second);
  }
 
  @Test public void changesWhenHandleInterfaceAddressOrRouteChanges(){
