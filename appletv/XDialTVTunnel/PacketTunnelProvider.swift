@@ -2914,7 +2914,16 @@ extension PacketTunnelProvider {
         recovery: Bool = false
     ) -> Error? {
         let settingsBox = UncheckedSendableBox(settings)
-        for attempt in 1...3 {
+        var regularAttempts = 0
+        var cleanupAttempt = recovery && (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil
+        while true {
+            let isCleanupAttempt = cleanupAttempt
+            if isCleanupAttempt {
+                // The cleanup path is deliberately a single bounded submission.
+                cleanupAttempt = false
+            } else {
+                regularAttempts += 1
+            }
             let result = OneShotNetworkSettingsResult()
             let done = DispatchSemaphore(value: 0)
             networkSettingsSubmissionLock.lock()
@@ -2926,17 +2935,22 @@ extension PacketTunnelProvider {
             }
             networkSettingsOperationQueue.async {
                 let timeoutMS: Int
-                do {
-                    // Check the same absolute deadline after this job reaches
-                    // the serial queue. Time spent waiting behind an earlier
-                    // settings callback must consume the remaining budget.
-                    timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
-                } catch {
-                    _ = result.finish(error)
-                    done.signal()
-                    return
+                if isCleanupAttempt {
+                    timeoutMS = deadline.networkSettingsCleanupTimeoutMS()
+                } else {
+                    do {
+                        // Check the same absolute deadline after this job reaches
+                        // the serial queue. Time spent waiting behind an earlier
+                        // settings callback must consume the remaining budget.
+                        timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
+                    } catch {
+                        _ = result.finish(error)
+                        done.signal()
+                        return
+                    }
                 }
-                guard self.phase(for: generation) == .running else {
+                guard self.phase(for: generation) == .running,
+                      self.isScenarioSwitchCurrent(generation) else {
                     _ = result.finish(self.scenarioError("连接已结束"))
                     done.signal()
                     return
@@ -2954,8 +2968,13 @@ extension PacketTunnelProvider {
             networkSettingsSubmissionLock.unlock()
             done.wait()
             if let error = result.snapshot().error {
-                if attempt < 3 {
-                    recordDiagnostic("network_settings_retry", detail: "attempt=\(attempt + 1)")
+                if recovery && !isCleanupAttempt,
+                   (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil {
+                    cleanupAttempt = true
+                    continue
+                }
+                if regularAttempts < 3 && !isCleanupAttempt {
+                    recordDiagnostic("network_settings_retry", detail: "attempt=\(regularAttempts + 1)")
                     continue
                 }
                 return error
@@ -2963,6 +2982,12 @@ extension PacketTunnelProvider {
             return nil
         }
         return scenarioError("应用系统网络设置失败")
+    }
+
+    private func isScenarioSwitchCurrent(_ generation: UInt64) -> Bool {
+        scenarioLock.lock()
+        defer { scenarioLock.unlock() }
+        return scenarioSwitchActive && scenarioSwitchGeneration == generation
     }
 
     // MARK: 后台判断

@@ -77,6 +77,7 @@ final class ScenarioAutoSwitchRuleTests: XCTestCase {
         XCTAssertEqual(try deadline.networkSettingsTimeoutMS(recovery: true, now: 160), 15_000)
         XCTAssertEqual(try deadline.networkSettingsTimeoutMS(recovery: true, now: 179), 6_000)
         XCTAssertThrowsError(try deadline.networkSettingsTimeoutMS(recovery: true, now: 185))
+        XCTAssertEqual(deadline.networkSettingsCleanupTimeoutMS(), 5_000)
 
         var recoveryNow = 174.0
         recoveryNow += Double(try deadline.networkSettingsTimeoutMS(recovery: true, now: recoveryNow)) / 1_000

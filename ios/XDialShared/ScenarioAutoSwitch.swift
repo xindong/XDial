@@ -45,6 +45,12 @@ struct ScenarioSwitchDeadline: Sendable {
         }
         return Int(remaining * 1_000)
     }
+
+    /// A route cleanup must still get one bounded system-settings callback
+    /// after the normal recovery window has elapsed.
+    func networkSettingsCleanupTimeoutMS() -> Int {
+        Int(Self.replyReserveSeconds * 1_000)
+    }
 }
 
 /// The caller owns network settings for the whole switch, including preparation errors.
