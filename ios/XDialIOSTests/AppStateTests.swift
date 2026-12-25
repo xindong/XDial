@@ -901,6 +901,7 @@ final class AppStateTests: XCTestCase {
             enabled: false
         ))
         app.profile = profile
+        app.autoReconnectEnabled = true
         app.connect()
 
         XCTAssertEqual(engine.status, "connected")
@@ -931,10 +932,15 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.stopCallCount, 0)
         XCTAssertTrue(manager.systemOnDemandSetupSuspensions.isEmpty)
 
+        engine.setStatus("disconnected")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(app.hasPendingAutomaticReconnect)
         try? await MobileIntentHost(app: app).disconnect()
+        try? await Task.sleep(for: .milliseconds(2_300))
 
         XCTAssertFalse(app.isConnected)
         XCTAssertEqual(manager.stopCallCount, 1)
+        XCTAssertEqual(manager.startCallCount, 1)
         XCTAssertTrue(app.isTailscaleSetupActive)
         XCTAssertNotNil(app.tailscaleSetupLineID)
 

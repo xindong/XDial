@@ -154,7 +154,7 @@ final class MobileIntentHost: XDialIntentHosting {
         await app.refreshTunnelProfileStatusAndWait()
         let hasFormalConnection = app.hasFormalTunnel || app.systemOnDemandState == .active
             || app.isArmingOnDemand || app.engine.status == "connecting"
-            || app.engine.status == "reconnecting"
+            || app.engine.status == "reconnecting" || app.hasPendingAutomaticReconnect
         if hasFormalConnection || app.tailscaleSetupLineID == nil {
             // Always use the manual disconnect transaction when a formal tunnel
             // is active, and when no setup is running. This also clears a retry
