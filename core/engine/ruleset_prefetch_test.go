@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,32 @@ func srsPayload() []byte {
 	var output bytes.Buffer
 	if err := srs.Write(&output, plain, C.RuleSetVersionCurrent); err != nil {
 		panic(err)
+	}
+	return output.Bytes()
+}
+
+func jsonRuleSetPayload() []byte {
+	return []byte(`{"version":1,"rules":[{"domain_suffix":["example.com"]}]}`)
+}
+
+func oversizedSRSRuleCountPayload(t *testing.T) []byte {
+	t.Helper()
+	var output bytes.Buffer
+	output.Write([]byte{'S', 'R', 'S', C.RuleSetVersionCurrent})
+	compressWriter := zlib.NewWriter(&output)
+	// WriteUvarint is deliberately avoided here so the malformed count is
+	// explicit and cannot depend on the parser's integer width.
+	var payload bytes.Buffer
+	payload.WriteByte(0x80)
+	for i := 0; i < 8; i++ {
+		payload.WriteByte(0xff)
+	}
+	payload.WriteByte(0x01)
+	if _, err := compressWriter.Write(payload.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressWriter.Close(); err != nil {
+		t.Fatal(err)
 	}
 	return output.Bytes()
 }
@@ -205,6 +232,9 @@ func TestPrepareRuleSetsKeepsGoodCacheWhenDownloadedContentIsInvalid(t *testing.
 			profile := remotePolicyProfile(server.URL+tc.path, directRuleSetLine(), config.RuleBinding{LineID: "direct"})
 			cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], ruleSetFormat(&profile.RuleSets[0]))
 			good := srsPayload()
+			if strings.HasSuffix(tc.path, ".json") {
+				good = jsonRuleSetPayload()
+			}
 			if err := os.WriteFile(cachePath, good, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -225,6 +255,22 @@ func TestPrepareRuleSetsKeepsGoodCacheWhenDownloadedContentIsInvalid(t *testing.
 				t.Fatal("invalid downloaded content replaced the good cache")
 			}
 		})
+	}
+}
+
+func TestPrepareRuleSetsRejectsOversizedBinaryRuleCount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(oversizedSRSRuleCountPayload(t))
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+	prepared, problems := prepareForTest(t, profile, t.TempDir())
+	if len(problems) != 1 || prepared.RuleSets[0].Enabled {
+		t.Fatalf("oversized binary rule count should be rejected, problems=%v", problems)
+	}
+	if !strings.Contains(problems[0], "规则数量超过") {
+		t.Fatalf("problems = %v, want rule count bound", problems)
 	}
 }
 

@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -34,6 +37,9 @@ const (
 	ruleSetCacheTTL = 24 * time.Hour
 	// ruleSetMaxBytes 单个规则集大小上限，挡住填错 URL 时把磁盘写满。
 	ruleSetMaxBytes = 20 << 20
+	// ruleSetMaxRules bounds the allocation made by sing-box's SRS parser. The
+	// count is read from the compressed payload before handing it to sing-box.
+	ruleSetMaxRules = 1 << 16
 )
 
 // prepareRuleSets 在 sing-box 启动前，把「sing-box 自己下载不了」的远程规则集
@@ -315,6 +321,9 @@ func validateRuleSetContent(content []byte, format string) error {
 	case "source":
 		err = json.Unmarshal(content, &compat)
 	case "binary":
+		if err = validateBinaryRuleSetSize(content); err != nil {
+			return err
+		}
 		compat, err = srs.Read(bytes.NewReader(content), false)
 	default:
 		return fmt.Errorf("不支持的规则集格式 %q", format)
@@ -333,6 +342,28 @@ func validateRuleSetContent(content []byte, format string) error {
 		if !rule.IsValid() {
 			return fmt.Errorf("规则集语义无效: 包含空规则")
 		}
+	}
+	return nil
+}
+
+// validateBinaryRuleSetSize checks the SRS rule count before sing-box allocates
+// its rule slice. A malformed compressed payload can otherwise encode an
+// enormous uvarint and make the daemon allocate before parsing returns an error.
+func validateBinaryRuleSetSize(content []byte) error {
+	if len(content) < 4 {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: 文件头不完整")
+	}
+	reader, err := zlib.NewReader(bytes.NewReader(content[4:]))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	defer reader.Close()
+	count, err := binary.ReadUvarint(bufio.NewReader(reader))
+	if err != nil {
+		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
+	}
+	if count > ruleSetMaxRules {
+		return fmt.Errorf("规则数量超过 %d 条上限", ruleSetMaxRules)
 	}
 	return nil
 }
