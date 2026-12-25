@@ -121,6 +121,32 @@ FINAL,Auto
 	}
 }
 
+func TestParseSurgeUDPRelayDoesNotEmitUDPOverTCP(t *testing.T) {
+	content := `[Proxy]
+VMess = vmess, vmess.example.com, 443, username=00000000-0000-0000-0000-000000000001, udp-relay=true
+Trojan = trojan, trojan.example.com, 443, password=secret, udp-relay=true
+`
+	r, err := Parse("", content, "surge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lines) != 2 {
+		t.Fatalf("got %d lines", len(r.Lines))
+	}
+	for _, line := range r.Lines {
+		if line.UDP {
+			t.Fatalf("udp-relay must not set UDP-over-TCP: %+v", line)
+		}
+		outbound := config.LineOutbound(&line)
+		if outbound == nil {
+			t.Fatalf("line did not produce an outbound: %+v", line)
+		}
+		if _, exists := outbound["udp_over_tcp"]; exists {
+			t.Fatalf("unexpected udp_over_tcp: %+v", outbound)
+		}
+	}
+}
+
 func TestParseSurgeQuotedPasswordWithComma(t *testing.T) {
 	content := `
 [Proxy]
