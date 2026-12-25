@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -107,7 +108,23 @@ func refreshAndroidRuleCopiesWithBudgetAndPaths(ctx context.Context, pending []p
 		}
 		if err == nil {
 			if totalBytes > 0 {
-				err = writeNERuleSetCacheWithQuotaAndPaths(item.LocalPath, content, maxNERuleSetBytes, activePaths)
+				if activePaths == nil {
+					oldSize := int64(0)
+					if info, statErr := os.Stat(item.LocalPath); statErr == nil {
+						oldSize = info.Size()
+					}
+					candidate := totalBytes - oldSize + int64(len(content))
+					if candidate > maxNERuleSetBytes {
+						err = fmt.Errorf("remote rule sets exceed the total size limit")
+					} else {
+						err = writeNERuleSetCache(item.LocalPath, content)
+						if err == nil {
+							totalBytes = candidate
+						}
+					}
+				} else {
+					err = writeNERuleSetCacheWithQuotaAndPaths(item.LocalPath, content, maxNERuleSetBytes, activePaths)
+				}
 			} else {
 				err = writeNERuleSetCache(item.LocalPath, content)
 			}
