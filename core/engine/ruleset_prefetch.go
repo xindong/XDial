@@ -212,6 +212,12 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 				continue
 			}
 		}
+		if line != nil && line.Enabled && line.Type == config.LineTypeURLTest && line.IsGroup() {
+			targets = append(targets, ruleSetPrefetchTarget{
+				ruleSetID: ruleSet.ID, fetchLineID: fetchLineID, singBoxManaged: true,
+			})
+			continue
+		}
 		targets = append(targets, ruleSetPrefetchTarget{
 			ruleSetID:   ruleSet.ID,
 			fetchLineID: fetchLineID,

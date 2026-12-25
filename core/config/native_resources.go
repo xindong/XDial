@@ -26,8 +26,15 @@ func ResolveSelectedLine(profile *Profile, lineID string) *Line {
 			return line
 		}
 		if line.IsGroup() {
+			if line.Type == LineTypeURLTest && line.GroupDefault == "" {
+				return line
+			}
 			if line.GroupDefault == "" {
-				return nil
+				if len(line.GroupMembers) == 0 {
+					return nil
+				}
+				lineID = line.GroupMembers[0]
+				continue
 			}
 			lineID = line.GroupDefault
 			continue

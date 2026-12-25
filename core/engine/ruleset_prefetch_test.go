@@ -616,8 +616,8 @@ func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
 	}
 	profile.FindLine("group").GroupDefault = ""
 	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
-	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "group" {
-		t.Fatalf("unselected group fetch target = %+v, want cache-only fallback", targets)
+	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "proxy" {
+		t.Fatalf("selector without default = %+v, want first member", targets)
 	}
 }
 

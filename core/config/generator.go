@@ -1025,6 +1025,12 @@ func effectiveRuleSetFetchProxyLineIDs(profile *Profile, scenario *Scenario) map
 		if line == nil || !line.Enabled {
 			continue
 		}
+		if line.IsGroup() {
+			if line.Type == LineTypeURLTest {
+				ids[line.ID] = true
+			}
+			continue
+		}
 		switch line.Type {
 		case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
 			ids[line.ID] = true
