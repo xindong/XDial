@@ -203,7 +203,7 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		}
 		if line != nil && line.Enabled {
 			switch line.Type {
-			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS, config.LineTypeSelector, config.LineTypeURLTest:
+			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
 				targets = append(targets, ruleSetPrefetchTarget{
 					ruleSetID:      ruleSet.ID,
 					fetchLineID:    fetchLineID,

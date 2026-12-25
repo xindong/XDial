@@ -614,6 +614,11 @@ func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
 	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "direct" {
 		t.Fatalf("direct-selected fetch target = %+v, want direct prefetch", targets)
 	}
+	profile.FindLine("group").GroupDefault = ""
+	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "group" {
+		t.Fatalf("unselected group fetch target = %+v, want cache-only fallback", targets)
+	}
 }
 
 func TestPrepareRuleSetsDoesNotSkipSubscriptionBindingWithDirectFetch(t *testing.T) {

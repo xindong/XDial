@@ -22,12 +22,19 @@ func ResolveSelectedLine(profile *Profile, lineID string) *Line {
 	for lineID != "" && !seen[lineID] {
 		seen[lineID] = true
 		line := profile.FindLine(lineID)
-		if line == nil || !line.IsGroup() || line.GroupDefault == "" {
+		if line == nil {
 			return line
 		}
-		lineID = line.GroupDefault
+		if line.IsGroup() {
+			if line.GroupDefault == "" {
+				return nil
+			}
+			lineID = line.GroupDefault
+			continue
+		}
+		return line
 	}
-	return profile.FindLine(lineID)
+	return nil
 }
 
 // Native rules remain sing-box expressions. This only classifies whether the
