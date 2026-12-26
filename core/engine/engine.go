@@ -342,6 +342,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// （详见 prepareRuleSets）。
 	prefetchCtx, cancelPrefetch := context.WithTimeout(ctx, ruleSetPrepareBudget)
 	fetcher := newStrictRuleSetFetcher(bridge, enterpriseDNS)
+	fetcher.underlayInterface = underlayInterface
 	if vpnLine != nil {
 		fetcher.vpnLineID = vpnLine.ID
 	}

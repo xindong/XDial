@@ -29,6 +29,7 @@ import (
 	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/control"
 	"golang.org/x/net/proxy"
 )
 
@@ -268,9 +269,10 @@ type ruleSetFetcher struct {
 	// vpn 为 nil 表示本次连接没有 AnyConnect 隧道可用。
 	vpn *http.Client
 	// vpnLineID 标识 vpn 客户端实际承载的线路，避免 fetch-only VPN 误借另一条隧道。
-	vpnLineID string
-	vpnDial   tunnelDialer
-	vpnDNS    string
+	vpnLineID         string
+	vpnDial           tunnelDialer
+	vpnDNS            string
+	underlayInterface string
 }
 
 // tunnelDialer 是"经 AnyConnect 隧道拨一个 IP:端口"，实现就是 VPNBridge.DialTCP。
@@ -412,8 +414,16 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 		fetchCtx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
 		defer cancel()
 		ctx = fetchCtx
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
 		lookup := net.DefaultResolver.LookupNetIP
-		dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		if !viaVPN && f.underlayInterface != "" {
+			dialer.Control = control.BindToInterface(control.NewDefaultInterfaceFinder(), f.underlayInterface, -1)
+			resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, address)
+			}}
+			lookup = resolver.LookupNetIP
+		}
+		dial := dialer.DialContext
 		if viaVPN {
 			if f.vpnDial == nil || f.vpnDNS == "" {
 				return nil, fmt.Errorf("经隧道获取规则时没有可用的隧道内 DNS")
