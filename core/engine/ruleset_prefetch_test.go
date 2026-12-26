@@ -323,6 +323,39 @@ func TestVPNBackgroundRefreshUsesTunnelFetcher(t *testing.T) {
 	}
 }
 
+func TestDirectBackgroundRefreshUsesUnderlayFetcher(t *testing.T) {
+	var directHits atomic.Int32
+	fetcher := &ruleSetFetcher{
+		direct: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			directHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(srsPayload())),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})},
+	}
+	task := ruleSetRefreshTask{
+		ruleSetID: "remote-policy", url: "https://rules.example.invalid/remote-policy.srs",
+		format: "binary", localPath: filepath.Join(t.TempDir(), "remote-policy.srs"), fetchLineID: "direct",
+	}
+	engine := &Engine{}
+	if err := engine.refreshRuleSet(context.Background(), 0, task, ruleSetRefreshCredential{}, fetcher); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if directHits.Load() != 1 {
+		t.Fatalf("underlay fetch hits = %d, want 1", directHits.Load())
+	}
+	_, routes, _, err := buildRuleSetRefreshRoutes([]ruleSetRefreshTask{task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("direct refresh routes = %+v, want no loopback SOCKS route", routes)
+	}
+}
+
 func TestRuleSetRefreshRejectsInsecureOrCredentialURLs(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		t.Fatalf("insecure URL reached transport: %s", req.URL)

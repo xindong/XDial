@@ -531,10 +531,11 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 	routes := make([]config.RuleSetRefreshRoute, 0, len(tasks))
 	credentials := make(map[string]ruleSetRefreshCredential, len(tasks))
 	for index, task := range tasks {
-		if task.viaVPN {
-			// AnyConnect has its own tunnel DNS and dialer. It never needs the
-			// loopback SOCKS route, whose shared "vpn" tag could point at a
-			// different active line.
+		if task.viaVPN || task.fetchLineID == "direct" {
+			// Direct and AnyConnect use their own strict fetcher DNS/dialer. They
+			// never need the loopback SOCKS route, whose shared "vpn" tag could
+			// point at a different active line and whose proxy path uses public
+			// DoH.
 			continue
 		}
 		secret := make([]byte, 18)
@@ -624,11 +625,11 @@ func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefre
 	}
 	var content []byte
 	var err error
-	if task.viaVPN {
+	if task.viaVPN || task.fetchLineID == "direct" {
 		if fetcher == nil {
-			return fmt.Errorf("AnyConnect 隧道不可用")
+			return fmt.Errorf("规则获取器不可用")
 		}
-		content, err = fetcher.download(ctx, task.url, true, task.fetchLineID, task.format)
+		content, err = fetcher.download(ctx, task.url, task.viaVPN, task.fetchLineID, task.format)
 	} else {
 		dialer, dialErr := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
 		if dialErr != nil {
