@@ -14,6 +14,39 @@ func (line *Line) IsGroup() bool {
 	return line != nil && (line.Type == LineTypeSelector || line.Type == LineTypeURLTest)
 }
 
+// ResolveSelectedLine returns the currently selected concrete member of a
+// selector/url-test line. Acquisition paths use this to apply the selected
+// member's DNS and outbound semantics without changing the user's binding.
+func ResolveSelectedLine(profile *Profile, lineID string) *Line {
+	seen := map[string]bool{}
+	for lineID != "" && !seen[lineID] {
+		seen[lineID] = true
+		line := profile.FindLine(lineID)
+		if line == nil {
+			if lineID == builtinDirectLineID {
+				return &Line{ID: builtinDirectLineID, Type: LineTypeDirect, Enabled: true}
+			}
+			return line
+		}
+		if line.IsGroup() {
+			if line.Type == LineTypeURLTest && line.GroupDefault == "" {
+				return line
+			}
+			if line.GroupDefault == "" {
+				if len(line.GroupMembers) == 0 {
+					return nil
+				}
+				lineID = line.GroupMembers[0]
+				continue
+			}
+			lineID = line.GroupDefault
+			continue
+		}
+		return line
+	}
+	return nil
+}
+
 // Native rules remain sing-box expressions. This only classifies whether the
 // whole expression can be evaluated before DNS, not whether a flow matches it.
 func nativeRuleDomainOnly(raw json.RawMessage) bool {

@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/things-go/go-socks5"
+	"golang.org/x/net/proxy"
 
 	"github.com/kafeifei/xdial/core/config"
 	"sslcon/session"
@@ -337,11 +341,16 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// 启动阶段直接 FATAL，而 vpn / direct 这几类绑定需要在它启动前完成下载
 	// （详见 prepareRuleSets）。
 	prefetchCtx, cancelPrefetch := context.WithTimeout(ctx, ruleSetPrepareBudget)
-	prepared, ruleSetProblems, err := prepareRuleSets(
+	fetcher := newStrictRuleSetFetcher(bridge, enterpriseDNS)
+	fetcher.underlayInterface = underlayInterface
+	if vpnLine != nil {
+		fetcher.vpnLineID = vpnLine.ID
+	}
+	prepared, ruleSetProblems, refreshTasks, err := prepareRuleSetsWithRefresh(
 		prefetchCtx,
 		profile,
 		ruleSetCacheDirectory(e.statePath),
-		newRuleSetFetcher(bridge, enterpriseDNS),
+		fetcher,
 	)
 	cancelPrefetch()
 	if err != nil {
@@ -372,10 +381,60 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		releasePartial()
 		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", underlayInterface, confirmedUnderlay)
 	}
-
-	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
-	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface); err != nil {
+	refreshPort, refreshRoutes, refreshCreds, err := buildRuleSetRefreshRoutes(refreshTasks)
+	if err != nil {
 		releasePartial()
+		return err
+	}
+
+	initialRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	backgroundRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
+	for _, task := range refreshTasks {
+		if task.initial {
+			initialRefreshTasks = append(initialRefreshTasks, task)
+		} else {
+			backgroundRefreshTasks = append(backgroundRefreshTasks, task)
+		}
+	}
+	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
+	// Register cleanup before the first sing-box spawn. Any failure after this
+	// point, including initial rule refresh or cancellation, must stop the local
+	// process and bridge while they are still local variables.
+	resourcesCommitted := false
+	defer func() {
+		if !resourcesCommitted {
+			singbox.Stop()
+			releasePartial()
+		}
+	}()
+	// A proxy-managed rule set without a usable cache is a startup dependency.
+	// Fetch it through the just-started, authenticated acquisition route while the
+	// engine is still Connecting. Only after the atomic cache commit do we restart
+	// sing-box against the local snapshot and allow Connected to be reported.
+	if len(initialRefreshTasks) > 0 {
+		if err := singbox.Start(prepared, "", "", nil, "", refreshRoutes, true); err != nil {
+			return fmt.Errorf("规则刷新会话启动失败: %w", err)
+		}
+		if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, initialRefreshTasks, refreshCreds, fetcher); err != nil {
+			return fmt.Errorf("规则集首次刷新失败: %w", err)
+		}
+		for _, task := range initialRefreshTasks {
+			if ruleSet := prepared.FindRuleSet(task.ruleSetID); ruleSet != nil {
+				ruleSet.Format = task.format
+				ruleSet.URL = "file://" + task.localPath
+			}
+		}
+		singbox.Stop()
+		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
+		if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
+			return err
+		}
+		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
+			return fmt.Errorf("sing-box 启动失败: %w", err)
+		}
+	} else if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
+		return err
+	} else if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
 
@@ -387,13 +446,6 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// 这段等待发生在资源正式提交到 Engine 之前，所以任何失败/用户取消都必须同时
 	// 停掉刚 spawn 的 sing-box。否则 Stop 看不到局部变量里的进程，会留下一个仍在
 	// 接管 TUN 的孤儿数据面。
-	resourcesCommitted := false
-	defer func() {
-		if !resourcesCommitted {
-			singbox.Stop()
-			releasePartial()
-		}
-	}()
 	if err := waitForActiveTailscaleEgress(ctx, prepared); err != nil {
 		return err
 	}
@@ -424,9 +476,25 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	resourcesCommitted = true
 	e.setStatus(StatusConnected)
 	e.mu.Unlock()
+	if len(backgroundRefreshTasks) > 0 {
+		go func() {
+			e.refreshBackgroundRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds, fetcher)
+		}()
+	}
 
 	if closeCh != nil {
 		go e.monitorVPN(closeCh)
+	}
+	return nil
+}
+
+func (e *Engine) verifyDataPlaneUnderlay(ctx context.Context, expected string) error {
+	current, err := e.snapshotDataPlaneUnderlay(ctx)
+	if err != nil {
+		return fmt.Errorf("Underlay 不兼容: %w", err)
+	}
+	if current != expected {
+		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", expected, current)
 	}
 	return nil
 }
@@ -444,6 +512,161 @@ func (e *Engine) snapshotDataPlaneUnderlay(ctx context.Context) (string, error) 
 		detect = detectDataPlaneUnderlayInterface
 	}
 	return detect(ctx)
+}
+
+type ruleSetRefreshCredential struct {
+	username string
+	password string
+}
+
+func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSetRefreshRoute, map[string]ruleSetRefreshCredential, error) {
+	if len(tasks) == 0 {
+		return 0, nil, nil, nil
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("规则刷新入口不可用: %w", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	routes := make([]config.RuleSetRefreshRoute, 0, len(tasks))
+	credentials := make(map[string]ruleSetRefreshCredential, len(tasks))
+	for index, task := range tasks {
+		if task.viaVPN || task.fetchLineID == "direct" {
+			// Direct and AnyConnect use their own strict fetcher DNS/dialer. They
+			// never need the loopback SOCKS route, whose shared "vpn" tag could
+			// point at a different active line and whose proxy path uses public
+			// DoH.
+			continue
+		}
+		secret := make([]byte, 18)
+		if _, err := rand.Read(secret); err != nil {
+			return 0, nil, nil, fmt.Errorf("生成规则刷新凭据失败: %w", err)
+		}
+		cred := ruleSetRefreshCredential{
+			username: fmt.Sprintf("rule-refresh-%d", index),
+			password: hex.EncodeToString(secret),
+		}
+		credentials[task.ruleSetID] = cred
+		routes = append(routes, config.RuleSetRefreshRoute{
+			Username: cred.username,
+			Password: cred.password,
+			LineID:   task.fetchLineID,
+			Port:     port,
+		})
+	}
+	return port, routes, credentials, nil
+}
+
+func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential, fetcher *ruleSetFetcher) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	workCtx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
+	defer cancel()
+	deadline := time.NewTimer(ruleSetFetchTimeout)
+	defer deadline.Stop()
+	var lastErr error
+	pending := append([]ruleSetRefreshTask(nil), tasks...)
+	for {
+		next := make([]ruleSetRefreshTask, 0, len(pending))
+		for _, task := range pending {
+			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID], fetcher); err != nil {
+				lastErr = err
+				if isTransientRuleSetRefreshError(err) {
+					next = append(next, task)
+				} else {
+					return err
+				}
+			}
+		}
+		if len(next) == 0 {
+			return nil
+		}
+		pending = next
+		select {
+		case <-workCtx.Done():
+			return workCtx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("规则刷新失败: %s", ruleSetRefreshErrorCategory(lastErr))
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (e *Engine) refreshBackgroundRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential, fetcher *ruleSetFetcher) {
+	for _, task := range tasks {
+		if err := e.refreshRuleSetsWithRetry(ctx, port, []ruleSetRefreshTask{task}, credentials, fetcher); err != nil {
+			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "category", ruleSetRefreshErrorCategory(err))
+		}
+	}
+}
+
+func isTransientRuleSetRefreshError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	message := err.Error()
+	for _, permanent := range []string{
+		"remote address", "invalid source", "HTTP 4", "HTTP 5",
+		"remote content exceeds", "内容为空", "超过 ", "SRS", "rule set",
+	} {
+		if strings.Contains(message, permanent) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefreshTask, cred ruleSetRefreshCredential, fetcher *ruleSetFetcher) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	var content []byte
+	var err error
+	if task.viaVPN || task.fetchLineID == "direct" {
+		if fetcher == nil {
+			return fmt.Errorf("规则获取器不可用")
+		}
+		content, err = fetcher.download(ctx, task.url, task.viaVPN, task.fetchLineID, task.format)
+	} else {
+		dialer, dialErr := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
+		if dialErr != nil {
+			return dialErr
+		}
+		content, err = downloadRuleSetThroughProxy(ctx, dialer, task.url, task.format)
+	}
+	if err == nil {
+		err = validateRuleSetContent(content, task.format)
+	}
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	if err := writeRuleSetCache(task.localPath, content); err != nil {
+		return err
+	}
+	slog.Info("rule set refreshed through acquisition line", "rule_set", task.ruleSetID, "line", task.fetchLineID)
+	return nil
+}
+
+func ruleSetRefreshErrorCategory(err error) string {
+	if err == nil {
+		return "none"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "download_failed"
 }
 
 // takeoverDNSLocked 在开关允许时接管系统 DNS。调用方必须持 e.mu（见 connectInternal

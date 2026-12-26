@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path"
 	"strings"
 	"unicode"
@@ -130,7 +131,30 @@ func GenerateSingBox(profile *Profile, socksPort int, vpnServerIP string) ([]byt
 // 操作系统默认路由的接口。空值必须报错，不能回落到 sing-tun 在 macOS 上会跳过
 // 无网关 utun 的 auto_detect_interface。
 func GenerateSingBoxDesktop(profile *Profile, socksPort int, vpnServerIP, basePath string, enterpriseDNS []string, underlayInterface string) ([]byte, error) {
-	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil)
+	return GenerateSingBoxDesktopWithRefresh(profile, socksPort, vpnServerIP, basePath, enterpriseDNS, underlayInterface, nil)
+}
+
+// RuleSetRefreshRoute grants the daemon one authenticated loopback SOCKS user
+// whose requests are routed through the rule set's acquisition line.
+type RuleSetRefreshRoute struct {
+	Username string
+	Password string
+	LineID   string
+	Port     int
+}
+
+func GenerateSingBoxDesktopWithRefresh(profile *Profile, socksPort int, vpnServerIP, basePath string, enterpriseDNS []string, underlayInterface string, refreshRoutes []RuleSetRefreshRoute) ([]byte, error) {
+	return generateSingBox(profile, socksPort, vpnServerIP, PlatformMacOS, basePath, enterpriseDNS, nil, underlayInterface, nil, refreshRoutes, false)
+}
+
+// GenerateSingBoxRuleSetRefresh builds a temporary loopback-only session used
+// before the formal scenario starts. It contains only acquisition outbounds and
+// the authenticated refresh SOCKS inbound.
+func GenerateSingBoxRuleSetRefresh(profile *Profile, basePath string, refreshRoutes []RuleSetRefreshRoute) ([]byte, error) {
+	clone := *profile
+	clone.Scenarios = []Scenario{{ID: "rule-set-refresh", DefaultLineID: builtinDirectLineID}}
+	clone.ActiveScenarioID = "rule-set-refresh"
+	return generateSingBox(&clone, 0, "", PlatformMacOS, basePath, nil, nil, "", nil, refreshRoutes, true)
 }
 
 // GenerateSingBoxFor 生成 sing-box JSON 配置,platform 决定平台相关字段的取舍。
@@ -146,7 +170,7 @@ func GenerateSingBoxFor(profile *Profile, socksPort int, vpnServerIP string, pla
 	if len(underlayInterfaces) == 1 {
 		underlayInterface = underlayInterfaces[0]
 	}
-	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil)
+	return generateSingBox(profile, socksPort, vpnServerIP, platform, basePath, nil, nil, underlayInterface, nil, nil, false)
 }
 
 // GenerateSingBoxAndroid uses the OS-provided Underlay DNS for the existing
@@ -155,7 +179,7 @@ func GenerateSingBoxAndroid(profile *Profile, basePath string, systemDNS []strin
 	if _, err := validateTransparentProxySystemDNS(systemDNS); err != nil {
 		return nil, err
 	}
-	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil)
+	return generateSingBox(profile, 0, "", PlatformNE, basePath, nil, systemDNS, "", nil, nil, false)
 }
 
 type transparentProxyIngress struct {
@@ -287,6 +311,8 @@ func GenerateSingBoxTransparentProxyWithLineCapabilities(
 			password:      password,
 			addressFamily: addressFamily,
 		},
+		nil,
+		false,
 	)
 }
 
@@ -406,6 +432,8 @@ func generateSingBox(
 	systemDNS []string,
 	underlayInterface string,
 	transparentIngress *transparentProxyIngress,
+	refreshRoutes []RuleSetRefreshRoute,
+	refreshOnly bool,
 ) ([]byte, error) {
 	var groupErr error
 	profile, groupErr = ExpandRuleSetGroups(profile)
@@ -436,6 +464,14 @@ func generateSingBox(
 		return nil, fmt.Errorf("transparent proxy session username is too long for application rules")
 	}
 	activeLineIDs, activeSubscriptionIDs := effectiveActiveTargetIDs(profile, scenario)
+	for lineID := range effectiveRuleSetFetchProxyLineIDs(profile, scenario) {
+		activeLineIDs[lineID] = true
+	}
+	if refreshOnly {
+		for _, refresh := range refreshRoutes {
+			activeLineIDs[refresh.LineID] = true
+		}
+	}
 	expandGroupLineIDs(profile, activeLineIDs)
 	activeVPNIDs := effectiveActiveVPNLineIDs(profile, scenario)
 	activeTailscaleIDs := effectiveActiveTailscaleLineIDs(profile, scenario)
@@ -743,6 +779,26 @@ func generateSingBox(
 		}
 	}
 
+	if platform == PlatformMacOS && len(refreshRoutes) > 0 {
+		refreshRules := make([]map[string]interface{}, 0, len(refreshRoutes))
+		for _, refresh := range refreshRoutes {
+			line := profile.FindLine(refresh.LineID)
+			if line == nil || !line.Enabled {
+				return nil, fmt.Errorf("rule-set refresh line %q is unavailable", refresh.LineID)
+			}
+			tag := resolveOutboundTag(line)
+			if !validTags[tag] {
+				return nil, fmt.Errorf("rule-set refresh line %q has no outbound", refresh.LineID)
+			}
+			refreshRules = append(refreshRules, map[string]interface{}{
+				"inbound":   []string{"xdial-rule-set-refresh-in"},
+				"auth_user": []string{refresh.Username},
+				"outbound":  tag,
+			})
+		}
+		routeRules = append(refreshRules, routeRules...)
+	}
+
 	route := map[string]interface{}{
 		"rules": routeRules,
 		"final": defaultTag,
@@ -770,11 +826,15 @@ func generateSingBox(
 	} else if platform == PlatformTransparentProxy && transparentIngress.androidResource {
 		route["auto_detect_interface"] = true
 	} else if platform == PlatformMacOS || platform == PlatformTransparentProxy {
-		underlayInterface = strings.TrimSpace(underlayInterface)
-		if underlayInterface == "" {
-			return nil, fmt.Errorf("desktop underlay interface snapshot is unavailable")
+		if refreshOnly {
+			// The temporary acquisition session has no TUN or system route.
+		} else {
+			underlayInterface = strings.TrimSpace(underlayInterface)
+			if underlayInterface == "" {
+				return nil, fmt.Errorf("desktop underlay interface snapshot is unavailable")
+			}
+			route["default_interface"] = underlayInterface
 		}
-		route["default_interface"] = underlayInterface
 	} else if platform == PlatformNE {
 		// Apple 移动端由 NWPathMonitor 经 PlatformInterface 提供系统网络变化。
 		route["auto_detect_interface"] = true
@@ -851,8 +911,11 @@ func generateSingBox(
 		}
 	}
 	var inbounds []map[string]interface{}
-	if transparentIngress == nil || (!transparentIngress.androidResource && !transparentIngress.nativeFlow) {
+	if !refreshOnly && (transparentIngress == nil || (!transparentIngress.androidResource && !transparentIngress.nativeFlow)) {
 		inbounds = []map[string]interface{}{inbound}
+	}
+	if platform == PlatformMacOS && len(refreshRoutes) > 0 {
+		inbounds = append(inbounds, buildRuleSetRefreshInbound(refreshRoutes))
 	}
 
 	cfg := SingBoxConfig{
@@ -943,6 +1006,37 @@ func effectiveActiveTargetIDs(profile *Profile, scenario *Scenario) (map[string]
 		addTarget(binding.LineID, binding.SubscriptionID)
 	}
 	return lineIDs, subscriptionIDs
+}
+
+// effectiveRuleSetFetchProxyLineIDs returns only proxy lines needed as
+// sing-box acquisition outbounds. They are deliberately kept separate from
+// effectiveActiveTargetIDs because a fetch-only line must not affect user
+// traffic or Wi-Fi VPN DirectOnly decisions.
+func effectiveRuleSetFetchProxyLineIDs(profile *Profile, scenario *Scenario) map[string]bool {
+	ids := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, binding := range scenario.Bindings {
+		ruleSet := profile.FindRuleSet(binding.RuleSetID)
+		if ruleSet == nil || !ruleSet.Enabled || ruleSet.Type != RuleSetTypeURL || seen[ruleSet.ID] {
+			continue
+		}
+		seen[ruleSet.ID] = true
+		line := ResolveSelectedLine(profile, ruleSet.EffectiveFetchLineID())
+		if line == nil || !line.Enabled {
+			continue
+		}
+		if line.IsGroup() {
+			if line.Type == LineTypeURLTest {
+				ids[line.ID] = true
+			}
+			continue
+		}
+		switch line.Type {
+		case LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
+			ids[line.ID] = true
+		}
+	}
+	return ids
 }
 
 // activeApplicationRuleSetSelectors returns only process selectors that are
@@ -1163,6 +1257,27 @@ func buildTUNInbound(vpnServerIP string, platform Platform) map[string]interface
 		inbound["route_exclude_address"] = []string{vpnServerIP + "/32"}
 	}
 	return inbound
+}
+
+func buildRuleSetRefreshInbound(routes []RuleSetRefreshRoute) map[string]interface{} {
+	users := make([]map[string]interface{}, 0, len(routes))
+	for _, route := range routes {
+		users = append(users, map[string]interface{}{
+			"username": route.Username,
+			"password": route.Password,
+		})
+	}
+	port := routes[0].Port
+	if port == 0 {
+		port = 29877
+	}
+	return map[string]interface{}{
+		"type":        "socks",
+		"tag":         "xdial-rule-set-refresh-in",
+		"listen":      "127.0.0.1",
+		"listen_port": port,
+		"users":       users,
+	}
 }
 
 // desktopPublicDNSTag 是桌面端的默认解析器：IP 直连的 DoH（阿里 223.5.5.5）。
@@ -2876,7 +2991,10 @@ func sbResolveRuleSetFormat(c *RuleSet) string {
 			return "source"
 		}
 	}
-	ext := strings.ToLower(path.Ext(c.URL))
+	ext := ""
+	if parsed, err := url.Parse(c.URL); err == nil {
+		ext = strings.ToLower(path.Ext(parsed.Path))
+	}
 	switch ext {
 	case ".srs":
 		return "binary"

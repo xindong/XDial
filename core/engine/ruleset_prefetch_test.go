@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,7 +73,7 @@ func remotePolicyProfile(url string, line config.Line, binding config.RuleBindin
 	return &config.Profile{
 		Lines: []config.Line{line},
 		RuleSets: []config.RuleSet{{
-			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true, URL: url,
+			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true, URL: url, FetchLineID: binding.LineID,
 		}},
 		Scenarios: []config.Scenario{{
 			ID: "m", Bindings: []config.RuleBinding{binding}, DefaultLineID: "direct",
@@ -101,6 +102,17 @@ func prepareForTestResult(t *testing.T, profile *config.Profile, dir string) (*c
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return prepareRuleSets(ctx, profile, dir, newRuleSetFetcher(nil, nil))
+}
+
+func prepareForTestWithFetcher(t *testing.T, profile *config.Profile, dir string, fetcher *ruleSetFetcher) (*config.Profile, []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prepared, problems, err := prepareRuleSets(ctx, profile, dir, fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared, problems
 }
 
 // 绑到 direct 的规则集描述的往往正是 Underlay 取不到的内容；为避免 sing-box
@@ -137,6 +149,231 @@ func TestPrepareRuleSetsMaterializesDirectBoundSet(t *testing.T) {
 		t.Fatalf("caller profile was mutated: %s", profile.RuleSets[0].URL)
 	}
 }
+
+func TestStrictRuleSetFetcherRejectsPlainHTTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+	profile := remotePolicyProfile(server.URL+"/remote-policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+	_, _, _, err := prepareRuleSetsWithRefresh(context.Background(), profile, t.TempDir(), newStrictRuleSetFetcher(nil, nil))
+	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("strict prefetch error = %v, want HTTPS rejection", err)
+	}
+}
+
+func TestPrepareRuleSetsUsesFetchLineInsteadOfTrafficBinding(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	var directHits, vpnHits atomic.Int32
+	recordingTransport := func(hits *atomic.Int32) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return http.DefaultTransport.RoundTrip(req)
+		})
+	}
+	fetcher := &ruleSetFetcher{
+		direct: &http.Client{Transport: recordingTransport(&directHits)},
+		vpn:    &http.Client{Transport: recordingTransport(&vpnHits)},
+	}
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		config.Line{ID: "vpn", Type: config.LineTypeVPN, Enabled: true},
+		config.RuleBinding{LineID: "vpn"},
+	)
+	profile.Lines = append(profile.Lines, directRuleSetLine())
+	profile.RuleSets[0].FetchLineID = "direct"
+
+	prepared, problems := prepareForTestWithFetcher(t, profile, t.TempDir(), fetcher)
+	if len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+	if !strings.HasPrefix(prepared.RuleSets[0].URL, "file://") {
+		t.Fatalf("rule set was not materialized: %s", prepared.RuleSets[0].URL)
+	}
+	if directHits.Load() != 1 || vpnHits.Load() != 0 {
+		t.Fatalf("fetch hits = direct:%d vpn:%d, want direct:1 vpn:0", directHits.Load(), vpnHits.Load())
+	}
+}
+
+func TestGeneratedConfigIncludesProxyFetchLineOutbound(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "proxy"
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+
+	data, err := config.GenerateSingBoxDesktop(profile, 0, "", t.TempDir(), nil, "en0")
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	var generated struct {
+		Outbounds []map[string]interface{} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	for _, outbound := range generated.Outbounds {
+		if outbound["type"] == "trojan" {
+			return
+		}
+	}
+	t.Fatalf("fetch-only proxy outbound missing from generated config: %s", data)
+}
+
+func TestGeneratedConfigIncludesAuthenticatedRuleSetRefreshRoute(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "proxy"
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+	data, err := config.GenerateSingBoxDesktopWithRefresh(profile, 0, "", t.TempDir(), nil, "en0", []config.RuleSetRefreshRoute{{
+		Username: "refresh-user", Password: "refresh-pass", LineID: "proxy", Port: 29877,
+	}})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	var generated struct {
+		Inbounds []map[string]interface{} `json:"inbounds"`
+		Route    struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(data, &generated); err != nil {
+		t.Fatal(err)
+	}
+	var foundInbound, foundRule bool
+	for _, inbound := range generated.Inbounds {
+		if inbound["tag"] != "xdial-rule-set-refresh-in" {
+			continue
+		}
+		foundInbound = true
+		if inbound["listen"] != "127.0.0.1" || inbound["listen_port"] != float64(29877) {
+			t.Fatalf("refresh inbound = %v", inbound)
+		}
+		users, ok := inbound["users"].([]interface{})
+		if !ok || len(users) != 1 || users[0].(map[string]interface{})["username"] != "refresh-user" {
+			t.Fatalf("refresh users = %v", inbound["users"])
+		}
+	}
+	for _, rule := range generated.Route.Rules {
+		if rule["inbound"] == nil {
+			continue
+		}
+		users, ok := rule["auth_user"].([]interface{})
+		if ok && len(users) == 1 && users[0] == "refresh-user" {
+			foundRule = true
+			if rule["outbound"] == nil {
+				t.Fatalf("refresh route has no outbound: %v", rule)
+			}
+		}
+	}
+	if !foundInbound || !foundRule {
+		t.Fatalf("refresh config missing inbound=%v route=%v: %s", foundInbound, foundRule, data)
+	}
+}
+
+func TestVPNBackgroundRefreshUsesTunnelFetcher(t *testing.T) {
+	var vpnHits atomic.Int32
+	fetcher := &ruleSetFetcher{
+		vpn: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			vpnHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(srsPayload())),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})},
+		vpnLineID: "vpn-a",
+	}
+	task := ruleSetRefreshTask{
+		ruleSetID: "remote-policy", url: "https://rules.example.invalid/remote-policy.srs",
+		format: "binary", localPath: filepath.Join(t.TempDir(), "remote-policy.srs"),
+		fetchLineID: "vpn-a", viaVPN: true,
+	}
+	engine := &Engine{}
+	if err := engine.refreshRuleSet(context.Background(), 0, task, ruleSetRefreshCredential{}, fetcher); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if vpnHits.Load() != 1 {
+		t.Fatalf("tunnel fetch hits = %d, want 1", vpnHits.Load())
+	}
+	_, routes, _, err := buildRuleSetRefreshRoutes([]ruleSetRefreshTask{task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("VPN refresh routes = %+v, want no loopback SOCKS route", routes)
+	}
+}
+
+func TestDirectBackgroundRefreshUsesUnderlayFetcher(t *testing.T) {
+	var directHits atomic.Int32
+	fetcher := &ruleSetFetcher{
+		direct: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			directHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(srsPayload())),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})},
+	}
+	task := ruleSetRefreshTask{
+		ruleSetID: "remote-policy", url: "https://rules.example.invalid/remote-policy.srs",
+		format: "binary", localPath: filepath.Join(t.TempDir(), "remote-policy.srs"), fetchLineID: "direct",
+	}
+	engine := &Engine{}
+	if err := engine.refreshRuleSet(context.Background(), 0, task, ruleSetRefreshCredential{}, fetcher); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if directHits.Load() != 1 {
+		t.Fatalf("underlay fetch hits = %d, want 1", directHits.Load())
+	}
+	_, routes, _, err := buildRuleSetRefreshRoutes([]ruleSetRefreshTask{task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("direct refresh routes = %+v, want no loopback SOCKS route", routes)
+	}
+}
+
+func TestRuleSetRefreshRejectsInsecureOrCredentialURLs(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("insecure URL reached transport: %s", req.URL)
+		return nil, nil
+	})}
+	for _, rawURL := range []string{
+		"http://rules.example.invalid/rules.srs",
+		"https://user:token@rules.example.invalid/rules.srs?secret=fixture",
+	} {
+		if _, err := downloadRuleSetWithRefreshClient(context.Background(), client, rawURL); err == nil {
+			t.Fatalf("URL was accepted: %s", rawURL)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // 生成器只认 file:// 才输出 type:local，这里把两步接起来验证真实产物。
 func TestPreparedRuleSetGeneratesLocalResource(t *testing.T) {
@@ -313,6 +550,96 @@ func TestPrepareRuleSetsFallsBackToStaleCache(t *testing.T) {
 	}
 }
 
+func TestPrepareRuleSetsSeedsCacheWhenProxyFetchLineChanges(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		t.Run(map[bool]string{true: "fresh", false: "stale"}[fresh], func(t *testing.T) {
+			dir := t.TempDir()
+			profile := remotePolicyProfile(
+				"https://offline.example.invalid/rules.srs",
+				config.Line{ID: "proxy", Type: config.LineTypeTrojan, Enabled: true},
+				config.RuleBinding{LineID: "proxy"},
+			)
+			cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], "binary")
+			if err := os.WriteFile(cachePath, srsPayload(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !fresh {
+				old := time.Now().Add(-72 * time.Hour)
+				if err := os.Chtimes(cachePath, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			prepared, problems, refreshTasks, err := prepareRuleSetsWithRefresh(ctx, profile, dir, newRuleSetFetcher(nil, nil))
+			cancel()
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			if len(problems) != 0 {
+				t.Fatalf("problems = %v", problems)
+			}
+			if prepared.RuleSets[0].URL != "file://"+cachePath {
+				t.Fatalf("cached rule set was discarded: %s", prepared.RuleSets[0].URL)
+			}
+			if fresh && len(refreshTasks) != 0 {
+				t.Fatalf("fresh cache scheduled refresh: %+v", refreshTasks)
+			}
+			if !fresh {
+				if len(refreshTasks) != 1 {
+					t.Fatalf("stale cache refresh tasks = %d, want 1", len(refreshTasks))
+				}
+				if refreshTasks[0].url != profile.RuleSets[0].URL || refreshTasks[0].localPath != cachePath {
+					t.Fatalf("refresh task = %+v", refreshTasks[0])
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareRuleSetsDoesNotRefreshVPNCacheThroughAnotherTunnel(t *testing.T) {
+	dir := t.TempDir()
+	profile := &config.Profile{
+		Lines: []config.Line{
+			directRuleSetLine(),
+			{ID: "vpn-a", Type: config.LineTypeVPN, Enabled: true},
+			{ID: "vpn-b", Type: config.LineTypeVPN, Enabled: true},
+		},
+		RuleSets: []config.RuleSet{{
+			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true,
+			URL: "https://rules.example.invalid/remote-policy.srs", FetchLineID: "vpn-b",
+		}},
+		Scenarios: []config.Scenario{{
+			ID: "m", Bindings: []config.RuleBinding{{RuleSetID: "remote-policy", LineID: "direct"}}, DefaultLineID: "direct",
+		}},
+		ActiveScenarioID: "m",
+	}
+	cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], "binary")
+	if err := os.WriteFile(cachePath, srsPayload(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(cachePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := newRuleSetFetcher(nil, nil)
+	fetcher.vpnLineID = "vpn-a"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prepared, problems, refreshTasks, err := prepareRuleSetsWithRefresh(ctx, profile, dir, fetcher)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v", problems)
+	}
+	if prepared.RuleSets[0].URL != "file://"+cachePath {
+		t.Fatalf("url = %s, want stale cache", prepared.RuleSets[0].URL)
+	}
+	if len(refreshTasks) != 0 {
+		t.Fatalf("refresh tasks = %+v, want none for a different active VPN tunnel", refreshTasks)
+	}
+}
+
 // 缓存够新时一个网络请求都不该发：连接路径上不做无谓等待。
 func TestPrepareRuleSetsReusesFreshCache(t *testing.T) {
 	var hits atomic.Int32
@@ -335,7 +662,7 @@ func TestPrepareRuleSetsReusesFreshCache(t *testing.T) {
 	}
 }
 
-// 绑在订阅/代理线路上的规则集由 sing-box 自己下（download_detour 那条路是通的），
+// 绑在代理线路上的规则集由 sing-box 自己下（download_detour 那条路是通的），
 // daemon 不插手。
 func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 	var hits atomic.Int32
@@ -350,11 +677,6 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 		line    config.Line
 		binding config.RuleBinding
 	}{
-		{
-			name:    "subscription",
-			line:    directRuleSetLine(),
-			binding: config.RuleBinding{SubscriptionID: "sub"},
-		},
 		{
 			name:    "shadowsocks line",
 			line:    config.Line{ID: "ss", Type: config.LineTypeShadowsocks, Enabled: true},
@@ -380,6 +702,84 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("hits = %d, want 0", hits.Load())
+	}
+}
+
+func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
+	profile := remotePolicyProfile(
+		"https://rules.example.invalid/remote-policy.srs",
+		config.Line{ID: "group", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"direct", "proxy"}, GroupDefault: "proxy"},
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.Lines = append(profile.Lines, config.Line{
+		ID: "proxy", Type: config.LineTypeTrojan, Enabled: true,
+		TrojanServer: "proxy.example.invalid", TrojanPort: 443,
+		TrojanPassword: "fixture", TrojanSNI: "proxy.example.invalid",
+	})
+	profile.RuleSets[0].FetchLineID = "group"
+	targets := ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "proxy" {
+		t.Fatalf("selector fetch target = %+v, want selected proxy member", targets)
+	}
+	profile.FindLine("group").GroupDefault = "direct"
+	profile.Lines = append(profile.Lines, directRuleSetLine())
+	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "direct" {
+		t.Fatalf("direct-selected fetch target = %+v, want direct prefetch", targets)
+	}
+	profile.FindLine("group").GroupDefault = ""
+	profile.Lines = []config.Line{*profile.FindLine("group"), *profile.FindLine("proxy")}
+	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
+	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "direct" {
+		t.Fatalf("selector without default = %+v, want built-in direct member", targets)
+	}
+}
+
+func TestPrepareRuleSetsDoesNotSkipSubscriptionBindingWithDirectFetch(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		directRuleSetLine(),
+		config.RuleBinding{SubscriptionID: "sub"},
+	)
+	prepared, problems := prepareForTest(t, profile, t.TempDir())
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v", problems)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("direct fetch hits = %d, want 1", hits.Load())
+	}
+	if !strings.HasPrefix(prepared.RuleSets[0].URL, "file://") {
+		t.Fatalf("rule set was not materialized: %s", prepared.RuleSets[0].URL)
+	}
+}
+
+func TestPrepareRuleSetsNeverFallsBackToDirectForTailscaleFetch(t *testing.T) {
+	var directHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Write(srsPayload())
+	}))
+	defer server.Close()
+
+	profile := remotePolicyProfile(
+		server.URL+"/remote-policy.srs",
+		config.Line{ID: "ts", Type: config.LineTypeTailscale, Enabled: true},
+		config.RuleBinding{LineID: "direct"},
+	)
+	profile.RuleSets[0].FetchLineID = "ts"
+	_, _, err := prepareForTestResult(t, profile, t.TempDir())
+	if err == nil {
+		t.Fatal("expected unsupported Tailscale acquisition to fail closed")
+	}
+	if directHits.Load() != 0 {
+		t.Fatalf("direct fetch hits = %d, want 0", directHits.Load())
 	}
 }
 
@@ -438,7 +838,8 @@ func TestPrepareRuleSetsFetchesVPNBoundSetThroughTunnel(t *testing.T) {
 				return nil, errors.New("VPN 绑定的规则集不该走直连路径")
 			},
 		}},
-		vpn: &http.Client{Transport: newTunnelTransport(dial, dnsAddr)},
+		vpn:       &http.Client{Transport: newTunnelTransport(dial, dnsAddr)},
+		vpnLineID: "vpn",
 	}
 
 	profile := remotePolicyProfile(
@@ -469,6 +870,22 @@ func TestPrepareRuleSetsFetchesVPNBoundSetThroughTunnel(t *testing.T) {
 		if dialed[i] != want[i] {
 			t.Fatalf("tunnel dials = %v, want %v", dialed, want)
 		}
+	}
+}
+
+func TestTunnelTransportRejectsHostnameWithoutTunnelDNS(t *testing.T) {
+	var dialed atomic.Int32
+	transport := newTunnelTransport(func(context.Context, string) (net.Conn, error) {
+		dialed.Add(1)
+		return nil, errors.New("unexpected tunnel dial")
+	}, "")
+	conn, err := transport.DialContext(context.Background(), "tcp", "rules.example:443")
+	if err == nil {
+		conn.Close()
+		t.Fatal("expected hostname resolution to fail without tunnel DNS")
+	}
+	if dialed.Load() != 0 {
+		t.Fatalf("tunnel dial count = %d, want 0", dialed.Load())
 	}
 }
 
