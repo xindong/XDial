@@ -527,6 +527,50 @@ func TestPrepareRuleSetsSeedsCacheWhenProxyFetchLineChanges(t *testing.T) {
 	}
 }
 
+func TestPrepareRuleSetsDoesNotRefreshVPNCacheThroughAnotherTunnel(t *testing.T) {
+	dir := t.TempDir()
+	profile := &config.Profile{
+		Lines: []config.Line{
+			directRuleSetLine(),
+			{ID: "vpn-a", Type: config.LineTypeVPN, Enabled: true},
+			{ID: "vpn-b", Type: config.LineTypeVPN, Enabled: true},
+		},
+		RuleSets: []config.RuleSet{{
+			ID: "remote-policy", Name: "远程策略", Type: config.RuleSetTypeURL, Enabled: true,
+			URL: "https://rules.example.invalid/remote-policy.srs", FetchLineID: "vpn-b",
+		}},
+		Scenarios: []config.Scenario{{
+			ID: "m", Bindings: []config.RuleBinding{{RuleSetID: "remote-policy", LineID: "direct"}}, DefaultLineID: "direct",
+		}},
+		ActiveScenarioID: "m",
+	}
+	cachePath := ruleSetCachePath(dir, &profile.RuleSets[0], "binary")
+	if err := os.WriteFile(cachePath, srsPayload(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(cachePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := newRuleSetFetcher(nil, nil)
+	fetcher.vpnLineID = "vpn-a"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prepared, problems, refreshTasks, err := prepareRuleSetsWithRefresh(ctx, profile, dir, fetcher)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %v", problems)
+	}
+	if prepared.RuleSets[0].URL != "file://"+cachePath {
+		t.Fatalf("url = %s, want stale cache", prepared.RuleSets[0].URL)
+	}
+	if len(refreshTasks) != 0 {
+		t.Fatalf("refresh tasks = %+v, want none for a different active VPN tunnel", refreshTasks)
+	}
+}
+
 // 缓存够新时一个网络请求都不该发：连接路径上不做无谓等待。
 func TestPrepareRuleSetsReusesFreshCache(t *testing.T) {
 	var hits atomic.Int32

@@ -150,7 +150,13 @@ func prepareRuleSetsWithRefresh(
 			sourceURL := ruleSet.URL
 			ruleSet.Format = format
 			ruleSet.URL = "file://" + localPath
-			if !cachedRuleSetIsFresh(localPath) {
+			// An AnyConnect bridge is a single shared tunnel. A stale cache may
+			// still serve as the startup snapshot, but it must not be refreshed
+			// through a different active VPN line. Keeping the task out of the
+			// loop prevents the refresh SOCKS route from collapsing both lines to
+			// the shared "vpn" outbound and leaking the rule request via VPN A.
+			vpnMatches := !target.viaVPN || fetcher.vpnLineID == target.fetchLineID
+			if !cachedRuleSetIsFresh(localPath) && vpnMatches {
 				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
 					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
 					localPath: localPath, fetchLineID: target.fetchLineID,
