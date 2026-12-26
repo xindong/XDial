@@ -144,6 +144,20 @@ func prepareRuleSetsWithRefresh(
 			}
 			continue
 		}
+		format := ruleSetFormat(ruleSet)
+		localPath := ruleSetCachePath(cacheDir, ruleSet, format)
+		if cachedRuleSetIsUsable(localPath, format) {
+			sourceURL := ruleSet.URL
+			ruleSet.Format = format
+			ruleSet.URL = "file://" + localPath
+			if !cachedRuleSetIsFresh(localPath) {
+				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
+					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
+					localPath: localPath, fetchLineID: target.fetchLineID,
+				})
+			}
+			continue
+		}
 		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN, target.fetchLineID)
 		if err != nil {
 			return prepared, problems, refreshTasks, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
@@ -388,6 +402,9 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 		client = f.vpn
 	}
 	if f.strict {
+		fetchCtx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
+		defer cancel()
+		ctx = fetchCtx
 		lookup := net.DefaultResolver.LookupNetIP
 		dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 		if viaVPN {
