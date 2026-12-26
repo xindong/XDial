@@ -414,7 +414,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		if err := singbox.Start(prepared, "", "", nil, "", refreshRoutes, true); err != nil {
 			return fmt.Errorf("规则刷新会话启动失败: %w", err)
 		}
-		if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, initialRefreshTasks, refreshCreds); err != nil {
+		if err := e.refreshRuleSetsWithRetry(ctx, refreshPort, initialRefreshTasks, refreshCreds, fetcher); err != nil {
 			return fmt.Errorf("规则集首次刷新失败: %w", err)
 		}
 		for _, task := range initialRefreshTasks {
@@ -477,7 +477,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	e.mu.Unlock()
 	if len(backgroundRefreshTasks) > 0 {
 		go func() {
-			e.refreshBackgroundRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds)
+			e.refreshBackgroundRuleSets(ctx, refreshPort, backgroundRefreshTasks, refreshCreds, fetcher)
 		}()
 	}
 
@@ -531,6 +531,12 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 	routes := make([]config.RuleSetRefreshRoute, 0, len(tasks))
 	credentials := make(map[string]ruleSetRefreshCredential, len(tasks))
 	for index, task := range tasks {
+		if task.viaVPN {
+			// AnyConnect has its own tunnel DNS and dialer. It never needs the
+			// loopback SOCKS route, whose shared "vpn" tag could point at a
+			// different active line.
+			continue
+		}
 		secret := make([]byte, 18)
 		if _, err := rand.Read(secret); err != nil {
 			return 0, nil, nil, fmt.Errorf("生成规则刷新凭据失败: %w", err)
@@ -550,7 +556,7 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 	return port, routes, credentials, nil
 }
 
-func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) error {
+func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential, fetcher *ruleSetFetcher) error {
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -563,7 +569,7 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 	for {
 		next := make([]ruleSetRefreshTask, 0, len(pending))
 		for _, task := range pending {
-			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID]); err != nil {
+			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID], fetcher); err != nil {
 				lastErr = err
 				if isTransientRuleSetRefreshError(err) {
 					next = append(next, task)
@@ -586,9 +592,9 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 	}
 }
 
-func (e *Engine) refreshBackgroundRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential) {
+func (e *Engine) refreshBackgroundRuleSets(ctx context.Context, port int, tasks []ruleSetRefreshTask, credentials map[string]ruleSetRefreshCredential, fetcher *ruleSetFetcher) {
 	for _, task := range tasks {
-		if err := e.refreshRuleSetsWithRetry(ctx, port, []ruleSetRefreshTask{task}, credentials); err != nil {
+		if err := e.refreshRuleSetsWithRetry(ctx, port, []ruleSetRefreshTask{task}, credentials, fetcher); err != nil {
 			slog.Warn("rule set refresh failed, retaining previous cache", "rule_set", task.ruleSetID, "category", ruleSetRefreshErrorCategory(err))
 		}
 	}
@@ -610,17 +616,26 @@ func isTransientRuleSetRefreshError(err error) bool {
 	return true
 }
 
-func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefreshTask, cred ruleSetRefreshCredential) error {
+func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefreshTask, cred ruleSetRefreshCredential, fetcher *ruleSetFetcher) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
 	}
-	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
-	if err != nil {
-		return err
+	var content []byte
+	var err error
+	if task.viaVPN {
+		if fetcher == nil {
+			return fmt.Errorf("AnyConnect 隧道不可用")
+		}
+		content, err = fetcher.download(ctx, task.url, true, task.fetchLineID, task.format)
+	} else {
+		dialer, dialErr := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: cred.username, Password: cred.password}, &net.Dialer{Timeout: 10 * time.Second})
+		if dialErr != nil {
+			return dialErr
+		}
+		content, err = downloadRuleSetThroughProxy(ctx, dialer, task.url, task.format)
 	}
-	content, err := downloadRuleSetThroughProxy(ctx, dialer, task.url, task.format)
 	if err == nil {
 		err = validateRuleSetContent(content, task.format)
 	}

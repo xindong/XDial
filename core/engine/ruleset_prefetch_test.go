@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -284,6 +285,41 @@ func TestGeneratedConfigIncludesAuthenticatedRuleSetRefreshRoute(t *testing.T) {
 	}
 	if !foundInbound || !foundRule {
 		t.Fatalf("refresh config missing inbound=%v route=%v: %s", foundInbound, foundRule, data)
+	}
+}
+
+func TestVPNBackgroundRefreshUsesTunnelFetcher(t *testing.T) {
+	var vpnHits atomic.Int32
+	fetcher := &ruleSetFetcher{
+		vpn: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			vpnHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(srsPayload())),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})},
+		vpnLineID: "vpn-a",
+	}
+	task := ruleSetRefreshTask{
+		ruleSetID: "remote-policy", url: "https://rules.example.invalid/remote-policy.srs",
+		format: "binary", localPath: filepath.Join(t.TempDir(), "remote-policy.srs"),
+		fetchLineID: "vpn-a", viaVPN: true,
+	}
+	engine := &Engine{}
+	if err := engine.refreshRuleSet(context.Background(), 0, task, ruleSetRefreshCredential{}, fetcher); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if vpnHits.Load() != 1 {
+		t.Fatalf("tunnel fetch hits = %d, want 1", vpnHits.Load())
+	}
+	_, routes, _, err := buildRuleSetRefreshRoutes([]ruleSetRefreshTask{task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("VPN refresh routes = %+v, want no loopback SOCKS route", routes)
 	}
 }
 

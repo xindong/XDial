@@ -79,6 +79,7 @@ type ruleSetRefreshTask struct {
 	format      string
 	localPath   string
 	fetchLineID string
+	viaVPN      bool
 	initial     bool
 }
 
@@ -139,7 +140,7 @@ func prepareRuleSetsWithRefresh(
 			} else {
 				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
 					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
-					localPath: localPath, fetchLineID: target.fetchLineID, initial: true,
+					localPath: localPath, fetchLineID: target.fetchLineID, viaVPN: target.viaVPN, initial: true,
 				})
 			}
 			continue
@@ -159,7 +160,7 @@ func prepareRuleSetsWithRefresh(
 			if !cachedRuleSetIsFresh(localPath) && vpnMatches {
 				refreshTasks = append(refreshTasks, ruleSetRefreshTask{
 					ruleSetID: ruleSet.ID, url: sourceURL, format: format,
-					localPath: localPath, fetchLineID: target.fetchLineID,
+					localPath: localPath, fetchLineID: target.fetchLineID, viaVPN: target.viaVPN,
 				})
 			}
 			continue
