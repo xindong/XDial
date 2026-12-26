@@ -595,7 +595,7 @@ func TestPrepareRuleSetsSkipsProxyBoundSets(t *testing.T) {
 func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
 	profile := remotePolicyProfile(
 		"https://rules.example.invalid/remote-policy.srs",
-		config.Line{ID: "group", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"proxy"}, GroupDefault: "proxy"},
+		config.Line{ID: "group", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"direct", "proxy"}, GroupDefault: "proxy"},
 		config.RuleBinding{LineID: "direct"},
 	)
 	profile.Lines = append(profile.Lines, config.Line{
@@ -615,9 +615,10 @@ func TestRuleSetPrefetchRecognizesSelectorFetchLine(t *testing.T) {
 		t.Fatalf("direct-selected fetch target = %+v, want direct prefetch", targets)
 	}
 	profile.FindLine("group").GroupDefault = ""
+	profile.Lines = []config.Line{*profile.FindLine("group"), *profile.FindLine("proxy")}
 	targets = ruleSetPrefetchTargets(profile, profile.ActiveScenario())
-	if len(targets) != 1 || !targets[0].singBoxManaged || targets[0].fetchLineID != "proxy" {
-		t.Fatalf("selector without default = %+v, want first member", targets)
+	if len(targets) != 1 || targets[0].singBoxManaged || targets[0].fetchLineID != "direct" {
+		t.Fatalf("selector without default = %+v, want built-in direct member", targets)
 	}
 }
 

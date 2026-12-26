@@ -23,6 +23,9 @@ func ResolveSelectedLine(profile *Profile, lineID string) *Line {
 		seen[lineID] = true
 		line := profile.FindLine(lineID)
 		if line == nil {
+			if lineID == builtinDirectLineID {
+				return &Line{ID: builtinDirectLineID, Type: LineTypeDirect, Enabled: true}
+			}
 			return line
 		}
 		if line.IsGroup() {
