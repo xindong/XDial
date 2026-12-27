@@ -763,8 +763,64 @@ class DelegatedDecisionTests(TestCase):
                 self._run(merge, pr, entries=entries, posted=posted)
             self.assertEqual(posted, [])
 
+    def test_delegated_workflow_review_and_merge_after_hand_off(self):
+        for path, status in ((".github/workflows/harmony-oss-check.yml", "added"),
+                             (".github/workflows/preview.yaml", "removed"),
+                             (".github/workflows/release.yml", "modified"),
+                             (".github/workflows/ci.yml", "modified")):
+            with self.subTest(path=path):
+                entries = [{"filename": path, "status": status}]
+                wait = _review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z")
+                pr = _make_pr(from_fork=False, pushed_at=self.OLD, reviews=[wait],
+                              labels=["review:product", "review:needs-maintainer"])
+                pr["changedFiles"] = 1
+                posted = []
+                self.assertEqual(self._approve(pr, entries=entries, posted=posted), 0)
+                self.assertEqual(posted[0]["body"].splitlines()[-1], self.PASS)
+                pr["reviews"]["nodes"].append(_review(state="APPROVED", body=posted[0]["body"]))
+                merged = []
+                self.assertEqual(self._run(["merge", "72", SHA_A], pr, entries=entries, posted=merged), 0)
+                self.assertNotIn("--admin", merged[0])
+                self.assertIn("--match-head-commit", merged[0])
+                self.assertIn(SHA_A, merged[0])
+
+    def test_workflow_exception_requires_delegation_and_complete_unreserved_paths(self):
+        path = ".github/workflows/manual.yaml"
+        workflow = {"filename": path, "status": "added"}
+        pr = _make_pr(from_fork=False, pushed_at=self.OLD)
+        for kind in ("bug", "aligned"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "sensitive"):
+                self._run(["post-review", "72", SHA_A, "--event", "APPROVE", "--kind", kind,
+                           "--verdict", "pass", "--body", "review"], pr, entries=[workflow])
+        with self.assertRaisesRegex(scan.CommandError, "not enabled"):
+            self._approve(pr, config={}, entries=[workflow])
+        for entries in ([workflow, {"filename": "scripts/pr-review/watch.py"}],
+                        [{"filename": path, "status": "renamed", "previous_filename": ".github/CODEOWNERS"}],
+                        [{"filename": ".github/actions/run/action.yml", "status": "renamed",
+                          "previous_filename": path}]):
+            with self.subTest(entries=entries):
+                posted = []
+                with self.assertRaisesRegex(scan.CommandError, "sensitive"):
+                    self._approve(pr, entries=entries, posted=posted)
+                approved = _make_pr(from_fork=False, pushed_at=self.OLD,
+                                    reviews=[_review(state="APPROVED", body=self.PASS)])
+                with self.assertRaisesRegex(scan.CommandError, "sensitive"):
+                    self._run(["merge", "72", SHA_A], approved, entries=entries, posted=posted)
+                self.assertEqual(posted, [])
+        for files in ([workflow], [workflow, {"filename": path, "status": "renamed"}]):
+            with self.subTest(files=files), mock.patch.object(
+                scan, "run_gh", return_value=json.dumps({"status": "ahead", "files": files}),
+            ), self.assertRaisesRegex(scan.CommandError, "incomplete"):
+                scan.check_auto_review_scope("xindong/XDial", pr, delegated=True)
+
     def test_reserved_paths_for_delegation(self):
-        for path in (".github/workflows/release.yml", ".cindy/schedule.json", "docs/agent/pr-review.md", "AGENTS.md",
+        for path in (".github/workflows/release.yml", ".github/workflows/preview.yaml"):
+            self.assertFalse(scan.reserved_for_admin(path), path)
+            self.assertTrue(scan.requires_manual_review(path), path)
+        for path in (".github/actions/package-size/action.yml", ".github/workflows/nested/file.yml",
+                     ".github/workflows/file.yml.bak", ".github/workflows/run.yml ", ".github/workflows/.yml",
+                     ".GITHUB/workflows/test.yml", "./.github/workflows/file.yml", ".github/other.yaml",
+                     ".cindy/schedule.json", "docs/agent/pr-review.md", "AGENTS.md",
                      "scripts/pr-review/scan.py", "scripts/tests/test_pr_review.py", "docs/product-principles.md",
                      "scripts/publish-release.py", "scripts/check-public-content.sh", "macos/Host.entitlements",
                      "ios/ExportOptions.plist", "ios/Profile.mobileprovision", "./.GitHub/CODEOWNERS", ""):
@@ -790,6 +846,9 @@ class DelegatedDecisionTests(TestCase):
             ({}, {"admins": ("alice",)}),
             ({"author_association": "CONTRIBUTOR"}, {}),
             ({}, {"entries": [{"filename": ".github/workflows/ci.yml"}]}),
+            ({}, {"entries": [{"filename": ".github/workflows/manual.yaml"}]}),
+            ({}, {"entries": [{"filename": "build.sh", "status": "renamed",
+                               "previous_filename": ".github/workflows/manual.yml"}]}),
             ({}, {"entries": [{"filename": "scripts/pr-review/scan.py"}]}),
             ({"reviews": [_review(author="alice", state="CHANGES_REQUESTED")]}, {"admins": ("review-bot", "alice")}),
             ({"base_ref": "xdial-beta"}, {}),
@@ -872,7 +931,7 @@ class DelegatedDecisionTests(TestCase):
                 self.assertEqual(result["dispatched"], [72] if minutes == 91 else [])
         sent = [json.loads(line) for line in writer.getvalue().splitlines() if line.strip()]
         self.assertEqual(len(sent), 1)
-        self.assertIn("授权后的唯一一次重新审核", sent[0]["params"]["message"])
+        self.assertIn("授权开启或范围扩大后的唯一一次重新审核", sent[0]["params"]["message"])
 
     def test_widening_delegated_scope_rewakes_previously_woken_hand_offs_once(self):
         wait = _review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z")
@@ -886,7 +945,7 @@ class DelegatedDecisionTests(TestCase):
         for name, pr, kwargs in cases:
             with self.subTest(case=name):
                 # Prior v1 delegated wake used boolean True; non-delegated fingerprints stay untouched.
-                with mock.patch.object(scan, "DELEGATED_SCOPE_VERSION", True):
+                with mock.patch.multiple(scan, DELEGATED_SCOPE_VERSION=True, DELEGATED_FORK_CI_SCOPE_VERSION=True):
                     off_v1 = _evaluate_pr(pr, now=NOW, delegated=False, **kwargs)
                     on_v1 = _evaluate_pr(pr, now=NOW, delegated=True, **kwargs)
                 off_v2 = _evaluate_pr(pr, now=NOW, delegated=False, **kwargs)
@@ -909,14 +968,14 @@ class DelegatedDecisionTests(TestCase):
                         )["dispatched"],
                         [],
                     )
-                    # Rule upgrade to v2 re-dispatches the same head SHA exactly once.
+                    # Rule upgrade re-dispatches the same head SHA exactly once.
                     self.assertEqual(
                         watch.process_report(
                             db, client, {"scanned_at": (NOW + timedelta(minutes=60)).isoformat(), "prs": [on_v2]}, ROOT
                         )["dispatched"],
                         [72],
                     )
-                    # Subsequent v2 scans stay silent.
+                    # Subsequent scans stay silent.
                     self.assertEqual(
                         watch.process_report(
                             db, client, {"scanned_at": (NOW + timedelta(minutes=120)).isoformat(), "prs": [on_v2]}, ROOT
@@ -924,11 +983,36 @@ class DelegatedDecisionTests(TestCase):
                         [],
                     )
 
+    def test_workflow_upgrade_revisits_a_reminded_pr_without_reissuing_the_sla_or_fork_approval(self):
+        wait = _review(body=self.WAIT, submitted_at="2026-11-28T11:00:00Z")
+        pr = _make_pr(reviews=[wait], labels=["review:needs-maintainer"], from_fork=False, pushed_at=self.OLD)
+        fork = _make_pr(number=73, labels=["review:needs-maintainer"], checks=[])
+        pending = dict(action_required_runs=[{"id": 9, "name": "CI", "created_at": "2026-12-01T11:55:00Z"}],
+                       changed_files=[".github/workflows/check.yml"])
+        with mock.patch.object(scan, "DELEGATED_SCOPE_VERSION", 2):
+            previous = _evaluate_pr(pr, now=NOW, delegated=True)
+            old_fork = _evaluate_pr(fork, now=NOW, delegated=True, **pending)
+        current = _evaluate_pr(pr, now=NOW, delegated=True)
+        self.assertEqual(current["sla_alerts"][0]["kind"], "maintainer_sla_48h")
+        self.assertEqual(old_fork["fingerprint"], _evaluate_pr(fork, now=NOW, delegated=True, **pending)["fingerprint"])
+        client, writer = _make_mock_client(2)
+        with sqlite3.connect(":memory:") as db:
+            watch.init_db(db)
+            for minutes, item, expected in ((0, previous, [72]), (15, current, [72]), (60, current, [])):
+                report = {"scanned_at": (NOW + timedelta(minutes=minutes)).isoformat(), "prs": [item]}
+                self.assertEqual(watch.process_report(db, client, report, ROOT)["dispatched"], expected)
+        prompts = [json.loads(line)["params"]["message"] for line in writer.getvalue().splitlines() if line.strip()]
+        self.assertIn("本轮同时有一次性 SLA 提醒", prompts[0])
+        self.assertNotIn("本轮同时有一次性 SLA 提醒", prompts[1])
+        self.assertIn("授权开启或范围扩大后的唯一一次重新审核", prompts[1])
+
     def test_prompt_decides_instead_of_asking_only_when_delegated(self):
         for delegated in (False, True):
             item = _evaluate_pr(_make_pr(), now=NOW, delegated=delegated)
             prompt = watch.build_dispatch_prompt(item, ROOT)
             self.assertEqual("--delegated-decision" in prompt, delegated)
+            self.assertEqual("含手动验证、发布和主 CI" in prompt, delegated)
+            self.assertEqual("不涉及任何 GitHub 工作流" in prompt, delegated)
             self.assertEqual("给编号选项与推荐项" in prompt, not delegated)
             sla = watch.build_sla_instructions(["author_sla_14d"], ROOT, 72, SHA_A, delegated=delegated)
             self.assertEqual("on-hold" in sla, delegated)
