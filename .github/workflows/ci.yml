@@ -271,3 +271,138 @@ jobs:
       - name: record the control-plane boundary
         shell: bash
         run: echo "Windows service and unprivileged desktop built. No signed callout is installed, and this job is not tray, install, or transparent-ingress acceptance." >> "$GITHUB_STEP_SUMMARY"
+
+  harmony-host:
+    if: >-
+      github.repository == 'xindong/XDial' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
+    name: HarmonyOS host tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.14.1'
+      - name: Test adapter, bridge and session lifecycle without DevEco
+        run: |
+          test "$(uname -m)" = arm64
+          npm ci --prefix harmony/tests/host --ignore-scripts --no-fund --no-audit
+          export HARMONY_NODE_ROOT="$(dirname "$(dirname "$(command -v node)")")"
+          export HARMONY_TYPESCRIPT="$PWD/harmony/tests/host/node_modules/typescript"
+          bash harmony/scripts/check-host.sh
+
+  harmony-release:
+    if: >-
+      github.repository == 'xindong/XDial' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
+    name: HarmonyOS unsigned Release HAP
+    runs-on: ubuntu-24.04
+    environment: harmony-sdk
+    timeout-minutes: 40
+    steps:
+      # Verify the CLI before checkout. Only the download step receives OSS credentials.
+      - name: Install verified ossutil
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/harmony-check"
+          cd "$RUNNER_TEMP/harmony-check"
+          curl -fsSL --max-time 120 --retry 3 --proto '=https' --proto-redir '=https' -o ossutil.zip https://gosspublic.alicdn.com/ossutil/v2/2.4.1/ossutil-2.4.1-linux-amd64.zip
+          echo '57ee4c56796a40144acd6b0b96b53b4ba75e5cec09c01d8d0313c09a5524022f  ossutil.zip' | sha256sum -c -
+          unzip -q ossutil.zip
+          install -m 755 ossutil-2.4.1-linux-amd64/ossutil ./ossutil
+      - name: Download private CLI
+        shell: bash
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.HARMONY_OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.HARMONY_OSS_ACCESS_KEY_SECRET }}
+          BUCKET: ${{ secrets.HARMONY_OSS_BUCKET }}
+          REGION: ${{ secrets.HARMONY_OSS_REGION }}
+          OBJECT_KEY: ${{ secrets.HARMONY_OSS_OBJECT_KEY }}
+          DIGEST: ${{ vars.HARMONY_CLI_SHA256 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          if [[ -z "$OSS_ACCESS_KEY_ID" || -z "$OSS_ACCESS_KEY_SECRET" ||
+                ! "$BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ||
+                ! "$REGION" =~ ^[a-z]+-[a-z0-9-]+$ || "$REGION" == oss-* ||
+                ! "$OBJECT_KEY" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.zip$ ||
+                ! "$DIGEST" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo '::error::Check the harmony-sdk secrets and SHA256 configuration.'
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/harmony-check"
+          export HOME="$PWD" TMPDIR="$PWD"
+          # Never forward client output, including errors containing OSS URLs.
+          if ! ./ossutil cp "oss://$BUCKET/$OBJECT_KEY" cli.zip --region "$REGION" \
+              --endpoint "https://oss-$REGION.aliyuncs.com" >/dev/null 2>&1; then
+            echo '::error::SDK download failed. Check read access, object location and connectivity.'
+            exit 1
+          fi
+      - name: Verify package without executing SDK
+        shell: bash
+        env:
+          DIGEST: ${{ vars.HARMONY_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/harmony-check"
+          if ! printf '%s  cli.zip\n' "$DIGEST" | sha256sum -c - >/dev/null 2>&1; then
+            echo '::error::SDK checksum verification failed.'
+            exit 1
+          fi
+          if ! unzip -tq cli.zip >/dev/null 2>&1; then
+            echo '::error::SDK archive integrity check failed.'
+            exit 1
+          fi
+          if ! unzip -p cli.zip command-line-tools/version.txt 2>/dev/null |
+              grep -E '^# *Version: *26\.0\.1\.450[[:space:]]*$' >/dev/null; then
+            echo '::error::SDK version check failed.'
+            exit 1
+          fi
+          echo 'SDK download, SHA256, ZIP integrity and version verified.'
+      - name: Prepare verified HarmonyOS toolchain
+        run: |
+          cd "$RUNNER_TEMP/harmony-check"
+          unzip -q cli.zip
+          echo "HARMONY_CLI_HOME=$PWD/command-line-tools" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.1.12297006'
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and verify production HAP for API 22
+        run: bash harmony/scripts/build-hap.sh release
+      - uses: ./.github/actions/package-size
+        with:
+          group: harmony-release
+          paths: build/harmony/unsigned/XDial.hap
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: harmony-unsigned-${{ github.sha }}
+          path: build/harmony/unsigned/XDial.hap
+          if-no-files-found: error
+          retention-days: 7
+      - name: Clean up download and client state
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "${RUNNER_TEMP:?}/harmony-check"

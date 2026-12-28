@@ -14,6 +14,14 @@ macOS arm64，安装以下工具，可用 `OHOS_SDK`、`ANDROID_NDK_HOME` 和 `D
 
 脚本通过 `GOTOOLCHAIN` 使用 `go.mod` 指定的版本。无法取得该版本或 SDK 版本不符时，脚本在编译前失败。
 
+## 公共 CI 与本地复现
+
+[两个 CI 任务](../docs/plans/harmony-roadmap.md#公共仓库-ci-计划)只对本仓面向 main 的 PR 和 main 推送执行。共享核心仍由原 Go 任务运行 `make test-harmony-core`。
+
+- 在 Ubuntu x86_64 上将 `HARMONY_CLI_HOME` 指向解压的 `command-line-tools`，设置 `JAVA_HOME` 和 `ANDROID_NDK_HOME`。macOS 可直接使用 DevEco Studio 26.0.1.450。运行 `bash harmony/scripts/build-hap.sh release`，验证通过后得到 `build/harmony/unsigned/XDial.hap`。此包仅供检查，不能直接安装。
+- 在 Apple Silicon 上运行 `bash harmony/scripts/check-host.sh` 默认使用 DevEco。独立运行时先执行 `npm ci --prefix harmony/tests/host --ignore-scripts`，将 `HARMONY_NODE_ROOT` 指向包含 Node 二进制和头文件的安装目录，`HARMONY_TYPESCRIPT` 指向 `$PWD/harmony/tests/host/node_modules/typescript`。
+- 合入前核对 `harmony-sdk` 环境允许仓内 PR 和 main 访问，并检查两个任务的失败结果会阻止合入。私有工具链只在临时目录解压，禁止归档整个构建目录。
+
 ## 目录
 
 | 路径 | 内容 |

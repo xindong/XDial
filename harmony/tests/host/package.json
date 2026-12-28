@@ -1,0 +1,7 @@
+{
+  "name": "xdial-harmony-host-tests",
+  "private": true,
+  "dependencies": {
+    "typescript": "4.9.5"
+  }
+}

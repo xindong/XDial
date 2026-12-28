@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 studio=${DEVECO:-/Applications/DevEco-Studio.app/Contents}
-node="$studio/tools/node"
+node="${HARMONY_NODE_ROOT:-$studio/tools/node}"
+typescript="${HARMONY_TYPESCRIPT:-$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript}"
 export GOFLAGS= GOTOOLCHAIN="go$(awk '$1 == "go" { print $2; exit }' go.mod)" GOWORK=off
 bash scripts/prepare-patched-go-mod.sh --check || bash scripts/prepare-patched-go-mod.sh
 mkdir -p build/harmony
@@ -26,7 +27,7 @@ CGO_CFLAGS=-DSOCK_CLOEXEC=0 go build -tags "$tags" -buildmode=c-shared \
 clang++ -std=c++17 -DSOCK_CLOEXEC=0 -bundle -undefined dynamic_lookup -I"$out" -I"$node/include/node" \
     harmony/bridge/module.cpp "$out/libxdialcore.dylib" -o "$out/bridge.node"
 DYLD_LIBRARY_PATH="$out" "$node/bin/node" harmony/tests/device/bridge.cjs "$out/bridge.node"
-"$node/bin/node" harmony/tests/device/session.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
-"$node/bin/node" harmony/tests/device/background.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
-"$node/bin/node" harmony/tests/device/automatic.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
-"$node/bin/node" harmony/tests/device/profile.cjs "$studio/tools/hvigor/hvigor-ohos-plugin/node_modules/typescript"
+"$node/bin/node" harmony/tests/device/session.cjs "$typescript"
+"$node/bin/node" harmony/tests/device/background.cjs "$typescript"
+"$node/bin/node" harmony/tests/device/automatic.cjs "$typescript"
+"$node/bin/node" harmony/tests/device/profile.cjs "$typescript"
