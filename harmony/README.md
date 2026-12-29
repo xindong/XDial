@@ -14,6 +14,14 @@ macOS arm64，安装以下工具，可用 `OHOS_SDK`、`ANDROID_NDK_HOME` 和 `D
 
 脚本通过 `GOTOOLCHAIN` 使用 `go.mod` 指定的版本。无法取得该版本或 SDK 版本不符时，脚本在编译前失败。
 
+## 未签名 Release 构建
+
+[独立工作流](../.github/workflows/harmony.yml) 使用仓库级 Secret `HARMONY_CLI_URL` 和 Variable `HARMONY_CLI_SHA256`，无需绑定 `harmony-sdk` 环境。前者是可匿名读取的 Linux Command Line Tools 26.0.1.450 HTTPS 地址，后者是从可信原始 ZIP 核对的 64 位十六进制 SHA256。更换工具链时同步更新两项配置。公开镜像需具备分发许可，隐藏 URL 不能限制匿名下载。
+
+仅下载步骤接收地址。脚本关闭命令回显，隐藏下载错误详情，校验摘要、ZIP 完整性和版本后解压到 Runner 临时目录。只上传 `build/harmony/unsigned/XDial.hap`，不上传 SDK 或整个构建目录。
+
+本地可用 DevEco Studio 26.0.1.450 在 Apple Silicon 上运行 `bash harmony/scripts/build-hap.sh release`。在 Linux x86_64 上先将 `HARMONY_CLI_HOME` 指向解压出的 `command-line-tools` 目录，设置 `JAVA_HOME`（JDK 17）和 `ANDROID_NDK_HOME`（27.1.12297006），再运行同一命令。脚本在独立目录构建 production 产品，仅使用 Git 跟踪的应用和桥接源码。未签名包不能直接安装。
+
 ## 目录
 
 | 路径 | 内容 |
