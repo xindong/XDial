@@ -4,8 +4,10 @@ const snapshot = JSON.stringify({
   name: 'lo0', type: 'other', facts: { mtu: 16384, addresses: ['127.0.0.1/8'] }
 });
 (async () => {
+  assert.throws(() => native.create(), /invalid client identity/);
+  assert.throws(() => native.create('0.1.0', 'HarmonyOS 6', null), /invalid client identity/);
   for (let i = 0; i < 80; i++) {
-    const id = native.create();
+    const id = native.create('0.1.0', 'HarmonyOS 6', 'phone');
     assert(native.network(id, snapshot) > 0);
     assert.throws(() => native.network(id, '{'));
     assert.throws(() => native.network(id, snapshot + '\0'));
@@ -16,7 +18,7 @@ const snapshot = JSON.stringify({
     assert.throws(() => native.network(id, snapshot));
   }
   console.log('NODE_ABI_OK 80');
-  const id = native.create();
+  const id = native.create('0.1.0', 'HarmonyOS 6', 'phone');
   assert.throws(() => native.recover(id, 'false'));
   await assert.rejects(native.recover(id, true), /invalid active/);
   await assert.rejects(native.probeCountry(id), /country unavailable/);
