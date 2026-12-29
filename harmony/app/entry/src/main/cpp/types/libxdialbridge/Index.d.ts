@@ -1,4 +1,4 @@
-export const create: () => number;
+export const create: (version: string, systemVersion: string, deviceType: string) => number;
 // Resolves once the core has stopped; only then destroy the system TUN.
 export const release: (handle: number) => Promise<void>;
 export const network: (handle: number, snapshot: string) => number;

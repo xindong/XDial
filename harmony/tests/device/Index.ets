@@ -1,6 +1,6 @@
 import { taskpool } from '@kit.ArkTS';
 import bridge from 'libxdialbridge.so';
-import { Monitor, Network, refresh } from '../Network';
+import { Monitor, createCore, Network, refresh } from '../Network';
 
 @Concurrent
 function verify(snapshot: string): string {
@@ -10,7 +10,7 @@ function verify(snapshot: string): string {
 
 async function lifecycle(): Promise<void> {
   for (let i = 0; i < 80; ++i) {
-    const handle = bridge.create();
+    const handle = createCore();
     let invalid = false;
     try {
       bridge.network(handle, '{');
@@ -54,7 +54,7 @@ async function preparation(base: string): Promise<string> {
   const request = new Preparation();
   request.base = base;
   let tunnel = new Tunnel();
-  const id = bridge.create();
+  const id = createCore();
   try {
     const net = refresh(id);
     request.dns = net.dns;
@@ -73,7 +73,7 @@ async function preparation(base: string): Promise<string> {
   } finally {
     await bridge.release(id);
   }
-  const raced = bridge.create();
+  const raced = createCore();
   refresh(raced);
   const pending = bridge.prepare(raced, JSON.stringify(request));
   await bridge.release(raced);
@@ -144,7 +144,7 @@ struct Index {
     this.busy = true;
     try {
       const result = await taskpool.execute(verify, snapshot) as string;
-      const id = bridge.create();
+      const id = createCore();
       try {
         const current = refresh(id);
         if (generation !== this.generation || JSON.stringify(current) !== snapshot) {

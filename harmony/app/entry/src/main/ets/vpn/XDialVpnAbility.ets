@@ -11,7 +11,7 @@ import { Want } from '@kit.AbilityKit';
 import { loadSessionProfile } from '../Profile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libxdialbridge.so';
-import { Network, NetworkEvents, refresh } from '../Network';
+import { createCore, Network, NetworkEvents, refresh } from '../Network';
 import { record } from './RecoveryLog';
 
 interface Traffic {
@@ -332,7 +332,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     this.scenes.version = stored.version;
     if (this.closed || this.intent?.current() !== this.session) throw new Error('session cancelled');
     this.startupStage = 'core_create';
-    this.handle = bridge.create();
+    this.handle = createCore();
     this.startupStage = 'network_snapshot';
     const net = refresh(this.handle);
     request.dns = net.dns;

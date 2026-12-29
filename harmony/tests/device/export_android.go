@@ -23,7 +23,7 @@ func XDialVerify(raw *C.char) *C.char {
 		if net.ParseIP(address) == nil {
 			continue
 		}
-		id := XDialCreate()
+		id := newHandle()
 		var index C.uint
 		if msg := XDialNetwork(id, raw, &index); msg != nil {
 			C.free(unsafe.Pointer(XDialRelease(id)))

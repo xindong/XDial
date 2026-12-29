@@ -59,8 +59,15 @@ bool Text(napi_env env, napi_value value, std::string *out, size_t limit = kMaxT
            out->find('\0') == std::string::npos;
 }
 
-napi_value Create(napi_env env, napi_callback_info) {
-    return Number(env, XDialCreate());
+napi_value Create(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4];
+    std::string version, systemVersion, deviceType;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3 ||
+        !Text(env, args[0], &version) || !Text(env, args[1], &systemVersion) || !Text(env, args[2], &deviceType)) {
+        return Fail(env, "invalid client identity");
+    }
+    return Number(env, XDialCreate(version.data(), systemVersion.data(), deviceType.data()));
 }
 
 napi_value Network(napi_env env, napi_callback_info info) {

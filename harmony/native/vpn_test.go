@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -14,11 +15,45 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/kafeifei/xdial/core/engine"
 	"github.com/kafeifei/xdial/core/libbox"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
+	"sslcon/base"
+	"sslcon/utils"
 )
+
+func TestHarmonyClientIdentity(t *testing.T) {
+	old := engine.CurrentClientIdentity()
+	defer engine.SetClientIdentity(old.AppVersion, old.Platform, old.PlatformVersion, old.DeviceType)
+	previous := base.Cfg
+	defer func() { base.Cfg = previous }()
+	base.Cfg = &base.ClientConfig{}
+	engine.ApplyAnyConnectCompatibility(base.Cfg)
+	for _, tc := range []struct{ version, kind, ua, device string }{
+		{"0.1.0", "phone", "AnyConnect XDial/0.1.0 (OpenHarmony)", "Phone"},
+		{"", "tablet", "AnyConnect XDial (OpenHarmony)", "Tablet"},
+	} {
+		id := createCore(tc.version, "HarmonyOS 6", tc.kind)
+		if err := releaseHandle(uint32(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ApplyAnyConnectIdentity(base.Cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodPost, http.MethodConnect} {
+			req, err := http.NewRequest(method, "https://vpn.example", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			utils.SetCommonHeader(req)
+			if req.UserAgent() != tc.ua || !slices.Equal(req.Header["X-AnyConnect-Identifier-DeviceType"], []string{tc.device}) || len(req.Header["X-AnyConnect-Identifier-Platform"]) != 0 {
+				t.Fatalf("%s headers: %v", method, req.Header)
+			}
+		}
+	}
+}
 
 func TestSwitchFailureBudget(t *testing.T) {
 	for _, err := range []error{syscall.ECONNRESET, errExitNotReady} {
