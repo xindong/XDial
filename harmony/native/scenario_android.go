@@ -102,7 +102,11 @@ func (r *vpnRun) selectScenario(core switchEngine, link snapshot, selection int,
 //export XDialSelectScenario
 func XDialSelectScenario(handle C.uint, selection C.int, saved *C.char) *C.char {
 	err := activeCall(uint32(handle), func(r *vpnRun, core *libbox.Libbox, link snapshot, _ func() bool) error {
-		return r.selectScenario(core, link, int(selection), C.GoString(saved))
+		if err := r.selectScenario(core, link, int(selection), C.GoString(saved)); err != nil {
+			return err
+		}
+		refreshRules(core, r.request)
+		return nil
 	})
 	return result(switchFailure(err))
 }

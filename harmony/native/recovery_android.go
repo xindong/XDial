@@ -112,7 +112,11 @@ func (r *vpnRun) drive(core *libbox.Libbox, link snapshot, live func() bool) err
 			}
 			s = prepared
 		}
-		return startSession(core, s, r.fd, live)
+		if err := startSession(core, s, r.fd, live); err != nil {
+			return err
+		}
+		refreshRules(core, p)
+		return nil
 	})
 }
 

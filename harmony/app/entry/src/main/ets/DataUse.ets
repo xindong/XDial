@@ -54,8 +54,8 @@ export function dataUseSections(en: boolean): NoticeSection[] {
       points: [
         t('域名解析：连接期间，域名查询按配置发往当前网络的 DNS、公共 DNS 或企业 VPN 提供的 DNS。',
           'Name resolution: while connected, DNS queries go to the current network\'s DNS, a public DNS or the DNS your company VPN provides, according to your configuration.'),
-        t('规则文件：配置引用的规则文件在缺少缓存时下载；也可以在设置中导入离线规则文件。规则地址由你或你的服务提供方给出，地址里带的令牌会随请求发给该地址的服务方。',
-          'Rule files: rule files your configuration refers to are downloaded when no cached copy exists; you can also import offline rule files in Settings. These addresses come from you or your provider; any token in an address is sent to the service at that address.'),
+        t('规则文件：企业版自带一份规则文件，供首次连接使用。配置引用的规则文件在缺少缓存时下载，连接后发现缓存超过一天会更新；也可以在设置中导入离线规则文件。规则地址由你或你的服务提供方给出，地址里带的令牌会随请求发给该地址的服务方。',
+          'Rule files: the enterprise edition includes a copy for the first connection. Rule files your configuration refers to are downloaded when no cached copy exists and updated after connecting when the copy is more than a day old; you can also import offline rule files in Settings. These addresses come from you or your provider; any token in an address is sent to the service at that address.'),
         t('这些服务会看到你的 IP 地址。DNS 查询只含要访问的域名，不含你的账号、密码或配置内容。',
           'These services see your IP address. DNS queries carry only the names being looked up, not your account, password or configuration.')
       ]

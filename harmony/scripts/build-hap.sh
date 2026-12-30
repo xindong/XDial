@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 cleanup() {
     rm -rf "$tmp"
     if [[ "$mode" == enterprise ]]; then
-        rm -f "$root/build/harmony/enterprise/app/entry/src/main/resources/rawfile/PrivateConfig/Seed.json"
+        rm -rf "$root/build/harmony/enterprise/app/entry/src/main/resources/rawfile/PrivateConfig"
     fi
     if [[ -n "$staged_profile" ]]; then
         rm -f "$staged_profile"
@@ -133,6 +133,18 @@ with zipfile.ZipFile(sys.argv[2]) as package:
         with open(os.path.join(os.environ['XDIAL_PRIVATE_CONFIG_DIR'], 'Seed.json'), 'rb') as source:
             if seeds != ['resources/rawfile/PrivateConfig/Seed.json'] or package.read(seeds[0]) != source.read():
                 sys.exit('unexpected enterprise seed')
+        rules = os.path.join(os.environ['XDIAL_PRIVATE_CONFIG_DIR'], 'RuleSets')
+        expected_rules = set()
+        if os.path.isfile(os.path.join(rules, 'manifest.json')):
+            with open(os.path.join(rules, 'manifest.json'), 'rb') as source:
+                expected_rules = {'manifest.json', *json.load(source).values()}
+        prefix = 'resources/rawfile/PrivateConfig/RuleSets/'
+        if {n[len(prefix):] for n in package.namelist() if n.startswith(prefix) and n != prefix} != expected_rules:
+            sys.exit('unexpected enterprise rules')
+        for name in expected_rules:
+            with open(os.path.join(rules, name), 'rb') as source:
+                if package.read(prefix + name) != source.read():
+                    sys.exit('unexpected enterprise rules')
     elif seeds:
         sys.exit('unexpected private seed')
     modules = package.read('ets/modules.abc')

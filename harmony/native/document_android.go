@@ -79,6 +79,8 @@ func documentAction(raw, action, input string, selection int) (string, error) {
 		return localConditions(string(env.Profile), "import", "")
 	case "offline_rules":
 		return libbox.ListOfflineRuleSets(raw, input)
+	case "seed_rules":
+		return seedRules(raw, input)
 	case "offline_import":
 		var item struct{ Base, ID, Key, Data string }
 		if json.Unmarshal([]byte(input), &item) != nil {

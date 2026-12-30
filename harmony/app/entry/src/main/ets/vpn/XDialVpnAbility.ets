@@ -9,6 +9,7 @@ import { SessionChannel } from '../SessionChannel';
 import { VpnExtensionAbility, vpnExtension, connection } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
 import { loadSessionProfile } from '../Profile';
+import { seedRules } from '../BundledRules';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libxdialbridge.so';
 import { createCore, Network, NetworkEvents, refresh } from '../Network';
@@ -330,6 +331,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     request.profile = bridge.document(stored.profile, 'runtime_profile', '', 0);
     request.selection = stored.selection;
     this.scenes.version = stored.version;
+    await seedRules(this.context, request.profile, request.base);
     if (this.closed || this.intent?.current() !== this.session) throw new Error('session cancelled');
     this.startupStage = 'core_create';
     this.handle = createCore();
