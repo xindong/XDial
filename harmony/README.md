@@ -135,7 +135,8 @@ hdc -t "$target" file recv -b com.xd.xdial.debug /data/storage/el2/base/haps/ent
 ## 企业包和加密配置验收
 
 - 运行 `bash harmony/scripts/build-hap.sh enterprise`。环境变量 `XDIAL_PRIVATE_CONFIG_DIR` 指向经授权的私有目录，内含移动端 `Seed.json`。可通过 `XDIAL_HARMONY_SIGN_CONFIG` 指向含 `signingConfigs` 的本地 JSON 文件。不要将预置、签名文件或企业构建目录上传至公共仓库或 CI 产物。
-- 脚本在 `build/harmony/enterprise/app` 独立组装并核对包内预置。首次启动初始化企业配置，之后保留本机修改。普通配置与企业配置分文件存储。账号按线路保存，密码不回显。离线规则从文件选择器导入，单份上限 1 MiB，由共享核心校验。
+- 目录里有 `RuleSets/manifest.json`（规则 URL 到同目录 SRS 文件名的映射，与 iOS、Android 共用）时，清单和列出的 `*.srs` 一并打包。扩展连接前用它们填充缺失的规则缓存，已有副本不覆盖；连接、恢复或切换场景成功后，再按规则指定的线路更新超过一天的缓存。更新失败不影响连接。
+- 脚本在 `build/harmony/enterprise/app` 独立组装并核对包内预置和规则。首次启动初始化企业配置，之后保留本机修改。普通配置与企业配置分文件存储。账号按线路保存，密码不回显。离线规则从文件选择器导入，单份上限 1 MiB，由共享核心校验。
 - 连接后检查企业目标与公网对照目标、切换场景、Wi-Fi 与蜂窝互切、主动断开及覆盖安装。核对首页的场景、时长和速率，检查设置中的账号、离线规则和数据使用说明。
 - 运行 `bash harmony/scripts/build-hap.sh profile` 构建独立验收包。安装后启动，确认页面出现 `PROFILE_OK`。测试使用缓存目录和合成配置，覆盖边界大小、非法替换、场景版本隔离与密文篡改。
 

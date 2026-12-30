@@ -308,7 +308,7 @@ napi_value Document(napi_env env, napi_callback_info info) {
     std::string values[3];
     for (size_t i = 0; i < 3; ++i) {
         size_t size;
-        if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &size) != napi_ok || size > (i == 2 && values[1] == "offline_import" ? 1500000 : kMaxTextBytes))
+        if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &size) != napi_ok || size > (i == 2 && (values[1] == "offline_import" || values[1] == "seed_rules") ? 1500000 : kMaxTextBytes))
             return Fail(env, "invalid document size");
         values[i].resize(size);
         if (napi_get_value_string_utf8(env, args[i], values[i].data(), size + 1, &size) != napi_ok ||

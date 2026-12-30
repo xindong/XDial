@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/engine"
 	"github.com/kafeifei/xdial/core/libbox"
+	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
@@ -868,6 +871,81 @@ func TestEnterpriseSelectionAndOfflineCompilation(t *testing.T) {
 	}
 	if !strings.Contains(compiled, "xdial-anyconnect") || strings.Contains(compiled, "fixture-only") {
 		t.Fatal("expected enterprise routing without credentials")
+	}
+}
+
+// The enterprise package must let a first connection compile without a network.
+func TestBundledRulesFillOnlyMissingCaches(t *testing.T) {
+	const raw = `{"lines":[{"id":"direct","type":"direct","enabled":true}],
+ "rule_sets":[{"id":"region","type":"url","url":"https://rules.example.invalid/region.srs","format":"srs","enabled":true}],
+ "scenarios":[{"id":"home","default_line_id":"direct","bindings":[{"rule_set_id":"region","line_id":"direct"}]}],"active_scenario_id":"home"}`
+	encode := func(domain string) []byte {
+		var out bytes.Buffer
+		if err := srs.Write(&out, option.PlainRuleSet{Rules: []option.HeadlessRule{{Type: "default",
+			DefaultOptions: option.DefaultHeadlessRule{Domain: []string{domain}}}}}, 1); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	base := t.TempDir()
+	seed := func(name string, data []byte) string {
+		input, _ := json.Marshal(map[string]any{"base": base, "name": name, "data": data,
+			"manifest": `{"https://rules.example.invalid/region.srs":"region.srs"}`})
+		missing, err := documentAction(raw, "seed_rules", string(input), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return missing
+	}
+	if _, err := libbox.GenerateAndroidConfig(raw, `["192.0.2.53"]`, base); err == nil {
+		t.Fatal("compiled without a rule copy")
+	}
+	if got := seed("", nil); got != `["region.srs"]` {
+		t.Fatal("wrong missing rules", got)
+	}
+	seed("region.srs", []byte("broken"))
+	if got := seed("", nil); got != `["region.srs"]` {
+		t.Fatal("accepted a broken rule file")
+	}
+	seed("region.srs", encode("first.example.org"))
+	if got := seed("", nil); got != "[]" {
+		t.Fatal("rule still missing", got)
+	}
+	if _, err := libbox.GenerateAndroidConfig(raw, `["192.0.2.53"]`, base); err != nil {
+		t.Fatal(err)
+	}
+	// A copy already on the device, refreshed or imported, is never replaced.
+	files, _ := filepath.Glob(filepath.Join(base, "xdial-rule-sets", "*.srs"))
+	if len(files) != 1 {
+		t.Fatal("unexpected cache files", files)
+	}
+	before, _ := os.ReadFile(files[0])
+	seed("region.srs", encode("second.example.org"))
+	if after, _ := os.ReadFile(files[0]); !bytes.Equal(before, after) {
+		t.Fatal("replaced an existing copy")
+	}
+	if _, err := documentAction(raw, "seed_rules", `{}`, 0); err == nil {
+		t.Fatal("accepted a missing directory")
+	}
+}
+
+type refreshCall chan [3]string
+
+func (c refreshCall) RefreshAndroidRuleSets(profile, dns, base string) (string, error) {
+	c <- [3]string{profile, dns, base}
+	return "", errors.New("offline")
+}
+
+func TestRuleRefreshUsesCommittedSession(t *testing.T) {
+	calls := make(refreshCall, 1)
+	refreshRules(calls, preparation{Profile: "committed", Base: "/base", DNS: []string{"*", "192.0.2.53"}})
+	select {
+	case got := <-calls:
+		if got != [3]string{"committed", `["192.0.2.53"]`, "/base"} {
+			t.Fatal(got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no refresh")
 	}
 }
 
