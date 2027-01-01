@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
+	"unicode"
+
 	"github.com/sagernet/sing-box/option"
 	sbjson "github.com/sagernet/sing/common/json"
-	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/subscription"
@@ -70,7 +73,7 @@ func importProfileDocument(content, format, namespace string, nodesOnly bool, ex
 			err = expand(parsed)
 		}
 		if err == nil {
-			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly)
+			profile, err = config.ImportSubscriptionProfile(namespace, parsed.Lines, parsed.ProxyGroups, parsed.Rules, nodesOnly, parsed.ImportWarnings)
 		}
 	}
 	if err != nil {
@@ -107,6 +110,19 @@ func redactDocumentSecrets(value interface{}) {
 	case map[string]interface{}:
 		for key, child := range value {
 			lower := strings.ToLower(key)
+			if lower == "path" {
+				if path, ok := child.(string); ok {
+					value[key] = redactPathQuery(path)
+				}
+				continue
+			}
+			if lower == "plugin_opts" {
+				if options, ok := child.(string); ok {
+					plugin, _ := value["plugin"].(string)
+					value[key] = redactSIP003Options(plugin, options)
+				}
+				continue
+			}
 			if strings.Contains(lower, "password") || strings.Contains(lower, "private_key") || strings.Contains(lower, "auth_key") || strings.Contains(lower, "token") || lower == "key" || lower == "key_path" || lower == "certificate" || lower == "certificate_path" || lower == "headers" || lower == "username" || lower == "uuid" || lower == "vmess_uuid" {
 				switch child.(type) {
 				case map[string]interface{}:
@@ -137,6 +153,67 @@ func redactDocumentSecrets(value interface{}) {
 			redactDocumentSecrets(child)
 		}
 	}
+}
+
+// ParseQuery has already URL-decoded the name. Match credential names
+// across vendor prefixes and separators without rewriting safe query keys.
+func isCredentialQueryKey(key string) bool {
+	name := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, key)
+	switch name {
+	case "key", "pass", "auth", "sign":
+		return true
+	}
+	for _, field := range []string{
+		"token", "password", "secret", "authorization", "signature", "credential",
+		"privatekey", "apikey", "authkey", "accesskey", "signingkey", "sessionkey",
+	} {
+		if strings.Contains(name, field) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactPathQuery(path string) string {
+	// Fragments aren't sent to the server. If either part is malformed, keep
+	// only the path, never the original query or a partially parsed result.
+	path, _, _ = strings.Cut(path, "#")
+	base, raw, found := strings.Cut(path, "?")
+	if !found {
+		return base
+	}
+	if _, err := url.Parse(path); err != nil {
+		return base
+	}
+	query, err := url.ParseQuery(raw)
+	if err != nil {
+		return base
+	}
+	for key := range query {
+		if isCredentialQueryKey(key) {
+			query.Del(key)
+		}
+	}
+	if safe := query.Encode(); safe != "" {
+		return base + "?" + safe
+	}
+	return base
+}
+
+func redactSIP003Options(plugin, options string) string {
+	values, err := config.DecodeSIP003Options(options)
+	if err != nil || config.ValidateSIP003Options(plugin, values) != nil {
+		return ""
+	}
+	if path, ok := values["path"]; ok {
+		values["path"] = redactPathQuery(path)
+	}
+	return config.EncodeSIP003Options(values)
 }
 
 func ValidateProfileDocument(profileJSON string) error {
