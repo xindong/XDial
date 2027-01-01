@@ -92,9 +92,10 @@ func TestProfileImportSkipsV2RayPluginQUICGroupMembers(t *testing.T) {
 	for _, test := range []struct {
 		format      string
 		warningName string
+		localGroup  string
 		content     string
 	}{
-		{"clash", "quic", `proxies:
+		{"clash", "quic", "  - {name: Local, type: select, proxies: [DIRECT]}\n", `proxies:
   - {name: quic, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: quic}}
   - {name: websocket, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: websocket}}
 proxy-groups:
@@ -102,7 +103,7 @@ proxy-groups:
 rules:
   - MATCH,Proxy
 `},
-		{"surge", "line 1", `[Proxy]
+		{"surge", "line 1", "Local = select, DIRECT\n", `[Proxy]
 quic = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=quic
 websocket = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=websocket
 [Proxy Group]
@@ -138,6 +139,19 @@ FINAL,Proxy
 				if _, err := ImportProfile(input, test.format, "unavailable-target", false); err == nil {
 					t.Fatalf("import accepted group with unavailable targets: %s", members)
 				}
+			}
+			nested := strings.Replace(test.content, "quic, websocket", "quic, Local", 1)
+			rulesHeader := "rules:"
+			if test.format == "surge" {
+				rulesHeader = "[Rule]"
+			}
+			nested = strings.Replace(nested, rulesHeader, test.localGroup+rulesHeader, 1)
+			if _, err := ImportProfile(nested, test.format, "nested-direct", false); err == nil {
+				t.Fatal("import accepted a group that would become direct-only through a nested selector")
+			}
+			nested = strings.Replace(nested, test.localGroup, strings.Replace(test.localGroup, "DIRECT", "websocket", 1), 1)
+			if _, err := ImportProfile(nested, test.format, "nested-proxy", false); err != nil {
+				t.Fatalf("import rejected a group with a nested WebSocket member: %v", err)
 			}
 		})
 	}
