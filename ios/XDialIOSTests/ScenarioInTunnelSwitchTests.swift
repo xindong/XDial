@@ -57,6 +57,34 @@ final class ScenarioAutoSwitchRuleTests: XCTestCase {
         XCTAssertLessThan(request.uptime - 100, ScenarioSwitchDeadline.replySeconds)
     }
 
+    func testNetworkSettingsRetriesShareOperationDeadlineAndRecoveryWindow() throws {
+        let deadline = ScenarioSwitchDeadline(now: 100)
+        XCTAssertEqual(try deadline.networkSettingsTimeoutMS(now: 100), 15_000)
+        XCTAssertEqual(try deadline.networkSettingsTimeoutMS(now: 114), 15_000)
+        XCTAssertEqual(try deadline.networkSettingsTimeoutMS(now: 149), 11_000)
+        XCTAssertThrowsError(try deadline.networkSettingsTimeoutMS(now: 160))
+
+        // A timed-out callback consumes the remaining budget. The next retry
+        // cannot start a fresh 15-second wait.
+        var operationNow = 149.0
+        operationNow += Double(try deadline.networkSettingsTimeoutMS(now: operationNow)) / 1_000
+        XCTAssertEqual(operationNow, 160)
+        XCTAssertThrowsError(try deadline.networkSettingsTimeoutMS(now: operationNow))
+
+        // A failed commit starts recovery at the same absolute deadline. The
+        // three simulated callbacks cannot reset the 15-second timeout and
+        // run past the App's 90-second reply watchdog.
+        XCTAssertEqual(try deadline.networkSettingsTimeoutMS(recovery: true, now: 160), 15_000)
+        XCTAssertEqual(try deadline.networkSettingsTimeoutMS(recovery: true, now: 179), 6_000)
+        XCTAssertThrowsError(try deadline.networkSettingsTimeoutMS(recovery: true, now: 185))
+        XCTAssertEqual(deadline.networkSettingsCleanupTimeoutMS(), 5_000)
+
+        var recoveryNow = 174.0
+        recoveryNow += Double(try deadline.networkSettingsTimeoutMS(recovery: true, now: recoveryNow)) / 1_000
+        XCTAssertEqual(recoveryNow, 185)
+        XCTAssertThrowsError(try deadline.networkSettingsTimeoutMS(recovery: true, now: recoveryNow))
+    }
+
     func testSwitchDeadlineCannotBeExtendedByPeer() {
         XCTAssertEqual(ScenarioSwitchDeadline(requested: 500, now: 100).uptime, 160)
         XCTAssertEqual(ScenarioSwitchDeadline(requested: 90, now: 100).uptime, 90)

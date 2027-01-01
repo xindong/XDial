@@ -1,3 +1,4 @@
+import { DropDiagnostics } from './DropDiagnostics';
 // Holds a continuous task only while the UIAbility is in the background for a
 // live VPN intent. The task's live view is also the ongoing connection notice
 // the platform VPN guidelines ask for.
@@ -57,6 +58,7 @@ export class SessionKeepAlive {
     if (!task || info.id !== task.continuousTaskId) return;
     SessionKeepAlive.task = undefined;
     const reason = Number(info.reason);
+    DropDiagnostics.task('cancel', reason);
     // Use the stable cancellation reason available on all supported systems.
     const byUser = reason === USER_CANCEL || reason === USER_REMOVED_NOTIFICATION;
     if (byUser) hilog.info(0, 'XDialSession', 'background task cancelled by user');
@@ -70,21 +72,24 @@ export class SessionKeepAlive {
     const task = SessionKeepAlive.task;
     if (!task || info.continuousTaskId !== task.continuousTaskId) return;
     if (!info.suspendState) {
-      SessionKeepAlive.resumed();
+      SessionKeepAlive.resumed('resume', Number(info.suspendReason));
       return;
     }
+    if (SessionKeepAlive.suspended) return;
+    DropDiagnostics.task('suspend', Number(info.suspendReason));
     SessionKeepAlive.suspended = true;
     hilog.info(0, 'XDialSession', 'background task suspended');
   };
 
   private static readonly onActive = (info: backgroundTaskManager.ContinuousTaskActiveInfo): void => {
     const task = SessionKeepAlive.task;
-    if (task && info.id === task.continuousTaskId) SessionKeepAlive.resumed();
+    if (task && info.id === task.continuousTaskId) SessionKeepAlive.resumed('active');
   };
 
   // The live view lapsed while suspended; publish it on the next poll.
-  private static resumed(): void {
+  private static resumed(source: string, reason: number = 0): void {
     if (!SessionKeepAlive.suspended) return;
+    DropDiagnostics.task(source, reason);
     SessionKeepAlive.suspended = false;
     SessionKeepAlive.publishedAtMs = 0;
     SessionKeepAlive.publishedTitle = '';

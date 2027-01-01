@@ -54,6 +54,100 @@ func TestStartStandaloneRouteResolvePreferredByMemoryDNS(t *testing.T) {
 	}
 }
 
+func TestWriteNERuleSetCacheWithQuotaSerializesReplacementBudget(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first.json")
+	second := filepath.Join(root, "second.json")
+	old := bytes.Repeat([]byte{'o'}, 600_000)
+	newContent := bytes.Repeat([]byte{'n'}, 600_000)
+	if err := writeNERuleSetCache(first, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuota(second, newContent, 1_000_000); err == nil {
+		t.Fatal("quota check allowed aggregate cache growth")
+	}
+	if err := writeNERuleSetCacheWithQuota(first, bytes.Repeat([]byte{'s'}, 400_000), 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuota(second, newContent, 1_000_000); err != nil {
+		t.Fatalf("quota check rejected replacement after shrink: %v", err)
+	}
+}
+
+func TestWriteNERuleSetCacheWithQuotaIgnoresOldURLCopies(t *testing.T) {
+	root := t.TempDir()
+	oldPath := filepath.Join(root, "old.json")
+	activePath := filepath.Join(root, "active.json")
+	if err := writeNERuleSetCache(oldPath, bytes.Repeat([]byte{'o'}, 600_000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNERuleSetCacheWithQuotaAndPaths(activePath, bytes.Repeat([]byte{'n'}, 500_000), 1_000_000, []string{activePath}); err != nil {
+		t.Fatalf("old URL copy blocked active refresh: %v", err)
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("old URL copy was removed: %v", err)
+	}
+}
+
+func TestActiveNERuleSetCachePathsIncludesGeneratedLocalGeoIP(t *testing.T) {
+	basePath := t.TempDir()
+	sourcePath := filepath.Join(t.TempDir(), "geoip.db")
+	profile := &config.Profile{
+		RuleSets: []config.RuleSet{{
+			ID: "rules", Type: config.RuleSetTypeURL, Enabled: true,
+			URL: "https://example.invalid/rules.json",
+		}},
+		Scenarios:        []config.Scenario{{ID: "scenario", Bindings: []config.RuleBinding{{RuleSetID: "rules"}}}},
+		ActiveScenarioID: "scenario",
+	}
+	configJSON := []byte(fmt.Sprintf(`{"route":{"rule_set":[{"type":"local","tag":"sub-geoip-rules","path":%q,"format":"source"}]}}`, sourcePath))
+	paths := activeNERuleSetCachePaths(profile, basePath, configJSON)
+	want := neRuleSetCachePath(filepath.Join(basePath, "xdial-rule-sets"), "generated-local", "sub-geoip-rules", "file://"+sourcePath, "source", "source")
+	found := false
+	for _, path := range paths {
+		if path == want {
+			found = true
+			break
+		}
+	}
+	if len(paths) != 2 || !found {
+		t.Fatalf("active paths = %v, want generated local path %q", paths, want)
+	}
+}
+
+func TestNeRuleSetRefreshesUsesMaterializedLocalPath(t *testing.T) {
+	basePath := t.TempDir()
+	ruleDir := filepath.Join(basePath, "xdial-rule-sets")
+	materializedPath := filepath.Join(ruleDir, "generated-local-geoip.db")
+	if err := os.MkdirAll(ruleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(materializedPath, bytes.Repeat([]byte{'g'}, 64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := &config.Profile{
+		Lines: []config.Line{{ID: "direct", Type: config.LineTypeDirect, Enabled: true}},
+		Scenarios: []config.Scenario{{
+			ID: "scenario", DefaultLineID: "direct",
+		}},
+		ActiveScenarioID: "scenario",
+	}
+	configJSON := []byte(fmt.Sprintf(`{"route":{"rule_set":[{"type":"local","tag":"sub-geoip-rules","path":%q,"format":"source"}]}}`, materializedPath))
+	refreshes := neRuleSetRefreshes(profile, []pendingNERuleSetRefresh{{
+		RuleSetID: "rules", URL: "https://example.invalid/rules.json", LocalPath: filepath.Join(ruleDir, "pending.json"),
+		InputFormat: "source", StoredFormat: "source", FetchLineID: "direct",
+	}}, map[string]string{"direct": "direct"}, configJSON)
+	if len(refreshes) != 1 {
+		t.Fatalf("refreshes = %v, want one refresh", refreshes)
+	}
+	if len(refreshes[0].ActivePaths) != 1 || refreshes[0].ActivePaths[0] != materializedPath {
+		t.Fatalf("active paths = %v, want materialized path %q", refreshes[0].ActivePaths, materializedPath)
+	}
+	if refreshes[0].TotalBytes != 64 {
+		t.Fatalf("total bytes = %d, want 64", refreshes[0].TotalBytes)
+	}
+}
+
 func TestGenerateNEConfigIncludesTailscaleEndpointWithMobileDNSDispatcher(t *testing.T) {
 	basePath := t.TempDir()
 	profile := config.Profile{

@@ -1,3 +1,4 @@
+import { DropDiagnostics } from './DropDiagnostics';
 import { Option, enabled } from './ConnectionSettings';
 import { ExtensionBinding } from './ExtensionBinding';
 import { SessionNotices } from './Notices';
@@ -174,6 +175,7 @@ export class SessionHost {
   private ready: boolean = false;
   private busy: boolean = false;
   private deadline: number = -1;
+  private silentChecks: number = 0;
   private check: number = -1;
   private ticket: string = '';
   private view: ViewState = new ViewState();
@@ -389,8 +391,8 @@ export class SessionHost {
   }
 
   // A killed extension cannot publish a final event. After two missed
-  // progress updates, inspect local process state once without sending traffic.
-  private watchProgress(): void {
+  // progress updates, inspect local process state without sending traffic.
+  private watchProgress(delay: number = 75000): void {
     clearTimeout(this.check);
     if (this.pending || this.busy || !this.generation) return;
     const id = this.generation;
@@ -399,7 +401,7 @@ export class SessionHost {
           this.generation !== id) return;
       this.pending = command(id).request;
       this.missing(this.pending);
-    }, 75000);
+    }, delay);
   }
 
   private releaseBackground(): void {
@@ -532,7 +534,9 @@ export class SessionHost {
       default: return;
     }
     this.invalidate();
+    this.silentChecks = 0;
     this.epoch = state.epoch;
+    if (!this.stopping) DropDiagnostics.observe(this.generation, state.phase, state.outages);
     if (state.phase === 'connected') this.retrying = false;
     // The extension reports the committed profile even during network recovery.
     // Keep its selection across status-only renders, never its switch ticket.
@@ -559,7 +563,9 @@ export class SessionHost {
     } catch {
       // A platform service failure must not interrupt session reconciliation.
     }
-    if (this.visible || this.automatic) this.render(title, state);
+    // A manual selection can finish after Home. Consume its receipt even
+    // with automatic routing off, or every poll will request it again.
+    if (this.visible || this.automatic || this.selection) this.render(title, state);
     // Background changes arrive from the extension. Only visible traffic
     // counters and outstanding transactions need follow-up reads.
     if (!this.visible && !this.selection && state.phase !== 'closing' && state.phase !== 'failed') {
@@ -583,6 +589,15 @@ export class SessionHost {
       if (list.length === 1 && list[0].pid === process.pid) {
         const lost = !this.stopping && (this.retrying || this.intent.confirmed(this.generation));
         const retry = lost && !this.retrying && enabled(this.dir, Option.OnDrop);
+        if (!this.stopping && !DropDiagnostics.readFailure(this.dir, this.generation) && lost) {
+          // A retry can itself connect and die before its first UI snapshot.
+          // Never infer a successful connection from the retry flag alone.
+          try {
+            if (!this.retrying || this.intent.confirmed(this.generation)) {
+              DropDiagnostics.observe(this.generation, 'missing');
+            }
+          } catch { /* Diagnostics must not delay recovery. */ }
+        }
         if (lost) this.intent.interrupt(this.generation, retry);
         else this.intent.clear(this.generation);
         this.backgroundRetry = retry && !this.visible && SessionKeepAlive.canRecover(this.generation) ?
@@ -614,6 +629,11 @@ export class SessionHost {
     } else {
       this.render('会话状态待确认', undefined, 'attention');
       if (this.visible || this.selection) this.check = setTimeout(() => this.query(), 5000);
+      else if (this.silentChecks < 2) {
+        // Only recheck local process ownership. Never wake or redial an
+        // extension on an inconclusive lookup. A fresh snapshot resets this budget.
+        this.watchProgress(++this.silentChecks === 1 ? 15000 : 60000);
+      }
     }
   }
 
@@ -644,6 +664,7 @@ export class SessionHost {
     if (!retry) this.notices.reset(redialTarget);
     this.busy = true;
     this.invalidate();
+    this.silentChecks = 0;
     this.epoch = -1;
     this.render(retry ? '正在恢复连接' : '正在连接', undefined, 'working');
     let id = '';
@@ -748,7 +769,17 @@ export class SessionHost {
       this.notices.stopped();
       this.releaseBackground();
       this.stopping = true;
-      await vpnExtension.stopVpnExtensionAbility(vpnWant(this.bundle, command(id)));
+      // A timeout only hands off to process verification. It must never
+      // authorize a new connection or clear the durable stop marker.
+      let timeout = -1;
+      try {
+        const stop = vpnExtension.stopVpnExtensionAbility(vpnWant(this.bundle, command(id)));
+        await Promise.race<void>([stop, new Promise<void>(resolve => {
+          timeout = setTimeout(() => resolve(), 10000);
+        })]);
+      } finally {
+        clearTimeout(timeout);
+      }
     } catch {
       // The system may already be tearing down the process. Verify it below.
     }

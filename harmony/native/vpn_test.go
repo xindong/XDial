@@ -3,9 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,11 +17,46 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/kafeifei/xdial/core/engine"
 	"github.com/kafeifei/xdial/core/libbox"
+	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
+	"sslcon/base"
+	"sslcon/utils"
 )
+
+func TestHarmonyClientIdentity(t *testing.T) {
+	old := engine.CurrentClientIdentity()
+	defer engine.SetClientIdentity(old.AppVersion, old.Platform, old.PlatformVersion, old.DeviceType)
+	previous := base.Cfg
+	defer func() { base.Cfg = previous }()
+	base.Cfg = &base.ClientConfig{}
+	engine.ApplyAnyConnectCompatibility(base.Cfg)
+	for _, tc := range []struct{ version, kind, ua, device string }{
+		{"0.1.0", "phone", "AnyConnect XDial/0.1.0 (OpenHarmony)", "Phone"},
+		{"", "tablet", "AnyConnect XDial (OpenHarmony)", "Tablet"},
+	} {
+		id := createCore(tc.version, "HarmonyOS 6", tc.kind)
+		if err := releaseHandle(uint32(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.ApplyAnyConnectIdentity(base.Cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodPost, http.MethodConnect} {
+			req, err := http.NewRequest(method, "https://vpn.example", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			utils.SetCommonHeader(req)
+			if req.UserAgent() != tc.ua || !slices.Equal(req.Header["X-AnyConnect-Identifier-DeviceType"], []string{tc.device}) || len(req.Header["X-AnyConnect-Identifier-Platform"]) != 0 {
+				t.Fatalf("%s headers: %v", method, req.Header)
+			}
+		}
+	}
+}
 
 func TestSwitchFailureBudget(t *testing.T) {
 	for _, err := range []error{syscall.ECONNRESET, errExitNotReady} {
@@ -406,6 +444,20 @@ func testLink(id underlay) snapshot {
 	s.Facts.Addresses = []string{"192.0.2.1/24"}
 	s.Facts.MTU = 1500
 	return s
+}
+
+func TestLinkAddressOrderDoesNotRestart(t *testing.T) {
+	a := testLink(1)
+	a.Facts.Addresses = []string{"2001:db8::1/64", "192.0.2.1/24"}
+	b := a
+	b.Facts.Addresses = []string{"192.0.2.1/24", "2001:db8::1/64", "192.0.2.1/24"}
+	if a.identity() != b.identity() || a.Facts.Addresses[0] != "2001:db8::1/64" {
+		t.Fatal("address order changed the identity or mutated the runtime snapshot")
+	}
+	b.Facts.Addresses[1] = "2001:db8::2/64"
+	if a.identity() == b.identity() {
+		t.Fatal("real address change was ignored")
+	}
 }
 
 func TestRecoverySwitchAndLoss(t *testing.T) {
@@ -819,6 +871,81 @@ func TestEnterpriseSelectionAndOfflineCompilation(t *testing.T) {
 	}
 	if !strings.Contains(compiled, "xdial-anyconnect") || strings.Contains(compiled, "fixture-only") {
 		t.Fatal("expected enterprise routing without credentials")
+	}
+}
+
+// The enterprise package must let a first connection compile without a network.
+func TestBundledRulesFillOnlyMissingCaches(t *testing.T) {
+	const raw = `{"lines":[{"id":"direct","type":"direct","enabled":true}],
+ "rule_sets":[{"id":"region","type":"url","url":"https://rules.example.invalid/region.srs","format":"srs","enabled":true}],
+ "scenarios":[{"id":"home","default_line_id":"direct","bindings":[{"rule_set_id":"region","line_id":"direct"}]}],"active_scenario_id":"home"}`
+	encode := func(domain string) []byte {
+		var out bytes.Buffer
+		if err := srs.Write(&out, option.PlainRuleSet{Rules: []option.HeadlessRule{{Type: "default",
+			DefaultOptions: option.DefaultHeadlessRule{Domain: []string{domain}}}}}, 1); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	base := t.TempDir()
+	seed := func(name string, data []byte) string {
+		input, _ := json.Marshal(map[string]any{"base": base, "name": name, "data": data,
+			"manifest": `{"https://rules.example.invalid/region.srs":"region.srs"}`})
+		missing, err := documentAction(raw, "seed_rules", string(input), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return missing
+	}
+	if _, err := libbox.GenerateAndroidConfig(raw, `["192.0.2.53"]`, base); err == nil {
+		t.Fatal("compiled without a rule copy")
+	}
+	if got := seed("", nil); got != `["region.srs"]` {
+		t.Fatal("wrong missing rules", got)
+	}
+	seed("region.srs", []byte("broken"))
+	if got := seed("", nil); got != `["region.srs"]` {
+		t.Fatal("accepted a broken rule file")
+	}
+	seed("region.srs", encode("first.example.org"))
+	if got := seed("", nil); got != "[]" {
+		t.Fatal("rule still missing", got)
+	}
+	if _, err := libbox.GenerateAndroidConfig(raw, `["192.0.2.53"]`, base); err != nil {
+		t.Fatal(err)
+	}
+	// A copy already on the device, refreshed or imported, is never replaced.
+	files, _ := filepath.Glob(filepath.Join(base, "xdial-rule-sets", "*.srs"))
+	if len(files) != 1 {
+		t.Fatal("unexpected cache files", files)
+	}
+	before, _ := os.ReadFile(files[0])
+	seed("region.srs", encode("second.example.org"))
+	if after, _ := os.ReadFile(files[0]); !bytes.Equal(before, after) {
+		t.Fatal("replaced an existing copy")
+	}
+	if _, err := documentAction(raw, "seed_rules", `{}`, 0); err == nil {
+		t.Fatal("accepted a missing directory")
+	}
+}
+
+type refreshCall chan [3]string
+
+func (c refreshCall) RefreshAndroidRuleSets(profile, dns, base string) (string, error) {
+	c <- [3]string{profile, dns, base}
+	return "", errors.New("offline")
+}
+
+func TestRuleRefreshUsesCommittedSession(t *testing.T) {
+	calls := make(refreshCall, 1)
+	refreshRules(calls, preparation{Profile: "committed", Base: "/base", DNS: []string{"*", "192.0.2.53"}})
+	select {
+	case got := <-calls:
+		if got != [3]string{"committed", `["192.0.2.53"]`, "/base"} {
+			t.Fatal(got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no refresh")
 	}
 }
 

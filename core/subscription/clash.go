@@ -3,6 +3,7 @@ package subscription
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -109,7 +110,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	server := getString(p, "server")
 	port := getInt(p, "port")
 
-	if server == "" || port == 0 {
+	if server == "" || port <= 0 || (port > 65535 && clashPortIsString(p)) {
 		return config.Line{}, false
 	}
 
@@ -306,6 +307,11 @@ func marshalNativeOptions(options map[string]interface{}) []byte {
 	return data
 }
 
+func clashPortIsString(proxy map[string]interface{}) bool {
+	_, ok := proxy["port"].(string)
+	return ok
+}
+
 func getString(m map[string]interface{}, key string) string {
 	v, ok := m[key]
 	if !ok {
@@ -330,6 +336,11 @@ func getInt(m map[string]interface{}, key string) int {
 		return int(n)
 	case int64:
 		return int(n)
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(n))
+		if err == nil {
+			return parsed
+		}
 	}
 	return 0
 }

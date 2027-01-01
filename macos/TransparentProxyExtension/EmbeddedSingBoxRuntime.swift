@@ -145,6 +145,8 @@ final class EmbeddedSingBoxRuntime {
             let storedFormat: String
             let outboundTag: String
             let resolverTag: String
+            let totalBytes: Int64?
+            let activePaths: [String]?
 
             enum CodingKeys: String, CodingKey {
                 case ruleSetID = "rule_set_id"
@@ -154,6 +156,8 @@ final class EmbeddedSingBoxRuntime {
                 case storedFormat = "stored_format"
                 case outboundTag = "outbound_tag"
                 case resolverTag = "resolver_tag"
+                case totalBytes = "total_bytes"
+                case activePaths = "active_paths"
             }
         }
 
@@ -459,7 +463,8 @@ final class EmbeddedSingBoxRuntime {
         callback.attach(
             engine: instance,
             taskID: anyConnectTaskID ?? "data-plane:sing-box",
-            reporter: reporter
+            reporter: reporter,
+            backgroundCancellation: cancellation
         )
 #if DEBUG
         instance.setDebugRoutingProbeEnabled(true)
@@ -999,7 +1004,8 @@ final class EmbeddedSingBoxRuntime {
         callback.retarget(
             engine: instance,
             taskID: state.anyConnectTaskID ?? "data-plane:sing-box",
-            reporter: reporter
+            reporter: reporter,
+            backgroundCancellation: state.cancellation
         )
     }
 
@@ -2993,6 +2999,7 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
     private var gate = EngineCallbackRuntimeGate()
     private weak var engine: LibboxLibbox?
     private weak var reporter: ConnectionTransactionReporter?
+    private var backgroundCancellation: ConnectionCancellation?
     private var taskID = "data-plane:sing-box"
     private var fatalFailure: ConnectionRuntimeFailure?
 
@@ -3008,12 +3015,14 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
     func attach(
         engine: LibboxLibbox,
         taskID: String,
-        reporter: ConnectionTransactionReporter
+        reporter: ConnectionTransactionReporter,
+        backgroundCancellation: ConnectionCancellation
     ) {
         lock.lock()
         self.engine = engine
         self.reporter = reporter
         self.taskID = taskID
+        self.backgroundCancellation = backgroundCancellation
         fatalFailure = nil
         gate.beginStart()
         lock.unlock()
@@ -3025,12 +3034,14 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
     func retarget(
         engine: LibboxLibbox,
         taskID: String,
-        reporter: ConnectionTransactionReporter
+        reporter: ConnectionTransactionReporter,
+        backgroundCancellation: ConnectionCancellation
     ) {
         lock.lock()
         self.engine = engine
         self.reporter = reporter
         self.taskID = taskID
+        self.backgroundCancellation = backgroundCancellation
         if fatalFailure == nil {
             // CommitPreparedSwitch has already proven that the complete
             // candidate Box is running. The retired AnyConnect generation may
@@ -3046,6 +3057,7 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
         gate.stop()
         engine = nil
         reporter = nil
+        backgroundCancellation = nil
         lock.unlock()
     }
 
@@ -3127,6 +3139,7 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
         lock.lock()
         let shouldCancel = gate.consumeFatalError()
         let currentEngine = engine
+        let currentCancellation = backgroundCancellation
         let failureTaskID = taskID
         guard shouldCancel else {
             lock.unlock()
@@ -3170,7 +3183,13 @@ private final class EngineCallback: NSObject, LibboxCallbackProtocol {
             evidence: evidence
         )
         fatalFailure = failure
-        engine = nil
+        EngineFatalCleanupPolicy.cancelBackgroundDownload(
+            currentCancellation,
+            fatalFailure: failure
+        ) { [weak self] in
+            self?.engine = nil
+            self?.backgroundCancellation = nil
+        }
         lock.unlock()
         logger.error(
             "engine-error code=\(code) report-code=\(reportCode, privacy: .public)"

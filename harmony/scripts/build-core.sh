@@ -2,10 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
-sdk="${OHOS_SDK:-/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony}"
+source harmony/scripts/toolchain.sh
+sdk=$OHOS_SDK
 llvm="$sdk/native/llvm/bin"
-ndk="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.1.12297006}"
-jni="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/jni.h"
 source harmony/scripts/go-env.sh
 # Report a missing toolchain directly, not as a dependency preparation error.
 go version >/dev/null

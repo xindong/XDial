@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -42,27 +43,45 @@ func (l *Libbox) RefreshAndroidRuleSets(profileJSON, systemDNSJSON, basePath str
 	if err != nil {
 		return "", fmt.Errorf("rule refresh profile invalid")
 	}
+	var systemServers []string
+	if json.Unmarshal([]byte(systemDNSJSON), &systemServers) != nil {
+		return "", fmt.Errorf("invalid system DNS snapshot")
+	}
+	var activeConfig []byte
+	if generated, generateErr := config.GenerateSingBoxAndroid(profile, basePath, systemServers); generateErr == nil {
+		activeConfig = generated
+	}
+	activePaths := activeNERuleSetCachePaths(profile, basePath, activeConfig)
 	pending, err := materializeNERuleSetsWithFetchForRule(profile, basePath, func(*config.RuleSet) neRuleSetFetcher { return nil }, nil)
 	if err != nil {
 		return "", fmt.Errorf("rule refresh cache unavailable")
 	}
+	totalBytes := activeNERuleSetCacheTotal(activePaths)
 	var servers []string
 	if err := json.Unmarshal([]byte(systemDNSJSON), &servers); err != nil {
 		return "", fmt.Errorf("invalid system DNS snapshot")
 	}
-	result := refreshAndroidRuleCopies(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
+	result := refreshAndroidRuleCopiesWithBudgetAndPaths(parent, pending, func(item pendingNERuleSetRefresh) ([]byte, error) {
 		// A refresh may overlap a switch. Only borrow an already active
 		// AnyConnect session, never start a competing sslcon owner here.
 		if line := profile.FindLine(item.FetchLineID); line != nil && line.Type == config.LineTypeVPN && host.activeVPN != nil {
 			return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, servers, item.URL, maxNERuleSetBytes)
 		}
 		return l.fetchAndroidRule(parent, host, profile, item.FetchLineID, basePath, servers, item.URL, maxNERuleSetBytes)
-	}, func() bool { return l.probeGenerationIsCurrent(generation) })
+	}, func() bool { return l.probeGenerationIsCurrent(generation) }, totalBytes, activePaths)
 	data, err := json.Marshal(result)
 	return string(data), err
 }
 
 func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRefresh, fetch func(pendingNERuleSetRefresh) ([]byte, error), current func() bool) androidRefreshReport {
+	return refreshAndroidRuleCopiesWithBudget(ctx, pending, fetch, current, 0)
+}
+
+func refreshAndroidRuleCopiesWithBudget(ctx context.Context, pending []pendingNERuleSetRefresh, fetch func(pendingNERuleSetRefresh) ([]byte, error), current func() bool, totalBytes int64) androidRefreshReport {
+	return refreshAndroidRuleCopiesWithBudgetAndPaths(ctx, pending, fetch, current, totalBytes, nil)
+}
+
+func refreshAndroidRuleCopiesWithBudgetAndPaths(ctx context.Context, pending []pendingNERuleSetRefresh, fetch func(pendingNERuleSetRefresh) ([]byte, error), current func() bool, totalBytes int64, activePaths []string) androidRefreshReport {
 	var result androidRefreshReport
 	for index, item := range pending {
 		if ctx.Err() != nil || !current() {
@@ -92,7 +111,27 @@ func refreshAndroidRuleCopies(ctx context.Context, pending []pendingNERuleSetRef
 			break
 		}
 		if err == nil {
-			err = writeNERuleSetCache(item.LocalPath, content)
+			if totalBytes > 0 {
+				if activePaths == nil {
+					oldSize := int64(0)
+					if info, statErr := os.Stat(item.LocalPath); statErr == nil {
+						oldSize = info.Size()
+					}
+					candidate := totalBytes - oldSize + int64(len(content))
+					if candidate > maxNERuleSetBytes {
+						err = fmt.Errorf("remote rule sets exceed the total size limit")
+					} else {
+						err = writeNERuleSetCache(item.LocalPath, content)
+						if err == nil {
+							totalBytes = candidate
+						}
+					}
+				} else {
+					err = writeNERuleSetCacheWithQuotaAndPaths(item.LocalPath, content, maxNERuleSetBytes, activePaths)
+				}
+			} else {
+				err = writeNERuleSetCache(item.LocalPath, content)
+			}
 		}
 		if err != nil {
 			result.Failed++

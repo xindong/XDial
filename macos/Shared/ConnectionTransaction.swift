@@ -2,8 +2,14 @@ import Darwin
 import Foundation
 
 final class ConnectionCancellation {
+    struct Snapshot {
+        let isCancelled: Bool
+        let fatalFailure: ConnectionRuntimeFailure?
+    }
+
     private let lock = NSLock()
     private var cancelled = false
+    private var storedFatalFailure: ConnectionRuntimeFailure?
 
     var isCancelled: Bool {
         lock.lock()
@@ -12,8 +18,35 @@ final class ConnectionCancellation {
         return value
     }
 
+    var fatalFailure: ConnectionRuntimeFailure? {
+        lock.lock()
+        let value = storedFatalFailure
+        lock.unlock()
+        return value
+    }
+
+    var snapshot: Snapshot {
+        lock.lock()
+        let value = Snapshot(
+            isCancelled: cancelled,
+            fatalFailure: storedFatalFailure
+        )
+        lock.unlock()
+        return value
+    }
+
     func cancel() {
         lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    /// Records the engine failure and cancels in one critical section. This
+    /// lets callers distinguish a fatal stop from a user cancellation even if
+    /// the failure arrives between two startup/commit checks.
+    func cancel(fatalFailure: ConnectionRuntimeFailure) {
+        lock.lock()
+        storedFatalFailure = storedFatalFailure ?? fatalFailure
         cancelled = true
         lock.unlock()
     }

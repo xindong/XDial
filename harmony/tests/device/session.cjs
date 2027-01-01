@@ -67,7 +67,7 @@ for (const lines of [true, false]) {
     assert.equal(draft.name.trim(), name ?? '');
   }
 }
-for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'SessionKeepAlive', 'ExtensionBinding']) {
+for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'DropDiagnostics', 'SessionKeepAlive', 'ExtensionBinding']) {
   Object.assign(kit, loadModule(name, kit));
 }
 const source = fs.readFileSync('harmony/app/entry/src/main/ets/SessionHost.ets', 'utf8');
@@ -521,6 +521,8 @@ testBinding(false, 27, false);
   answer(query);
   await flushAlerts();
   assert.deepEqual(alerts.splice(0), [[1701, '连接已中断']]);
+  const priorDrop = kit.DropDiagnostics.report('zh');
+  assert.match(priorDrop, /VPN 扩展已退出/);
   // A manual stop wins even if the process list arrives after it.
   kit.appManager.getRunningProcessInformation = () => new Promise(resolve => { resolveLookup = resolve; });
   await tick();
@@ -534,6 +536,7 @@ testBinding(false, 27, false);
   assert.equal(view.title, '正在断开');
   assert.equal(view.dialPhase, 'working');
   assert.deepEqual(alerts, [], 'manual stop cannot generate an outage');
+  assert.equal(kit.DropDiagnostics.report('zh'), priorDrop);
   kit.enabled = readOption;
   assert.equal(view.canStart, false);
   answer(query);
@@ -690,8 +693,14 @@ testBinding(false, 27, false);
   assert.equal(query, previousQuery, 'the silence deadline must not wake the extension');
   assert.equal(view.reconciling, true);
   assert.equal(view.title, '会话状态待确认');
+  for (const delay of [15000, 60000]) {
+    await tick(delay);
+    await flushAlerts();
+    assert.equal(query, previousQuery, 'local rechecks must not wake the extension');
+    assert.equal(starts, priorStarts);
+  }
   kit.appManager.getRunningProcessInformation = lookup;
-  assert.equal(timers.size, 0);
+  assert.equal(timers.size, 0, 'bounded rechecks must end');
   reply(JSON.stringify({ generation: owner, request: '' }));
   await tick(2000);
   assert.equal(current, '');
@@ -717,7 +726,7 @@ testBinding(false, 27, false);
   console.log('Harmony background ownership and repeated manual reconnect passed');
 
   kit.enabled = readOption;
-  for (const outcome of ['success', 'denied', 'timeout', 'unconfirmed', 'disabled', 'cold', 'visible']) {
+  for (const outcome of ['success', 'denied', 'timeout', 'unconfirmed', 'receipt-only', 'disabled', 'cold', 'visible']) {
     host = await open();
     await host.start();
     receipt = current;
@@ -753,7 +762,18 @@ testBinding(false, 27, false);
     assert.equal(pendingRetry, false);
     assert.equal(starts, before + (outcome === 'disabled' ? 0 : 1));
     if (outcome === 'timeout') await tick(45000);
-    if (outcome === 'unconfirmed') await tick(2000);
+    if (outcome === 'unconfirmed' || outcome === 'receipt-only') {
+      const receiptBeforeLoss = current;
+      const prior = kit.DropDiagnostics.report('zh');
+      if (outcome === 'receipt-only') receipt = current;
+      await tick(2000);
+      if (outcome === 'receipt-only') {
+        assert.equal(kit.DropDiagnostics.data.dropSession, receiptBeforeLoss);
+        assert.equal(kit.DropDiagnostics.data.dropStart, 0);
+      } else {
+        assert.equal(kit.DropDiagnostics.report('zh'), prior, 'failed retry cannot replace the original drop');
+      }
+    }
     if (outcome === 'success' || outcome === 'cold' || outcome === 'visible') {
       receipt = current;
       answer(query);
@@ -927,7 +947,9 @@ testBinding(false, 27, false);
   host = await open();
   await host.start();
   receipt = current;
+  const previousDrop = kit.DropDiagnostics.report('zh');
   sample(1100, 0, 0, { outages: 2 });
+  assert.equal(kit.DropDiagnostics.report('zh'), previousDrop, 'initial counter is only a baseline');
   const change = JSON.stringify({ generation: current, request: '' });
   reply(change);
   const missed = query;
@@ -936,6 +958,7 @@ testBinding(false, 27, false);
   await flushAlerts();
   assert.deepEqual(dropEvents, [], 'no replay on open or stale reply');
   sample(1400, 0, 0, { epoch: 5, outages: 3 });
+  assert.match(kit.DropDiagnostics.report('zh'), /短暂断线，已恢复/);
   reply(change);
   sample(1500, 0, 0, { epoch: 6, outages: 3 });
   await flushAlerts();
@@ -981,6 +1004,47 @@ testBinding(false, 27, false);
   kit.enabled = readOption;
   kit.notificationManager = manager;
   console.log('Harmony manual stop clears published and delayed reconnect alerts');
+
+  host = await open();
+  await host.start();
+  receipt = current;
+  sample(1000, 1, 1);
+  host.automatic = false;
+  host.select(2);
+  const manualID = query.request;
+  host.hide();
+  sample(1200, 2, 2, { ticket: 'two', scenarios: { labels: ['A','B'], selected: 2 },
+    receipt: { id: manualID, target: 2, outcome: 'committed' } });
+  assert.equal(view.switching, 0);
+  assert.equal(view.scenarios.selected, 2);
+  assert.deepEqual([...timers.values()].map(t => t.delay), [75000], 'no background query loop');
+  host.show();
+  await flushAlerts();
+  const normalStop = kit.vpnExtension.stopVpnExtensionAbility;
+  let lateStop;
+  kit.vpnExtension.stopVpnExtensionAbility = () => new Promise(resolve => { lateStop = resolve; });
+  processes = ['app', 'app:vpn'];
+  const hung = host.stop();
+  await tick(10000);
+  await hung;
+  await flushAlerts();
+  assert.ok(stoppingID);
+  assert.equal(view.canStart, false);
+  assert.equal(view.canStop, true);
+  processes = ['app'];
+  await tick(1500);
+  await flushAlerts();
+  assert.equal(view.canStart, true);
+  await host.start();
+  const nextSession = current;
+  lateStop();
+  await flushAlerts();
+  assert.equal(current, nextSession, 'late stop cannot disturb a new session');
+  kit.vpnExtension.stopVpnExtensionAbility = normalStop;
+  await host.stop();
+  await flushAlerts();
+  host.close();
+  console.log('Harmony hidden manual switch and hung stop verification passed');
 
   const scene = fs.readFileSync('harmony/app/entry/src/main/ets/vpn/ScenarioSession.ets', 'utf8');
   let attempts = 0, commits = 0, fail = true;
@@ -1201,6 +1265,9 @@ testBinding(false, 27, false);
     closeSync: file => fs.closeSync(file.fd), writeSync: fs.writeSync, fsyncSync: fs.fsyncSync,
     renameSync: fs.renameSync, unlinkSync: fs.unlinkSync
   };
+  const priorDiagnostics = kit.DropDiagnostics;
+  const priorIO = kit.fileIo;
+  kit.fileIo = { ...io, statSync: fs.statSync };
   const { Intent: DiskIntent } = loadModule('Session', {
     fileIo: io, util: { generateRandomUUID: require('node:crypto').randomUUID }
   });
@@ -1215,6 +1282,7 @@ testBinding(false, 27, false);
       ui.intent = new DiskIntent(dir);
       try {
         const v = instance();
+        v.context.filesDir = dir;
         v.intent = disk;
         v.session = disk.begin();
         disk.confirm(v.session);
@@ -1242,11 +1310,27 @@ testBinding(false, 27, false);
           assert.equal(disk.confirmed(v.session), true);
         } else v.onDestroy();
         io.unlinkSync = fs.unlinkSync;
+        // A fresh UI has a disk receipt but never saw a connected snapshot.
+        kit.DropDiagnostics = loadModule('DropDiagnostics', kit).DropDiagnostics;
+        kit.DropDiagnostics.attach(dir);
         ui.show();
         await ui.open();
         await tick(2000);
         await flushAlerts();
         assert.equal(launches, Number(unexpected && onDrop), outcome + ' onDrop=' + onDrop);
+        if (unexpected) {
+          const reopened = loadModule('DropDiagnostics', kit).DropDiagnostics;
+          reopened.attach(dir);
+          assert.match(reopened.report('zh'), /VPN 扩展已退出.*\n退出原因未知/, outcome);
+        } else if (outcome === 'network-disabled') {
+          assert.match(kit.DropDiagnostics.report('zh'), /暂无记录/);
+        }
+        assert.equal(fs.existsSync(dir + '/vpn-failure.json'), outcome === 'terminal-error');
+        if (outcome === 'terminal-error') {
+          assert.match(kit.DropDiagnostics.report('zh'), /配置认证失败/);
+          assert.equal(kit.DropDiagnostics.readFailure(dir, 'another-session'), false);
+          assert.doesNotMatch(fs.readFileSync(dir + '/vpn-failure.json', 'utf8'), /Profile authentication failed/);
+        }
         if (!unexpected) assert.equal(view.title, '未连接');
         else if (!onDrop) assert.equal(view.title, '连接已中断，请手动重连');
         assert.equal(fs.existsSync(active), false);
@@ -1259,6 +1343,8 @@ testBinding(false, 27, false);
       }
     }
   }
+  kit.DropDiagnostics = priorDiagnostics;
+  kit.fileIo = priorIO;
   console.log('Harmony disk receipt, terminal cleanup failure and foreground retry matrix passed');
   for (const [stage, input, expected] of [
     ['profile_read', '/private/profile password=secret', 'profile_read'],

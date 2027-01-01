@@ -412,7 +412,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 self.logger.notice(
                     "application-attribution active-selectors=\(session.applicationProcessCredentials.count, privacy: .public) bundle-identifiers=\(session.applicationProcessCredentials.filter { $0.selector.kind == .bundleIdentifier }.count, privacy: .public)"
                 )
-                guard !cancellation.isCancelled else {
+                let cancellationSnapshot = cancellation.snapshot
+                if let fatalFailure = cancellationSnapshot.fatalFailure {
+                    throw fatalFailure
+                }
+                guard !cancellationSnapshot.isCancelled else {
                     throw ProviderError.cancelledBeforeCommit
                 }
 #if DEBUG
@@ -535,6 +539,30 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                             return
                         }
                         self.settingsCommitted = true
+                        let cancellationSnapshot = cancellation.snapshot
+                        if let fatalFailure = cancellationSnapshot.fatalFailure {
+                            self.session = nil
+                            // Record the structured engine failure before
+                            // rollback creates the first terminal report error.
+                            // This preserves AnyConnect evidence and its task
+                            // identity when the fatal callback is still queued.
+                            reporter.fail(fatalFailure)
+                            self.rollback(
+                                runtime: runtime,
+                                reporter: reporter,
+                                error: fatalFailure,
+                                code: fatalFailure.code,
+                                finalState: .failed,
+                                networkSettings: .removeExplicitly,
+                                relayDrain: pendingAbort?.relayDrain
+                            ) {
+                                self.finishStart(
+                                    Self.providerNSError(fatalFailure)
+                                )
+                                self.finishPendingCommitAbort(pendingAbort)
+                            }
+                            return
+                        }
                         if let pendingAbort {
                             self.session = nil
                             self.rollback(
@@ -559,7 +587,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                             }
                             return
                         }
-                        if cancellation.isCancelled ||
+                        if cancellationSnapshot.isCancelled ||
                             self.rollbackInProgress {
                             self.session = nil
                             let cancelled =
@@ -619,7 +647,9 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 }
             } catch {
                 let runtimeFailure =
-                    error as? ConnectionRuntimeFailure
+                    error as? ConnectionRuntimeFailure ??
+                    cancellation.fatalFailure
+                let effectiveError = runtimeFailure ?? error
                 let failureCode = runtimeFailure?.code ?? "prepare-failed"
                 if let runtimeFailure {
                     reporter.fail(runtimeFailure)
@@ -629,13 +659,18 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 self.logger.error(
                     "start-failed generation=\(generation, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
                 )
-                let providerError = Self.providerNSError(error)
+                let providerError = Self.providerNSError(effectiveError)
+                // A fatal engine callback records a structured failure before
+                // cancelling the shared token to stop in-flight work. Preserve
+                // the failed state so retry policy can classify the failure
+                // instead of mistaking it for user cancellation.
                 let finalState: ConnectionTransactionState =
-                    cancellation.isCancelled ? .cancelled : .failed
+                    cancellation.isCancelled && runtimeFailure == nil
+                        ? .cancelled : .failed
                 self.rollback(
                     runtime: runtime,
                     reporter: reporter,
-                    error: error,
+                    error: effectiveError,
                     code: failureCode,
                     finalState: finalState,
                     networkSettings: .alreadyAbsent
@@ -2940,7 +2975,6 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     private func handleFatalError(_ error: Error) {
         cancelActiveScenarioSwitch(force: true)
         outboundProbeGate.invalidate()
-        let relayDrain = relayRegistry.deactivateCurrent()
         engineQueue.async { [weak self] in
             guard
                 let self,
@@ -2949,6 +2983,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             else {
                 return
             }
+            let relayDrain = self.relayRegistry.deactivateCurrent()
             let failure =
                 error as? ConnectionRuntimeFailure ??
                 ConnectionRuntimeFailure(

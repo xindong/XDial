@@ -1,9 +1,21 @@
+import { bundleManager } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libxdialbridge.so';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'XDialNetwork';
+
+export function createCore(): number {
+  let version = '';
+  try {
+    version = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+  } catch {
+    // Keep the platform and device type even if package metadata is unavailable.
+  }
+  return bridge.create(version, deviceInfo.osFullName, deviceInfo.deviceType);
+}
 
 class Link {
   mtu: number = 0;
@@ -96,7 +108,7 @@ export class Monitor {
   private handle: number = 0;
 
   start(update: (event: string, net: Network) => void, fail: (message: string) => void): void {
-    this.handle = bridge.create();
+    this.handle = createCore();
     try {
       this.events.subscribe(event => {
         if (!this.handle) return;

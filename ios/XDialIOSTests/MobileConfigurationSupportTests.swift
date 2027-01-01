@@ -410,7 +410,7 @@ final class MobileConfigurationSupportTests: XCTestCase {
     func testDecodeRuleSetRefreshRequestsParsesBoundedJSONArray() {
         let valid = """
         [
-          {"rule_set_id":"cn-domains","url":"https://rules.example/cn.srs","local_path":"/tmp/xdial-rule-sets/a.srs","input_format":"binary","stored_format":"binary","outbound_tag":"direct","resolver_tag":"xdial-direct-dns"},
+          {"rule_set_id":"cn-domains","url":"https://rules.example/cn.srs","local_path":"/tmp/xdial-rule-sets/a.srs","input_format":"binary","stored_format":"binary","outbound_tag":"direct","resolver_tag":"xdial-direct-dns","active_paths":["/tmp/xdial-rule-sets/a.srs","/tmp/xdial-rule-sets/b.srs"]},
           {"rule_set_id":"cn-ips","url":"https://rules.example/ip.srs","local_path":"/tmp/xdial-rule-sets/b.srs","input_format":"binary","stored_format":"binary","outbound_tag":"direct","resolver_tag":"xdial-direct-dns"}
         ]
         """
@@ -418,6 +418,7 @@ final class MobileConfigurationSupportTests: XCTestCase {
         XCTAssertEqual(decoded.count, 2)
         XCTAssertTrue(decoded[0].contains("cn-domains"))
         XCTAssertTrue(decoded[1].contains("cn-ips"))
+        XCTAssertTrue(decoded[1].contains("active_paths"))
 
         XCTAssertTrue(OnDemandStartEnvelope.decodeRuleSetRefreshRequests(nil).isEmpty)
         XCTAssertTrue(OnDemandStartEnvelope.decodeRuleSetRefreshRequests("").isEmpty)

@@ -90,8 +90,9 @@ VALID_EXTERNAL_PR_POLICIES = frozenset({"hold", "close", "review"})
 DEFAULT_EXTERNAL_PR_POLICY = "hold"
 EXTERNAL_NOTICE_MARKER = "<!-- xdial-external-notice -->"
 
-# Bump when widening delegated_decisions scope so previously handed-off PRs re-evaluate once.
-DELEGATED_SCOPE_VERSION = 2
+# Revisit earlier hand-offs once when the corresponding scope widens.
+DELEGATED_SCOPE_VERSION = 3
+DELEGATED_FORK_CI_SCOPE_VERSION = 2
 
 MERGEABILITY_SENSITIVE_ACTIONS = frozenset(
     {
@@ -744,8 +745,9 @@ def extract_changed_paths(file_entries: list[dict[str, Any]]) -> list[str]:
         if not isinstance(entry, dict):
             continue
         for key in ("filename", "previous_filename"):
-            raw = str(entry.get(key) or "").strip()
-            if raw and raw not in seen:
+            # Preserve exact names for workflow exceptions. Normalize only for denials.
+            raw = str(entry.get(key) or "")
+            if raw.strip() and raw not in seen:
                 seen.add(raw)
                 paths.append(raw)
     return paths
@@ -1786,7 +1788,9 @@ def evaluate_pr(
         "sla_kinds": sla_kinds,
     }
     if wake_once:
-        fingerprint_payload["delegated_wake"] = DELEGATED_SCOPE_VERSION
+        fingerprint_payload["delegated_wake"] = (
+            DELEGATED_FORK_CI_SCOPE_VERSION if action == "needs_maintainer_ci_approval" else DELEGATED_SCOPE_VERSION
+        )
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -2367,9 +2371,14 @@ def sync_pr_labels(
     return {"added": to_add, "removed": to_remove}
 
 
-# The main CI workflow is reviewed on its actual diff, but only plain run steps
-# and job timeouts may differ. Release, preview and composite-action files still veto.
+# Only this workflow may use the ordinary bug/aligned path, subject to the
+# full-text comparison below. Other workflows need a product decision.
 REVIEWABLE_WORKFLOW = ".github/workflows/ci.yml"
+
+
+def is_workflow_file(path: str) -> bool:
+    """Match a workflow directly under the canonical directory, never a local action."""
+    return re.fullmatch(r"\.github/workflows/[^/\\\r\n]+\.ya?ml", path) is not None
 
 
 def is_plain_run_step(lines: list[str]) -> bool:
@@ -2397,7 +2406,7 @@ def is_plain_run_step(lines: list[str]) -> bool:
 
 
 def workflow_skeleton(text: str) -> list[str] | None:
-    """Everything in a workflow that automatic review may not change.
+    """Everything in the main workflow that ordinary bug/aligned review may not change.
 
     Unrecognized layouts stay in the skeleton, so they can only veto.
     """
@@ -2460,7 +2469,7 @@ def normalize_path(path: str) -> str:
 
 def reserved_for_admin(path: str) -> bool:
     """Paths no delegation covers: the review rules themselves, credentials and release gates."""
-    if path == REVIEWABLE_WORKFLOW:
+    if is_workflow_file(path):
         return False
     path = normalize_path(path)
     return (
@@ -2489,7 +2498,7 @@ def requires_manual_review(path: str) -> bool:
     normalized = normalize_path(path)
     return (
         reserved_for_admin(path)
-        or normalized.startswith(("docs/agent/", "packaging/"))
+        or normalized.startswith((".github/", "docs/agent/", "packaging/"))
         or normalized.rsplit("/", 1)[-1] in {"architecture.md", "androidmanifest.xml", "project.yml", "store.yml"}
         or normalized.endswith((".manifest", ".xcconfig", ".pbxproj"))
     )
@@ -2506,7 +2515,7 @@ def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = 
     vetoed = reserved_for_admin if delegated else requires_manual_review
     if truncated or not paths or any(vetoed(path) for path in paths):
         raise CommandError("sensitive or incomplete changes require maintainer review")
-    if REVIEWABLE_WORKFLOW in paths:
+    if not delegated and REVIEWABLE_WORKFLOW in paths:
         check_workflow_change(repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], paths=paths)
 
 
@@ -2877,7 +2886,8 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
             outside = (not delegation_active(config, reviewer, maintainers) or not verified_colleague(snapshot)
                        or decision.incomplete or decision.changes_requested_at
                        or files_truncated or not changed_files
-                       or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files))
+                       # Deciding whether to merge a workflow does not authorize running it on a fork.
+                       or any(is_workflow_file(path) or reserved_for_admin(path) for path in changed_files))
             if not outside:
                 try:
                     # Same target branch, reserved path and workflow checks as the approval itself.
