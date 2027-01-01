@@ -36,7 +36,7 @@ func EncodeSIP003Options(values map[string]string) string {
 	return strings.Join(parts, ";")
 }
 
-// ValidateSIP003Options only allows built-in plugins without file or credential options.
+// ValidateSIP003Options only allows built-in plugin modes and options supported by XDial.
 func ValidateSIP003Options(plugin string, values map[string]string) error {
 	switch plugin {
 	case "obfs-local":
@@ -51,7 +51,8 @@ func ValidateSIP003Options(plugin string, values map[string]string) error {
 			case "host", "path":
 				continue
 			case "mode":
-				if val == "websocket" || val == "quic" {
+				// XDial builds omit sing-box's with_quic tag.
+				if val == "websocket" {
 					continue
 				}
 			case "tls":

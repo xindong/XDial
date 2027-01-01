@@ -785,6 +785,36 @@ func TestNormalizeSSPluginBooleanOptions(t *testing.T) {
 	}
 }
 
+func TestParseV2RayPluginQUICAsUnsupported(t *testing.T) {
+	for _, test := range []struct {
+		format      string
+		warningName string
+		content     string
+	}{
+		{"clash", "quic", `proxies:
+  - {name: quic, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: quic}}
+  - {name: websocket, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: websocket}}
+`},
+		{"surge", "line 1", `[Proxy]
+quic = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=quic
+websocket = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=websocket
+`},
+	} {
+		t.Run(test.format, func(t *testing.T) {
+			result, err := Parse("", test.content, test.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Lines) != 1 || result.Lines[0].Name != "websocket" {
+				t.Fatalf("expected only the WebSocket node, got %d lines", len(result.Lines))
+			}
+			if len(result.ImportWarnings) != 1 || result.ImportWarnings[0].Type != "UNSUPPORTED-NODE" || result.ImportWarnings[0].Value != test.warningName {
+				t.Fatalf("expected an unsupported-node warning for QUIC, got %+v", result.ImportWarnings)
+			}
+		})
+	}
+}
+
 func TestNormalizeSSPluginStringOptions(t *testing.T) {
 	const raw = `path=/a\;b\\c?token\=fixture&x\=1;tls`
 	_, got, ok := normalizeSSPlugin("v2ray-plugin", raw)
