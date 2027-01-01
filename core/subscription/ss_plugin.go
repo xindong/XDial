@@ -75,3 +75,40 @@ func normalizeSSPlugin(name string, raw interface{}) (string, string, bool) {
 	}
 	return name, config.EncodeSIP003Options(converted), true
 }
+
+func pruneUnsupportedPluginMembers(lines []config.Line, groups []config.ProxyGroup, rejected map[string]bool) {
+	if len(rejected) == 0 {
+		return
+	}
+	// A supported definition with the same name still resolves normally.
+	delete(rejected, "DIRECT")
+	direct := map[string]bool{"DIRECT": true}
+	for _, line := range lines {
+		delete(rejected, line.Name)
+		if line.Type == config.LineTypeDirect {
+			direct[line.Name] = true
+		}
+	}
+	for _, group := range groups {
+		delete(rejected, group.Name)
+	}
+	for i := range groups {
+		group := &groups[i]
+		members := make([]string, 0, len(group.Proxies))
+		hasProxy := false
+		for _, member := range group.Proxies {
+			if !rejected[member] {
+				members = append(members, member)
+				hasProxy = hasProxy || !direct[member]
+			}
+		}
+		// Let the full import reject unavailable targets if pruning would
+		// leave an empty group or turn it into a direct-only group.
+		if hasProxy && len(members) < len(group.Proxies) {
+			group.Proxies = members
+			if rejected[group.Selected] {
+				group.Selected = ""
+			}
+		}
+	}
+}

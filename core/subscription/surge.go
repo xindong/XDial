@@ -19,11 +19,15 @@ func parseSurge(content string) (*ParseResult, error) {
 
 	var results []config.Line
 	var warnings []config.SubscriptionRule
+	rejectedPlugins := map[string]bool{}
 	for index, line := range proxyLines {
 		ln, ok := surgeLineToLine(line)
 		if ok {
 			results = append(results, ln)
 		} else {
+			if ln.Name != "" {
+				rejectedPlugins[ln.Name] = true
+			}
 			// An invalid entry may be a URI or a credential containing "=".
 			name := fmt.Sprintf("line %d", index+1)
 			warnings = append(warnings, unsupportedProxyWarning(name, "surge-proxy"))
@@ -40,6 +44,7 @@ func parseSurge(content string) (*ParseResult, error) {
 			groups = append(groups, g)
 		}
 	}
+	pruneUnsupportedPluginMembers(results, groups, rejectedPlugins)
 
 	var rules []config.SubscriptionRule
 	for _, line := range sections["Rule"] {
@@ -207,7 +212,7 @@ func surgeLineToLine(line string) (config.Line, bool) {
 		if plugin := kvs["plugin"]; plugin != "" {
 			name, options, ok := normalizeSSPlugin(plugin, kvs["plugin-opts"])
 			if !ok {
-				return config.Line{}, false
+				return base, false // Retain the declared name for group reference cleanup.
 			}
 			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
 		}

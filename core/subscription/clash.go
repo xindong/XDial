@@ -24,11 +24,15 @@ func parseClash(content string) (*ParseResult, error) {
 
 	var lines []config.Line
 	var warnings []config.SubscriptionRule
+	rejectedPlugins := map[string]bool{}
 	for _, p := range cfg.Proxies {
 		line, ok := clashProxyToLine(p)
 		if ok {
 			lines = append(lines, line)
 		} else {
+			if line.Name != "" {
+				rejectedPlugins[line.Name] = true
+			}
 			warnings = append(warnings, unsupportedProxyWarning(getString(p, "name"), getString(p, "type")))
 		}
 	}
@@ -43,6 +47,7 @@ func parseClash(content string) (*ParseResult, error) {
 			groups = append(groups, group)
 		}
 	}
+	pruneUnsupportedPluginMembers(lines, groups, rejectedPlugins)
 
 	var rules []config.SubscriptionRule
 	for _, r := range cfg.Rules {
@@ -130,7 +135,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		if plugin, exists := p["plugin"]; exists {
 			name, options, ok := normalizeSSPlugin(fmt.Sprint(plugin), p["plugin-opts"])
 			if !ok {
-				return config.Line{}, false
+				return base, false // Retain the declared name for group reference cleanup.
 			}
 			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
 		}
