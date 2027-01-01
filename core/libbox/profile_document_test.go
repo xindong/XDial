@@ -88,6 +88,75 @@ rules:
 	}
 }
 
+func TestProfileImportSkipsV2RayPluginQUICGroupMembers(t *testing.T) {
+	for _, test := range []struct {
+		format      string
+		warningName string
+		localGroup  string
+		content     string
+	}{
+		{"clash", "quic", "  - {name: Local, type: select, proxies: [DIRECT]}\n", `proxies:
+  - {name: quic, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: quic}}
+  - {name: websocket, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture, plugin: v2ray-plugin, plugin-opts: {mode: websocket}}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [quic, websocket]}
+rules:
+  - MATCH,Proxy
+`},
+		{"surge", "line 1", "Local = select, DIRECT\n", `[Proxy]
+quic = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=quic
+websocket = ss, ss.example, 443, encrypt-method=aes-128-gcm, password=fixture, plugin=v2ray-plugin, plugin-opts=mode=websocket
+[Proxy Group]
+Proxy = select, quic, websocket
+[Rule]
+FINAL,Proxy
+`},
+	} {
+		t.Run(test.format, func(t *testing.T) {
+			text, err := ImportProfile(test.content, test.format, "mixed-transport", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, err := config.ParseProfile([]byte(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(profile.ImportWarnings) != 1 || profile.ImportWarnings[0].Type != "UNSUPPORTED-NODE" || profile.ImportWarnings[0].Value != test.warningName {
+				t.Fatalf("expected an unsupported-node warning for QUIC, got %+v", profile.ImportWarnings)
+			}
+			group := profile.FindLine(profile.Scenarios[0].DefaultLineID)
+			if group == nil || !group.IsGroup() || len(group.GroupMembers) != 1 {
+				t.Fatal("expected the default selector to retain only the WebSocket member")
+			}
+			if member := profile.FindLine(group.GroupMembers[0]); member == nil || member.Name != "websocket" {
+				t.Fatal("the retained group member should be the WebSocket node")
+			}
+			if _, err := config.BuildConnectionPlan(profile); err != nil {
+				t.Fatal(err)
+			}
+			for _, members := range []string{"quic", "quic, DIRECT", "quic, websocket, missing"} {
+				input := strings.Replace(test.content, "quic, websocket", members, 1)
+				if _, err := ImportProfile(input, test.format, "unavailable-target", false); err == nil {
+					t.Fatalf("import accepted group with unavailable targets: %s", members)
+				}
+			}
+			nested := strings.Replace(test.content, "quic, websocket", "quic, Local", 1)
+			rulesHeader := "rules:"
+			if test.format == "surge" {
+				rulesHeader = "[Rule]"
+			}
+			nested = strings.Replace(nested, rulesHeader, test.localGroup+rulesHeader, 1)
+			if _, err := ImportProfile(nested, test.format, "nested-direct", false); err == nil {
+				t.Fatal("import accepted a group that would become direct-only through a nested selector")
+			}
+			nested = strings.Replace(nested, test.localGroup, strings.Replace(test.localGroup, "DIRECT", "websocket", 1), 1)
+			if _, err := ImportProfile(nested, test.format, "nested-proxy", false); err != nil {
+				t.Fatalf("import rejected a group with a nested WebSocket member: %v", err)
+			}
+		})
+	}
+}
+
 func TestGroupedProfileCompactionAndRemoteBootstrap(t *testing.T) {
 	profile := config.Profile{
 		ID: "grouped", Lines: []config.Line{{ID: "direct", Name: "Direct", Type: config.LineTypeDirect, Enabled: true}},

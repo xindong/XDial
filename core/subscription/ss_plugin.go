@@ -75,3 +75,56 @@ func normalizeSSPlugin(name string, raw interface{}) (string, string, bool) {
 	}
 	return name, config.EncodeSIP003Options(converted), true
 }
+
+func pruneUnsupportedPluginMembers(lines []config.Line, groups []config.ProxyGroup, rejected map[string]bool) {
+	if len(rejected) == 0 {
+		return
+	}
+	// A supported definition with the same name still resolves normally.
+	delete(rejected, "DIRECT")
+	proxyBacked := map[string]bool{}
+	var reachable []string
+	for _, line := range lines {
+		delete(rejected, line.Name)
+		if line.Type != config.LineTypeDirect {
+			proxyBacked[line.Name] = true
+			reachable = append(reachable, line.Name)
+		}
+	}
+	parents := map[string][]string{}
+	for _, group := range groups {
+		delete(rejected, group.Name)
+		for _, member := range group.Proxies {
+			parents[member] = append(parents[member], group.Name)
+		}
+	}
+	// Propagate proxy availability through nested selectors. A group whose
+	// only reachable target is DIRECT does not provide a proxy fallback.
+	for i := 0; i < len(reachable); i++ {
+		for _, parent := range parents[reachable[i]] {
+			if !proxyBacked[parent] {
+				proxyBacked[parent] = true
+				reachable = append(reachable, parent)
+			}
+		}
+	}
+	for i := range groups {
+		group := &groups[i]
+		members := make([]string, 0, len(group.Proxies))
+		hasProxy := false
+		for _, member := range group.Proxies {
+			if !rejected[member] {
+				members = append(members, member)
+				hasProxy = hasProxy || proxyBacked[member]
+			}
+		}
+		// Let the full import reject unavailable targets if pruning would
+		// leave an empty group or turn it into a direct-only group.
+		if hasProxy && len(members) < len(group.Proxies) {
+			group.Proxies = members
+			if rejected[group.Selected] {
+				group.Selected = ""
+			}
+		}
+	}
+}

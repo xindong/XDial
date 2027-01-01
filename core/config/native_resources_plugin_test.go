@@ -32,3 +32,29 @@ func TestValidateNativeLineOptionsRejectsPluginOnOtherProtocols(t *testing.T) {
 		t.Fatal("Shadowsocks plugin accepted on VMess")
 	}
 }
+
+func TestCachedSubscriptionOmitsV2RayPluginQUICOutbound(t *testing.T) {
+	websocket := Line{
+		ID: "ws", Name: "WebSocket", Enabled: true, Type: LineTypeShadowsocks,
+		SSServer: "ss.example", SSPort: 443, SSMethod: "aes-128-gcm", SSPass: "fixture",
+		NativeOptions: json.RawMessage(`{"plugin":"v2ray-plugin","plugin_opts":"mode=websocket"}`),
+	}
+	quic := websocket
+	quic.ID, quic.Name = "quic", "QUIC"
+	quic.NativeOptions = json.RawMessage(`{"plugin":"v2ray-plugin","plugin_opts":"mode=quic"}`)
+	subscription := Subscription{
+		ID: "cached", Enabled: true, Strategy: "selector",
+		Lines: []Line{quic, websocket},
+		ProxyGroups: []ProxyGroup{{
+			Name: "Proxy", Type: "select", Proxies: []string{"QUIC", "WebSocket"}, Selected: "QUIC",
+		}},
+	}
+	outbounds, mainTag, _ := buildSubscriptionOutbounds(&subscription, PlatformNE)
+	if len(outbounds) != 2 || outbounds[0]["tag"] != "proxy-cached-ws" || outbounds[1]["tag"] != mainTag {
+		t.Fatal("expected a WebSocket outbound and its selector")
+	}
+	members, ok := outbounds[1]["outbounds"].([]string)
+	if !ok || len(members) != 1 || members[0] != "proxy-cached-ws" || outbounds[1]["default"] == "proxy-cached-quic" {
+		t.Fatalf("selector did not omit QUIC: %+v", outbounds[1])
+	}
+}
