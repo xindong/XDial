@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/sagernet/sing-box/option"
-	sbjson "github.com/sagernet/sing/common/json"
 	"net/url"
 	"strings"
+	"unicode"
+
+	"github.com/sagernet/sing-box/option"
+	sbjson "github.com/sagernet/sing/common/json"
 
 	"github.com/kafeifei/xdial/core/config"
 	"github.com/kafeifei/xdial/core/subscription"
@@ -153,7 +155,29 @@ func redactDocumentSecrets(value interface{}) {
 	}
 }
 
-var queryKeyNormalizer = strings.NewReplacer("-", "", "_", "", ".", "")
+// ParseQuery has already URL-decoded the name. Match credential names
+// across vendor prefixes and separators without rewriting safe query keys.
+func isCredentialQueryKey(key string) bool {
+	name := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, key)
+	switch name {
+	case "key", "pass", "auth", "sign":
+		return true
+	}
+	for _, field := range []string{
+		"token", "password", "secret", "authorization", "signature", "credential",
+		"privatekey", "apikey", "authkey", "accesskey", "signingkey", "sessionkey",
+	} {
+		if strings.Contains(name, field) {
+			return true
+		}
+	}
+	return false
+}
 
 func redactPathQuery(path string) string {
 	// Fragments aren't sent to the server. If either part is malformed, keep
@@ -171,12 +195,7 @@ func redactPathQuery(path string) string {
 		return base
 	}
 	for key := range query {
-		name := strings.ToLower(strings.TrimSpace(key))
-		name = queryKeyNormalizer.Replace(name)
-		if strings.Contains(name, "token") || strings.Contains(name, "password") ||
-			strings.Contains(name, "secret") || name == "key" || name == "apikey" || name == "authkey" ||
-			name == "pass" || name == "auth" || name == "authorization" ||
-			name == "signature" || name == "sign" || name == "credential" {
+		if isCredentialQueryKey(key) {
 			query.Del(key)
 		}
 	}

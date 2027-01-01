@@ -183,6 +183,9 @@ func TestClashPathSecretsRoundTrip(t *testing.T) {
 `
 	for _, tc := range []struct{ name, path, want string }{
 		{"token", "/socket?token=test-only-456&x=1", "/socket?x=1"},
+		{"keys", "/socket?private_key=test-only-A&X-API-Key=test-only-B&x=1", "/socket?x=1"},
+		{"encoded-keys", "/socket?PrIvAtE%2EKeY=test-only-A&X%2D%41pI%5FKey=test-only-B&x=1", "/socket?x=1"},
+		{"repeated-keys", "/socket?apiKey=test-only-A&apiKey=test-only-B&client+private+key=test-only-C&monkey=1&x=1", "/socket?monkey=1&x=1"},
 		{"aliases", "/a;b=c?access_token=test-only-A&Token=test-only-B&%74oken=test-only-C&x=1", "/a;b=c?x=1"},
 		{"bad-query", "/socket?x=%zz&Token=test-only-D", "/socket"},
 	} {
@@ -190,9 +193,6 @@ func TestClashPathSecretsRoundTrip(t *testing.T) {
 			imported, err := ImportProfile(fmt.Sprintf(input, tc.path), "auto", "first", false)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if !strings.Contains(imported, "test-only-") {
-				t.Fatal("fixture path was lost before export")
 			}
 			exported, err := ExportProfile(imported)
 			if err != nil {
@@ -205,52 +205,73 @@ func TestClashPathSecretsRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			profile, err := config.ParseProfile([]byte(draft))
-			if err != nil {
-				t.Fatal(err)
+			assertClashPaths(t, imported, tc.path, "fixture-password")
+			assertClashPaths(t, draft, tc.want, "")
+		})
+	}
+}
+
+func assertClashPaths(t *testing.T, encoded, wantPath, password string) {
+	t.Helper()
+	profile, err := config.ParseProfile([]byte(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := password == ""
+	if draft {
+		if _, err := config.BuildConnectionPlan(profile); err == nil {
+			t.Fatal("missing passwords must block connection")
+		}
+	}
+	var havePlugin, haveWS bool
+	for _, line := range profile.Lines {
+		switch line.Type {
+		case config.LineTypeShadowsocks:
+			if line.SSPass != password {
+				t.Fatal("unexpected Shadowsocks password")
 			}
-			if _, err := config.BuildConnectionPlan(profile); err == nil {
-				t.Fatal("missing passwords must block connection")
+			if draft {
+				if config.LineOutbound(&line) != nil {
+					t.Fatal("Shadowsocks draft must need a password")
+				}
+				line.SSPass = "replacement"
 			}
-			var havePlugin, haveWS bool
-			for _, line := range profile.Lines {
-				switch line.Type {
-				case config.LineTypeShadowsocks:
-					if line.SSPass != "" || config.LineOutbound(&line) != nil {
-						t.Fatal("Shadowsocks draft must need a password")
-					}
-					line.SSPass = "replacement"
-					out := config.LineOutbound(&line)
-					raw, _ := out["plugin_opts"].(string)
-					opts, err := sip003.ParsePluginOptions(raw)
-					if err != nil || out["plugin"] != "v2ray-plugin" || len(opts) != 4 {
-						t.Fatalf("invalid plugin after reimport: %q, %v", raw, err)
-					}
-					for key, want := range map[string]string{"mode": "websocket", "path": tc.want, "host": "cdn.example", "mux": "0"} {
-						if got, ok := opts.Get(key); !ok || got != want {
-							t.Fatalf("plugin %s = %q, want %q", key, got, want)
-						}
-					}
-					if _, err := sip003.CreatePlugin(t.Context(), "v2ray-plugin", raw, nil, nil, M.ParseSocksaddr("192.0.2.1:443")); err != nil {
-						t.Fatal(err)
-					}
-					havePlugin = true
-				case config.LineTypeTrojan:
-					if line.TrojanPassword != "" || config.LineOutbound(&line) != nil {
-						t.Fatal("Trojan draft must need a password")
-					}
-					line.TrojanPassword = "replacement"
-					ws, _ := config.LineOutbound(&line)["transport"].(map[string]interface{})
-					if ws["type"] != "ws" || ws["path"] != tc.want {
-						t.Fatalf("unexpected transport after reimport: %v", ws)
-					}
-					haveWS = true
+			out := config.LineOutbound(&line)
+			raw, _ := out["plugin_opts"].(string)
+			opts, err := sip003.ParsePluginOptions(raw)
+			if err != nil || out["plugin"] != "v2ray-plugin" || len(opts) != 4 {
+				t.Fatalf("invalid plugin in profile: %q, %v", raw, err)
+			}
+			for key, want := range map[string]string{"mode": "websocket", "path": wantPath, "host": "cdn.example", "mux": "0"} {
+				if got, ok := opts.Get(key); !ok || got != want {
+					t.Fatalf("plugin %s = %q, want %q", key, got, want)
 				}
 			}
-			if !havePlugin || !haveWS {
-				t.Fatal("round trip lost a node")
+			if draft {
+				if _, err := sip003.CreatePlugin(t.Context(), "v2ray-plugin", raw, nil, nil, M.ParseSocksaddr("192.0.2.1:443")); err != nil {
+					t.Fatal(err)
+				}
 			}
-		})
+			havePlugin = true
+		case config.LineTypeTrojan:
+			if line.TrojanPassword != password {
+				t.Fatal("unexpected Trojan password")
+			}
+			if draft {
+				if config.LineOutbound(&line) != nil {
+					t.Fatal("Trojan draft must need a password")
+				}
+				line.TrojanPassword = "replacement"
+			}
+			ws, _ := config.LineOutbound(&line)["transport"].(map[string]interface{})
+			if ws["type"] != "ws" || ws["path"] != wantPath {
+				t.Fatalf("unexpected transport in profile: %v", ws)
+			}
+			haveWS = true
+		}
+	}
+	if !havePlugin || !haveWS {
+		t.Fatal("round trip lost a node")
 	}
 }
 
