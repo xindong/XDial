@@ -784,3 +784,23 @@ func TestNormalizeSSPluginBooleanOptions(t *testing.T) {
 		t.Fatalf("true options = %q %v", options, ok)
 	}
 }
+
+func TestNormalizeSSPluginStringOptions(t *testing.T) {
+	const raw = `path=/a\;b\\c?token\=fixture&x\=1;tls`
+	_, got, ok := normalizeSSPlugin("v2ray-plugin", raw)
+	if !ok || got != `path=/a\;b\\c?token\=fixture&x\=1;tls=true` {
+		t.Fatalf("plugin options escaped more than once: %q", got)
+	}
+	if _, got, ok := normalizeSSPlugin("v2ray-plugin", map[string]interface{}{"tls": false}); !ok || got != "" {
+		t.Fatal("tls=false should use the plugin defaults")
+	}
+	for _, raw := range []interface{}{
+		`host=cdn.example;cert=fixture`, `host=cdn.example;password=fixture`, `mode=invalid`,
+		`mux=0;mux=1`, `path=/socket\`, map[string]interface{}{"password": "fixture"},
+		map[string]interface{}{"path": map[string]interface{}{"token": "fixture"}},
+	} {
+		if _, _, ok := normalizeSSPlugin("v2ray-plugin", raw); ok {
+			t.Fatalf("unsafe or invalid options accepted: %v", raw)
+		}
+	}
+}

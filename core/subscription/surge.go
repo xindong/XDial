@@ -24,10 +24,8 @@ func parseSurge(content string) (*ParseResult, error) {
 		if ok {
 			results = append(results, ln)
 		} else {
-			name := strings.TrimSpace(strings.SplitN(line, "=", 2)[0])
-			if !strings.Contains(line, "=") || name == "" || strings.Contains(name, "://") {
-				name = fmt.Sprintf("line %d", index+1)
-			}
+			// An invalid entry may be a URI or a credential containing "=".
+			name := fmt.Sprintf("line %d", index+1)
 			warnings = append(warnings, unsupportedProxyWarning(name, "surge-proxy"))
 		}
 	}

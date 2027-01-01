@@ -116,7 +116,8 @@ func redactDocumentSecrets(value interface{}) {
 			}
 			if lower == "plugin_opts" {
 				if options, ok := child.(string); ok {
-					value[key] = redactSIP003Options(options)
+					plugin, _ := value["plugin"].(string)
+					value[key] = redactSIP003Options(plugin, options)
 				}
 				continue
 			}
@@ -152,42 +153,48 @@ func redactDocumentSecrets(value interface{}) {
 	}
 }
 
+var queryKeyNormalizer = strings.NewReplacer("-", "", "_", "", ".", "")
+
 func redactPathQuery(path string) string {
-	u, err := url.Parse(path)
-	if err != nil || u.RawQuery == "" {
-		return path
+	// Fragments aren't sent to the server. If either part is malformed, keep
+	// only the path, never the original query or a partially parsed result.
+	path, _, _ = strings.Cut(path, "#")
+	base, raw, found := strings.Cut(path, "?")
+	if !found {
+		return base
 	}
-	q := u.Query()
-	for _, key := range []string{"token", "password", "pass", "secret", "key", "auth"} {
-		q.Del(key)
+	if _, err := url.Parse(path); err != nil {
+		return base
 	}
-	u.RawQuery = q.Encode()
-	return u.String()
+	query, err := url.ParseQuery(raw)
+	if err != nil {
+		return base
+	}
+	for key := range query {
+		name := strings.ToLower(strings.TrimSpace(key))
+		name = queryKeyNormalizer.Replace(name)
+		if strings.Contains(name, "token") || strings.Contains(name, "password") ||
+			strings.Contains(name, "secret") || name == "key" || name == "apikey" || name == "authkey" ||
+			name == "pass" || name == "auth" || name == "authorization" ||
+			name == "signature" || name == "sign" || name == "credential" {
+			query.Del(key)
+		}
+	}
+	if safe := query.Encode(); safe != "" {
+		return base + "?" + safe
+	}
+	return base
 }
 
-func redactSIP003Options(options string) string {
-	parts := strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' })
-	for i, part := range parts {
-		key, val, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if ok && strings.EqualFold(strings.TrimSpace(key), "path") {
-			parts[i] = key + "=" + redactPathQuery(val)
-		}
+func redactSIP003Options(plugin, options string) string {
+	values, err := config.DecodeSIP003Options(options)
+	if err != nil || config.ValidateSIP003Options(plugin, values) != nil {
+		return ""
 	}
-	return strings.Join(parts, ";")
-}
-
-func containsSensitiveSIP003Option(options string) bool {
-	for _, part := range strings.FieldsFunc(options, func(r rune) bool { return r == ';' || r == '|' }) {
-		key, _, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "password", "pass", "secret", "key", "key-path", "cert", "certificate", "cert-path", "token", "username":
-			return true
-		}
+	if path, ok := values["path"]; ok {
+		values["path"] = redactPathQuery(path)
 	}
-	return false
+	return config.EncodeSIP003Options(values)
 }
 
 func ValidateProfileDocument(profileJSON string) error {

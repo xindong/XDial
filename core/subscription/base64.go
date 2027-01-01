@@ -38,22 +38,14 @@ func parseBase64(content string) (*ParseResult, error) {
 }
 
 func unsupportedURIProtocol(line string) string {
-	if !strings.Contains(line, "://") {
-		return "unsupported"
-	}
-	protocol := strings.TrimSpace(strings.SplitN(line, "://", 2)[0])
-	if i := strings.IndexByte(protocol, ':'); i >= 0 {
-		protocol = protocol[:i]
-	}
-	for _, r := range protocol {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
-			return "unsupported"
+	// A malformed line can contain credentials even before the separator.
+	if scheme, _, ok := strings.Cut(line, "://"); ok {
+		switch protocol := strings.ToLower(scheme); protocol {
+		case "ss", "vmess", "trojan", "anytls", "vless", "ssr", "hysteria", "hysteria2", "tuic":
+			return protocol
 		}
 	}
-	if protocol == "" {
-		return "unsupported"
-	}
-	return strings.ToLower(protocol)
+	return "unsupported"
 }
 
 func tryBase64Decode(s string) string {
