@@ -14,6 +14,33 @@ func (line *Line) IsGroup() bool {
 	return line != nil && (line.Type == LineTypeSelector || line.Type == LineTypeURLTest)
 }
 
+// ResolveSelectedLine follows selector choices only. A URLTest default is
+// not a pinned choice: sing-box must still probe and select from the group.
+func ResolveSelectedLine(profile *Profile, lineID string) *Line {
+	seen := map[string]bool{}
+	for lineID != "" && !seen[lineID] {
+		seen[lineID] = true
+		line := profile.FindLine(lineID)
+		if line == nil {
+			if lineID == builtinDirectLineID {
+				return &Line{ID: builtinDirectLineID, Type: LineTypeDirect, Enabled: true}
+			}
+			return line
+		}
+		if line.Type != LineTypeSelector {
+			return line
+		}
+		lineID = line.GroupDefault
+		if lineID == "" {
+			if len(line.GroupMembers) == 0 {
+				return nil
+			}
+			lineID = line.GroupMembers[0]
+		}
+	}
+	return nil
+}
+
 // Native rules remain sing-box expressions. This only classifies whether the
 // whole expression can be evaluated before DNS, not whether a flow matches it.
 func nativeRuleDomainOnly(raw json.RawMessage) bool {

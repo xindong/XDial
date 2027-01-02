@@ -1874,6 +1874,37 @@ func TestGenerateRuleSetDownloadDetourFollowsExplicitUpdateLine(t *testing.T) {
 	}
 }
 
+func TestScenarioRoutesOnlyDirectIgnoresFetchOnlyProxyLine(t *testing.T) {
+	p := splitProfileWithProxy()
+	p.Scenarios[0].Bindings = []RuleBinding{{RuleSetID: "remote-policy", LineID: "direct"}}
+	p.RuleSets[1].FetchLineID = "px"
+
+	if !ScenarioRoutesOnlyDirect(p, p.ActiveScenario()) {
+		t.Fatal("fetch-only proxy must not make user traffic non-direct")
+	}
+}
+
+func TestGenerateRuleSetQueryURLKeepsSourceFormatAndProxyDetour(t *testing.T) {
+	p := splitProfileWithProxy()
+	p.Scenarios[0].Bindings = []RuleBinding{{RuleSetID: "remote-policy", LineID: "direct"}}
+	p.RuleSets[1].FetchLineID = "px"
+	p.RuleSets[1].Format = "auto"
+	p.RuleSets[1].URL = "https://rules.example.invalid/rules.json?v=1"
+
+	data, err := GenerateSingBox(p, 10800, "1.2.3.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg SingBoxConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	set := cfg.Route["rule_set"].([]interface{})[0].(map[string]interface{})
+	if set["format"] != "source" || set["download_detour"] != "proxy-px" {
+		t.Fatalf("query URL rule set = %v, want source via proxy-px", set)
+	}
+}
+
 // direct / vpn 绑定的远程规则集由 daemon 预取，生成器兜底为 direct。
 func TestGenerateRuleSetDownloadDetourFallsBackToDirect(t *testing.T) {
 	for _, tc := range []struct {

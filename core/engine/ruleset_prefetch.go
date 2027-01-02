@@ -6,14 +6,17 @@ import (
 	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -22,13 +25,15 @@ import (
 	"time"
 
 	"github.com/kafeifei/xdial/core/config"
+	"github.com/kafeifei/xdial/core/subscription"
+	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/common/srs"
 	"github.com/sagernet/sing-box/option"
+	"golang.org/x/net/proxy"
 )
 
 const (
-	// ruleSetFetchTimeout 单个规则集的下载超时。首连要等它，不能太长；超时只会
-	// 降级不会崩，宁可放弃这条规则也不要把连接卡住。
+	// 首次下载超时且没有可用缓存时拒绝启动；后台刷新超时保留旧缓存。
 	ruleSetFetchTimeout = 15 * time.Second
 	// ruleSetPrepareBudget 整轮预取的总预算，防止多个规则集串起来把连接拖死。
 	ruleSetPrepareBudget = 40 * time.Second
@@ -37,72 +42,90 @@ const (
 	ruleSetCacheTTL = 24 * time.Hour
 	// ruleSetMaxBytes 单个规则集大小上限，挡住填错 URL 时把磁盘写满。
 	ruleSetMaxBytes = 20 << 20
-	// ruleSetMaxRules bounds the allocation made by sing-box's SRS parser. The
-	// count is read from the compressed payload before handing it to sing-box.
 	ruleSetMaxRules = 1 << 16
 )
 
-// prepareRuleSets 在 sing-box 启动前，把「sing-box 自己下载不了」的远程规则集
-// 抓成本地文件，返回改写后的 Profile 副本；调用方持有的 profile 不被修改。
-//
-// 为什么必须由 daemon 代抓：remote 规则集的首次下载在 sing-box 里是硬失败——
-// route/rule/rule_set_remote.go 的 StartContext 拿不到内容就返回
-// "initial rule-set: ..."，router 在 StartStateStart 阶段直接 FATAL 退出，整个
-// 连接崩掉。而它能用的 download_detour 只有「router 启动前就绪的 outbound」：
-//
-//   - 订阅节点 / 策略组 / 代理线路：可以，outbound 在 preStart 的 StartStateStart
-//     就已 Start，交给 sing-box 自己下（本函数跳过这些）。
-//   - vpn：不行，桌面的 vpn outbound 是本地 go-socks5 桥，sing-box 把域名原样
-//     CONNECT 过去，桥用 net.ResolveIPAddr("ip", …) 走启动前 Underlay 的系统 DNS
-//     解析（也可能返回 IPv6，而 VPNBridge.DialTCP 只收 IPv4），解出来的地址还可能
-//     与隧道内的解析视角不一致。
-//   - direct：远程规则资源可能位于 Direct 不可达的受限路径，从该路径下载会失败。
-//
-// daemon 这一侧没有上述限制：绑 VPN 的规则集经企业 DNS + 隧道抓，其余用启动前
-// 已存在的 Underlay 抓。落盘后写成 file:// URL，
-// 生成器输出 {"type":"local","path":...}，与 NE 端已有做法一致。
-//
-// 抓不到时只有旧缓存能保持规则可用。没有可用副本就中止启动，避免本应走规则的
-// 流量静默退回场景默认出口。
+// A validated cache is always the startup snapshot. Missing or invalid
+// snapshots must be replaced before commit, through the exact fetch line.
+type ruleSetRefreshTask struct {
+	ruleSetID   string
+	url         string
+	format      string
+	localPath   string
+	fetchLineID string
+	viaVPN      bool
+	initial     bool
+}
+
 func prepareRuleSets(
 	ctx context.Context,
 	profile *config.Profile,
 	cacheDir string,
 	fetcher *ruleSetFetcher,
 ) (*config.Profile, []string, error) {
+	prepared, problems, _, err := prepareRuleSetsWithRefresh(ctx, profile, cacheDir, fetcher)
+	return prepared, problems, err
+}
+
+func prepareRuleSetsWithRefresh(
+	ctx context.Context,
+	profile *config.Profile,
+	cacheDir string,
+	fetcher *ruleSetFetcher,
+) (*config.Profile, []string, []ruleSetRefreshTask, error) {
 	expanded, err := config.ExpandRuleSetGroups(profile)
 	if err != nil {
-		return profile, nil, err
+		return profile, nil, nil, err
 	}
 	profile = expanded
 	scenario := profile.ActiveScenario()
 	if scenario == nil {
-		return profile, nil, nil
+		return profile, nil, nil, nil
 	}
 	targets := ruleSetPrefetchTargets(profile, scenario)
 	if len(targets) == 0 {
-		return profile, nil, nil
+		return profile, nil, nil, nil
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return profile, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
+		return profile, nil, nil, fmt.Errorf("规则集缓存目录不可用: %w", err)
 	}
 
 	prepared := cloneProfileRuleSets(profile)
 	var problems []string
+	var refreshTasks []ruleSetRefreshTask
 	for _, target := range targets {
 		ruleSet := prepared.FindRuleSet(target.ruleSetID)
 		if ruleSet == nil {
 			continue
 		}
-		localPath, format, err := fetcher.materialize(ctx, cacheDir, ruleSet, target.viaVPN)
-		if err != nil {
-			return prepared, problems, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", ruleSet.Name, err)
+		format := ruleSetFormat(ruleSet)
+		localPath := ruleSetCachePath(cacheDir, ruleSet, format)
+		task := ruleSetRefreshTask{
+			ruleSetID: ruleSet.ID, url: ruleSet.URL, format: format,
+			localPath: localPath, fetchLineID: target.fetchLineID, viaVPN: target.viaVPN,
 		}
-		// 写回判定结果，生成器不必再从 file:// 路径上猜一次格式。
+		switch {
+		case cachedRuleSetIsUsable(localPath, format):
+			if !cachedRuleSetIsFresh(localPath) && (!target.viaVPN || fetcher.vpnLineID == target.fetchLineID) {
+				refreshTasks = append(refreshTasks, task)
+			}
+		case target.singBoxManaged:
+			task.initial = true
+			refreshTasks = append(refreshTasks, task)
+			continue
+		default:
+			if err := fetcher.materialize(ctx, task); err != nil {
+				label := ruleSet.Name
+				if label == "" {
+					label = ruleSet.ID
+				}
+				return prepared, problems, refreshTasks, fmt.Errorf("规则「%s」获取失败且没有可用缓存: %w", label, err)
+			}
+		}
 		ruleSet.Format = format
 		ruleSet.URL = "file://" + localPath
 	}
-	return prepared, problems, nil
+	return prepared, problems, refreshTasks, nil
 }
 
 // cloneProfileRuleSets 复制 Profile 及其 RuleSets 切片。改写只影响这次生成的
@@ -115,9 +138,13 @@ func cloneProfileRuleSets(profile *config.Profile) *config.Profile {
 }
 
 type ruleSetPrefetchTarget struct {
-	ruleSetID string
-	// viaVPN 表示该规则集绑定在 AnyConnect 线路上，下载要经隧道走。
+	ruleSetID   string
+	fetchLineID string
+	// viaVPN 表示该规则集的 fetch_line_id 指向 AnyConnect 线路，下载要经隧道走。
 	viaVPN bool
+	// singBoxManaged 表示代理类线路由 sing-box 下载。daemon 仍可 seed
+	// an existing validated cache so a line-only edit does not break offline startup.
+	singBoxManaged bool
 }
 
 // ruleSetPrefetchTargets 挑出必须由 daemon 代抓的 URL 规则集。
@@ -140,31 +167,75 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 		}
 		seen[ruleSet.ID] = true
 
-		// 订阅（节点或策略组）是 sing-box 启动前就绪的 outbound，download_detour
-		// 能用，让它自己下——那条路径本来就是通的，代抓反而少一条可用出口。
-		if binding.SubscriptionID != "" {
-			continue
+		// 规则匹配到哪条线路与规则资源从哪条线路获取是两个独立的选择。
+		// 预取必须遵守 fetch_line_id，不能沿用承载用户流量的 binding.LineID。
+		fetchLineID := ruleSet.EffectiveFetchLineID()
+		line := config.ResolveSelectedLine(profile, fetchLineID)
+		if line != nil {
+			fetchLineID = line.ID
 		}
-		line := profile.FindLine(binding.LineID)
 		if line != nil && line.Enabled {
 			switch line.Type {
-			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
+			case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS, config.LineTypeURLTest:
+				targets = append(targets, ruleSetPrefetchTarget{
+					ruleSetID:      ruleSet.ID,
+					fetchLineID:    fetchLineID,
+					singBoxManaged: true,
+				})
 				continue
 			}
 		}
 		targets = append(targets, ruleSetPrefetchTarget{
-			ruleSetID: ruleSet.ID,
-			viaVPN:    line != nil && line.Enabled && line.Type == config.LineTypeVPN,
+			ruleSetID:   ruleSet.ID,
+			fetchLineID: fetchLineID,
+			viaVPN:      line != nil && line.Enabled && line.Type == config.LineTypeVPN,
 		})
 	}
 	return targets
 }
 
+func cachedRuleSetIsUsable(localPath, format string) bool {
+	_, err := readValidatedRuleSetCache(localPath, format)
+	return err == nil
+}
+
+func readValidatedRuleSetCache(localPath, format string) ([]byte, error) {
+	file, err := os.Open(localPath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, ruleSetMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(content) == 0 || len(content) > ruleSetMaxBytes {
+		return nil, fmt.Errorf("规则集缓存大小无效")
+	}
+	if err := validateRuleSetContent(content, format); err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+func cachedRuleSetIsFresh(localPath string) bool {
+	info, err := os.Stat(localPath)
+	return err == nil && time.Since(info.ModTime()) < ruleSetCacheTTL
+}
+
 // ruleSetFetcher 持有两条下载路径：启动前 Underlay，以及经 AnyConnect 隧道。
 type ruleSetFetcher struct {
 	direct *http.Client
+	strict bool
 	// vpn 为 nil 表示本次连接没有 AnyConnect 隧道可用。
 	vpn *http.Client
+	// vpnLineID 标识 vpn 客户端实际承载的线路，避免 fetch-only VPN 误借另一条隧道。
+	vpnLineID string
+	vpnDial   tunnelDialer
+	vpnDNS    string
+	// Only used before TUN startup. The OS owns split DNS and per-destination routing.
+	directLookup func(context.Context, string, string) ([]netip.Addr, error)
+	directDial   func(context.Context, string, string) (net.Conn, error)
 }
 
 // tunnelDialer 是"经 AnyConnect 隧道拨一个 IP:端口"，实现就是 VPNBridge.DialTCP。
@@ -181,15 +252,25 @@ func newRuleSetFetcher(bridge *VPNBridge, enterpriseDNS []string) *ruleSetFetche
 		}},
 	}
 	if bridge != nil {
+		fetcher.vpnDial = bridge.DialTCP
+		fetcher.vpnDNS = tunnelDNSServer(enterpriseDNS)
 		transport := newTunnelTransport(bridge.DialTCP, tunnelDNSServer(enterpriseDNS))
 		fetcher.vpn = &http.Client{Transport: transport}
 	}
 	return fetcher
 }
 
+func newStrictRuleSetFetcher(bridge *VPNBridge, enterpriseDNS []string) *ruleSetFetcher {
+	fetcher := newRuleSetFetcher(bridge, enterpriseDNS)
+	fetcher.strict = true
+	fetcher.directLookup = net.DefaultResolver.LookupNetIP
+	fetcher.directDial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	return fetcher
+}
+
 // tunnelDNSServer 取企业 DNS 的查询地址。服务端下发的是裸 IP，补上 53 端口。
 func tunnelDNSServer(enterpriseDNS []string) string {
-	if len(enterpriseDNS) == 0 {
+	if len(enterpriseDNS) == 0 || strings.TrimSpace(enterpriseDNS[0]) == "" {
 		return ""
 	}
 	return net.JoinHostPort(enterpriseDNS[0], "53")
@@ -199,10 +280,10 @@ func tunnelDNSServer(enterpriseDNS []string) string {
 // （TCP 53——桥只实现了 TCP，UDP 拨不出去），再拿解析出的 IPv4 走 dial。
 // 这两步正是 sing-box 的 vpn outbound 做不到的部分（见 prepareRuleSets 注释）。
 //
-// dnsServer 为空（服务端没下发 DNS）时退回本机解析器：应答可能非权威或被篡改，
-// 但连接仍然经隧道出去，比整条规则不可用好。
+// dnsServer 为空时不允许退回本机解析器。把指定线路的域名交给 Underlay
+// 会让解析脱离隧道，违反获取线路与解析线路一致的约束。
 func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
-	resolver := &net.Resolver{PreferGo: true}
+	var resolver *net.Resolver
 	if dnsServer != "" {
 		resolver = &net.Resolver{
 			PreferGo: true,
@@ -221,6 +302,9 @@ func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
 			}
 			if net.ParseIP(host) != nil {
 				return dial(ctx, addr)
+			}
+			if resolver == nil {
+				return nil, fmt.Errorf("经隧道获取规则时没有可用的隧道内 DNS")
 			}
 			// 只要 IPv4：桥是纯 IPv4 的 gVisor 栈，AAAA 结果拨不出去。
 			ips, err := resolver.LookupIP(ctx, "ip4", host)
@@ -241,49 +325,78 @@ func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
 	}
 }
 
-// materialize 返回规则集可用的本地文件路径与格式：缓存够新就直接用，否则下载；
-// 下载失败但有旧缓存时用旧的（过期的远程规则也远好过整条规则失效）。
-func (f *ruleSetFetcher) materialize(
-	ctx context.Context,
-	cacheDir string,
-	ruleSet *config.RuleSet,
-	viaVPN bool,
-) (string, string, error) {
-	format := ruleSetFormat(ruleSet)
-	localPath := ruleSetCachePath(cacheDir, ruleSet, format)
-	if info, err := os.Stat(localPath); err == nil && info.Size() > 0 {
-		if time.Since(info.ModTime()) < ruleSetCacheTTL {
-			return localPath, format, nil
-		}
-	}
-
-	content, err := f.download(ctx, ruleSet.URL, viaVPN)
-	if err == nil {
-		err = validateRuleSetContent(content, format)
-	}
+// materialize validates both cold downloads and staged Direct replacements.
+func (f *ruleSetFetcher) materialize(ctx context.Context, task ruleSetRefreshTask) error {
+	content, err := f.download(ctx, task.url, task.viaVPN, task.fetchLineID, task.format)
 	if err != nil {
-		if info, statErr := os.Stat(localPath); statErr == nil && info.Size() > 0 {
-			slog.Warn("rule set refresh failed, using stale cache",
-				"rule_set", ruleSet.ID, "path", localPath, "err", err)
-			return localPath, format, nil
-		}
-		return "", "", err
+		return err
 	}
-	if err := writeRuleSetCache(localPath, content); err != nil {
-		return "", "", err
+	if err := validateRuleSetContent(content, task.format); err != nil {
+		return err
 	}
-	slog.Info("rule set prefetched", "rule_set", ruleSet.ID, "bytes", len(content), "via_vpn", viaVPN)
-	return localPath, format, nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := writeRuleSetCache(task.localPath, content); err != nil {
+		return err
+	}
+	slog.Info("rule set prefetched", "rule_set", task.ruleSetID, "bytes", len(content), "via_vpn", task.viaVPN)
+	return nil
 }
 
-func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool) ([]byte, error) {
+func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN bool, fetchLineID, format string) ([]byte, error) {
+	if !viaVPN && fetchLineID != "direct" {
+		return nil, fmt.Errorf("规则指定获取线路 %q 不支持启动前下载", fetchLineID)
+	}
 	client := f.direct
 	if viaVPN {
 		if f.vpn == nil {
 			return nil, fmt.Errorf("AnyConnect 隧道不可用")
 		}
+		if f.vpnLineID == "" || f.vpnLineID != fetchLineID {
+			return nil, fmt.Errorf("AnyConnect 隧道与规则指定线路不匹配")
+		}
 		client = f.vpn
 	}
+	if f.strict {
+		fetchCtx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
+		defer cancel()
+		ctx = fetchCtx
+		lookup, dial := f.directLookup, f.directDial
+		if viaVPN {
+			if f.vpnDial == nil {
+				return nil, fmt.Errorf("AnyConnect 隧道不可用")
+			}
+			resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return f.vpnDial(ctx, f.vpnDNS)
+			}}
+			// The strict transport calls this for each new destination, including
+			// redirects. Numeric hosts still pass its all-address validation.
+			lookup = func(ctx context.Context, _, host string) ([]netip.Addr, error) {
+				if ip, err := netip.ParseAddr(host); err == nil {
+					if !ip.Unmap().Is4() {
+						return nil, fmt.Errorf("AnyConnect 只支持 IPv4")
+					}
+					return []netip.Addr{ip.Unmap()}, nil
+				}
+				if f.vpnDNS == "" {
+					return nil, fmt.Errorf("经隧道获取规则时没有可用的隧道内 DNS")
+				}
+				return resolver.LookupNetIP(ctx, "ip", host)
+			}
+			dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				return f.vpnDial(ctx, address)
+			}
+		}
+		if format == "source" {
+			return subscription.FetchProfileSourceBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+		}
+		return subscription.FetchStrictBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+	}
+	return downloadRuleSetWithClient(ctx, client, rawURL)
+}
+
+func downloadRuleSetWithClient(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, ruleSetFetchTimeout)
 	defer cancel()
 
@@ -293,7 +406,13 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, fmt.Errorf("rule set download failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -310,6 +429,122 @@ func (f *ruleSetFetcher) download(ctx context.Context, rawURL string, viaVPN boo
 		return nil, fmt.Errorf("超过 %d 字节上限", ruleSetMaxBytes)
 	}
 	return content, nil
+}
+
+func downloadRuleSetWithRefreshClient(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
+	if err := subscription.ValidateProfileSourceURL(rawURL); err != nil {
+		return nil, err
+	}
+	strictClient := *client
+	strictClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		return subscription.ValidateProfileSourceURL(req.URL.String())
+	}
+	return downloadRuleSetWithClient(ctx, &strictClient, rawURL)
+}
+
+// downloadRuleSetThroughProxy keeps URL validation and the all-address DNS
+// boundary from subscription while forcing every connection through the
+// authenticated acquisition SOCKS route. This prevents a hostname with a
+// mixed DNS answer from falling back to Direct or dialing an unapproved IP.
+func downloadRuleSetThroughProxy(ctx context.Context, dialer proxy.Dialer, rawURL, format string) ([]byte, error) {
+	lookup := func(lookupCtx context.Context, _, host string) ([]netip.Addr, error) {
+		return lookupRuleSetHostThroughProxy(lookupCtx, dialer, host)
+	}
+	dial := func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		return dialProxyContext(dialCtx, dialer, network, address)
+	}
+	if format == "source" {
+		return subscription.FetchProfileSourceBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+	}
+	return subscription.FetchStrictBytesWithNetworkContext(ctx, rawURL, ruleSetMaxBytes, lookup, dial)
+}
+
+func dialProxyContext(ctx context.Context, dialer proxy.Dialer, network, address string) (net.Conn, error) {
+	if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+		return contextDialer.DialContext(ctx, network, address)
+	}
+	result := make(chan struct {
+		conn net.Conn
+		err  error
+	}, 1)
+	go func() {
+		conn, err := dialer.Dial(network, address)
+		result <- struct {
+			conn net.Conn
+			err  error
+		}{conn, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case outcome := <-result:
+		return outcome.conn, outcome.err
+	}
+}
+
+// lookupRuleSetHostThroughProxy resolves the download host through the same
+// authenticated SOCKS acquisition route. The temporary sing-box session owns
+// the route, so DNS packets never use the Underlay resolver during cold start.
+func lookupRuleSetHostThroughProxy(ctx context.Context, dialer proxy.Dialer, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip}, nil
+	}
+	var addresses []netip.Addr
+	for _, qtype := range []uint16{mdns.TypeA, mdns.TypeAAAA} {
+		msg := new(mdns.Msg)
+		msg.SetQuestion(mdns.Fqdn(host), qtype)
+		wire, err := msg.Pack()
+		if err != nil {
+			return nil, err
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://1.1.1.1/dns-query", bytes.NewReader(wire))
+		if err != nil {
+			return nil, err
+		}
+		request.Host = "cloudflare-dns.com"
+		request.Header.Set("Content-Type", "application/dns-message")
+		request.Header.Set("Accept", "application/dns-message")
+		client := &http.Client{Transport: &http.Transport{
+			Proxy:           nil,
+			TLSClientConfig: &tls.Config{ServerName: "cloudflare-dns.com", MinVersion: tls.VersionTLS12},
+			DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				return dialProxyContext(dialCtx, dialer, network, "1.1.1.1:443")
+			},
+		}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return fmt.Errorf("DNS over HTTPS redirect rejected")
+		}}
+		responseHTTP, err := client.Do(request)
+		if err != nil {
+			return nil, err
+		}
+		body, readErr := io.ReadAll(io.LimitReader(responseHTTP.Body, 64<<10))
+		_ = responseHTTP.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if responseHTTP.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("DNS over HTTPS failed")
+		}
+		response := new(mdns.Msg)
+		if err := response.Unpack(body); err != nil {
+			return nil, err
+		}
+		for _, answer := range response.Answer {
+			switch record := answer.(type) {
+			case *mdns.A:
+				addresses = append(addresses, netip.MustParseAddr(record.A.String()))
+			case *mdns.AAAA:
+				addresses = append(addresses, netip.MustParseAddr(record.AAAA.String()))
+			}
+		}
+	}
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("remote host could not be resolved")
+	}
+	return addresses, nil
 }
 
 func validateRuleSetContent(content []byte, format string) error {
@@ -344,9 +579,6 @@ func validateRuleSetContent(content []byte, format string) error {
 	return nil
 }
 
-// validateBinaryRuleSetSize checks the SRS rule count before sing-box allocates
-// its rule slice. A malformed compressed payload can otherwise encode an
-// enormous uvarint and make the daemon allocate before parsing returns an error.
 func validateBinaryRuleSetSize(content []byte) error {
 	if len(content) < 4 {
 		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: 文件头不完整")
@@ -356,12 +588,21 @@ func validateBinaryRuleSetSize(content []byte) error {
 		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
 	}
 	defer reader.Close()
-	count, err := binary.ReadUvarint(bufio.NewReader(reader))
+	buffer := bufio.NewReader(reader)
+	count, err := binary.ReadUvarint(buffer)
 	if err != nil {
 		return fmt.Errorf("内容不是完整有效的 sing-box 规则集: %w", err)
 	}
 	if count > ruleSetMaxRules {
 		return fmt.Errorf("规则数量超过 %d 条上限", ruleSetMaxRules)
+	}
+	// srs.Read stops after the declared rule count. Drain the stream here so
+	// truncated zlib trailers and checksum errors also invalidate the cache.
+	const maxExpandedBytes = 128 << 20
+	if n, err := io.Copy(io.Discard, io.LimitReader(buffer, maxExpandedBytes+1)); err != nil {
+		return fmt.Errorf("规则集压缩数据不完整: %w", err)
+	} else if n > maxExpandedBytes {
+		return fmt.Errorf("规则集解压后超过 %d 字节上限", maxExpandedBytes)
 	}
 	return nil
 }

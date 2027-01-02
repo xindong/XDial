@@ -33,14 +33,15 @@ func wrapSingBoxCommand(cmd *exec.Cmd) *singBoxCommand {
 }
 
 type SingBoxProcess struct {
-	mu         sync.Mutex
-	cmd        *singBoxCommand
-	pipeW      io.Closer
-	exited     chan struct{}
-	stopping   bool
-	configPath string
-	statePath  string
-	onExit     func(error)
+	mu                 sync.Mutex
+	cmd                *singBoxCommand
+	pipeW              io.Closer
+	exited             chan struct{}
+	stopping           bool
+	configPath         string
+	statePath          string
+	ruleSetSnapshotDir string
+	onExit             func(error)
 }
 
 func (s *SingBoxProcess) leaseFor(cmd *singBoxCommand) io.Closer {
@@ -64,7 +65,7 @@ func NewSingBoxProcess(basePath, statePath string, onExit func(error)) *SingBoxP
 	}
 }
 
-func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP string, enterpriseDNS []string, underlayInterface string) error {
+func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP string, enterpriseDNS []string, underlayInterface string, refreshRoutes []config.RuleSetRefreshRoute, refreshOnly bool) error {
 	var port int
 	if socksAddr != "" {
 		_, portStr, ok := strings.Cut(socksAddr, ":")
@@ -76,18 +77,21 @@ func (s *SingBoxProcess) Start(profile *config.Profile, socksAddr, vpnServerIP s
 			return fmt.Errorf("invalid socks addr: %s", socksAddr)
 		}
 	}
-	if profile.ActiveVPNLine() != nil && port == 0 {
+	// The acquisition session deliberately uses a direct-only cloned scenario.
+	// Do not apply the user's formal AnyConnect ingress requirement before that
+	// clone is generated, otherwise a proxy-fetched rule cannot cold-start while
+	// the user's traffic scenario happens to use AnyConnect.
+	if !refreshOnly && profile.ActiveVPNLine() != nil && port == 0 {
 		return fmt.Errorf("active AnyConnect line requires a SOCKS address")
 	}
 
-	cfgData, err := config.GenerateSingBoxDesktop(
-		profile,
-		port,
-		vpnServerIP,
-		s.statePath,
-		enterpriseDNS,
-		underlayInterface,
-	)
+	var cfgData []byte
+	var err error
+	if refreshOnly {
+		cfgData, err = config.GenerateSingBoxRuleSetRefresh(profile, s.statePath, refreshRoutes)
+	} else {
+		cfgData, err = config.GenerateSingBoxDesktopWithRefresh(profile, port, vpnServerIP, s.statePath, enterpriseDNS, underlayInterface, refreshRoutes)
+	}
 	if err != nil {
 		return fmt.Errorf("generate config: %w", err)
 	}
@@ -171,6 +175,8 @@ func (s *SingBoxProcess) stop(timeout time.Duration) {
 	cmd := s.cmd
 	pipeW := s.pipeW
 	exited := s.exited
+	snapshotDir := s.ruleSetSnapshotDir
+	s.ruleSetSnapshotDir = ""
 	s.cmd = nil
 	s.pipeW = nil
 	s.exited = nil
@@ -196,6 +202,9 @@ func (s *SingBoxProcess) stop(timeout time.Duration) {
 		}
 	}
 	os.Remove(s.configPath)
+	if snapshotDir != "" {
+		_ = os.RemoveAll(snapshotDir)
+	}
 }
 
 type singBoxLogWriter struct {
