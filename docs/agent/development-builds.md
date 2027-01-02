@@ -9,6 +9,9 @@ macOS Developer ID 独立分发版沿用 `com.xd.xdial.app`，Debug 使用 `com.
 macOS 平台已在该记录中建立，首个版本为 0.1.0。验证交付时须按平台查看 TestFlight 构建，
 确认列出 macOS 以及目标测试组。iOS 构建可在 Apple 芯片 Mac 上运行，两者在后台分别列出。
 
+每次发布都要把各平台的新构建分配给当时 App 下的全部测试组，包括内部组、公开组和私有邀请组。
+以 App Store Connect 里的分组和可测状态为准，逐平台确认后才算完成。
+
 商店构建使用 `macos/store.yml`，将桌面透明代理打为随宿主交付的 app extension。
 宿主与扩展通过 App Group 交换事务记录，分别写入计划与 Provider 的实际进度。宿主进程内运行
 Tailscale 登录会话，设置窗口由菜单栏主程序显示。Developer ID 与 Debug 的系统级安装流程独立维护。
