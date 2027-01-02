@@ -14,9 +14,8 @@ func (line *Line) IsGroup() bool {
 	return line != nil && (line.Type == LineTypeSelector || line.Type == LineTypeURLTest)
 }
 
-// ResolveSelectedLine returns the currently selected concrete member of a
-// selector/url-test line. Acquisition paths use this to apply the selected
-// member's DNS and outbound semantics without changing the user's binding.
+// ResolveSelectedLine follows selector choices only. A URLTest default is
+// not a pinned choice: sing-box must still probe and select from the group.
 func ResolveSelectedLine(profile *Profile, lineID string) *Line {
 	seen := map[string]bool{}
 	for lineID != "" && !seen[lineID] {
@@ -28,21 +27,16 @@ func ResolveSelectedLine(profile *Profile, lineID string) *Line {
 			}
 			return line
 		}
-		if line.IsGroup() {
-			if line.Type == LineTypeURLTest && line.GroupDefault == "" {
-				return line
-			}
-			if line.GroupDefault == "" {
-				if len(line.GroupMembers) == 0 {
-					return nil
-				}
-				lineID = line.GroupMembers[0]
-				continue
-			}
-			lineID = line.GroupDefault
-			continue
+		if line.Type != LineTypeSelector {
+			return line
 		}
-		return line
+		lineID = line.GroupDefault
+		if lineID == "" {
+			if len(line.GroupMembers) == 0 {
+				return nil
+			}
+			lineID = line.GroupMembers[0]
+		}
 	}
 	return nil
 }

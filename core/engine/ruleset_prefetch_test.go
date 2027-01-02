@@ -323,39 +323,6 @@ func TestVPNBackgroundRefreshUsesTunnelFetcher(t *testing.T) {
 	}
 }
 
-func TestDirectBackgroundRefreshUsesUnderlayFetcher(t *testing.T) {
-	var directHits atomic.Int32
-	fetcher := &ruleSetFetcher{
-		direct: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			directHits.Add(1)
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader(srsPayload())),
-				Header:     make(http.Header),
-				Request:    req,
-			}, nil
-		})},
-	}
-	task := ruleSetRefreshTask{
-		ruleSetID: "remote-policy", url: "https://rules.example.invalid/remote-policy.srs",
-		format: "binary", localPath: filepath.Join(t.TempDir(), "remote-policy.srs"), fetchLineID: "direct",
-	}
-	engine := &Engine{}
-	if err := engine.refreshRuleSet(context.Background(), 0, task, ruleSetRefreshCredential{}, fetcher); err != nil {
-		t.Fatalf("refresh: %v", err)
-	}
-	if directHits.Load() != 1 {
-		t.Fatalf("underlay fetch hits = %d, want 1", directHits.Load())
-	}
-	_, routes, _, err := buildRuleSetRefreshRoutes([]ruleSetRefreshTask{task})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(routes) != 0 {
-		t.Fatalf("direct refresh routes = %+v, want no loopback SOCKS route", routes)
-	}
-}
-
 func TestRuleSetRefreshRejectsInsecureOrCredentialURLs(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		t.Fatalf("insecure URL reached transport: %s", req.URL)
@@ -966,5 +933,193 @@ func TestRuleSetFormatInference(t *testing.T) {
 		if got := ruleSetFormat(&tc.ruleSet); got != tc.want {
 			t.Errorf("ruleSetFormat(%+v) = %s, want %s", tc.ruleSet, got, tc.want)
 		}
+	}
+}
+
+func TestInvalidRuleSetCacheRequiresValidatedReplacement(t *testing.T) {
+	valid := srsPayload()
+	bad := valid[:len(valid)-1] // Keep the rule body, truncate the zlib checksum.
+	for _, age := range []string{"fresh", "stale"} {
+		for _, response := range []string{"valid", "invalid", "unavailable"} {
+			t.Run(age+"/"+response, func(t *testing.T) {
+				var hits atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					switch response {
+					case "valid":
+						w.Write(valid)
+					case "invalid":
+						w.Write([]byte("invalid replacement"))
+					default:
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				}))
+				defer server.Close()
+				p := remotePolicyProfile(server.URL+"/policy.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+				dir := t.TempDir()
+				cache := ruleSetCachePath(dir, &p.RuleSets[0], "binary")
+				if err := os.WriteFile(cache, bad, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if age == "stale" {
+					expireRuleSetCache(t, cache)
+				}
+				prepared, _, err := prepareForTestResult(t, p, dir)
+				if hits.Load() != 1 {
+					t.Fatalf("bad cache must force a download, got %d", hits.Load())
+				}
+				got, readErr := os.ReadFile(cache)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if response == "valid" {
+					if err != nil || prepared.RuleSets[0].URL != "file://"+cache || !bytes.Equal(got, valid) {
+						t.Fatalf("replacement failed: %v", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), p.RuleSets[0].Name) || !bytes.Equal(got, bad) || prepared.RuleSets[0].URL != p.RuleSets[0].URL {
+					t.Fatalf("invalid cache was reused, overwritten or misattributed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func expireRuleSetCache(t *testing.T, file string) {
+	t.Helper()
+	old := time.Now().Add(-2 * ruleSetCacheTTL)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ruleFetchProxy(id string) config.Line {
+	return config.Line{ID: id, Type: config.LineTypeTrojan, Enabled: true, TrojanServer: id + ".example", TrojanPort: 443, TrojanPassword: "fixture", TrojanSNI: id + ".example"}
+}
+
+func TestFetchOnlyTailscaleDoesNotBlockStartup(t *testing.T) {
+	for _, mode := range []string{"cache-only", "with-cold-proxy"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			p := remotePolicyProfile("https://rules.example/ts.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+			p.Lines = append(p.Lines, config.Line{ID: "ts", Type: config.LineTypeTailscale, Enabled: true})
+			p.RuleSets[0].FetchLineID = "ts"
+			cache := ruleSetCachePath(dir, &p.RuleSets[0], "binary")
+			if err := writeRuleSetCache(cache, srsPayload()); err != nil {
+				t.Fatal(err)
+			}
+			expireRuleSetCache(t, cache)
+			if mode == "with-cold-proxy" {
+				p.Lines = append(p.Lines, ruleFetchProxy("edge"))
+				p.RuleSets = append(p.RuleSets, config.RuleSet{ID: "cold", Type: config.RuleSetTypeURL, Enabled: true, URL: "https://rules.example/cold.srs", FetchLineID: "edge"})
+				p.Scenarios[0].Bindings = append(p.Scenarios[0].Bindings, config.RuleBinding{RuleSetID: "cold", LineID: "direct"})
+			}
+			prepared, _, tasks, err := prepareRuleSetsWithRefresh(t.Context(), p, dir, newStrictRuleSetFetcher(nil, nil))
+			if err != nil || prepared.RuleSets[0].URL != "file://"+cache {
+				t.Fatalf("failed to seed Tailscale cache: %v", err)
+			}
+			initial, background := splitRuleSetRefreshTasks(prepared, tasks)
+			if len(background) != 0 {
+				t.Fatalf("inactive endpoint scheduled: %v", background)
+			}
+			if mode == "with-cold-proxy" {
+				if len(initial) != 1 || initial[0].fetchLineID != "edge" {
+					t.Fatalf("cold tasks: %v", initial)
+				}
+				_, routes, _, err := buildRuleSetRefreshRoutes(initial)
+				if err != nil || len(routes) != 1 || routes[0].LineID != "edge" {
+					t.Fatalf("cold routes: %v, %v", routes, err)
+				}
+				if _, err := config.GenerateSingBoxRuleSetRefresh(prepared, dir, routes); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeRuleSetCache(initial[0].localPath, srsPayload()); err != nil {
+					t.Fatal(err)
+				}
+				prepared.FindRuleSet("cold").URL = "file://" + initial[0].localPath
+			} else if len(initial) != 0 {
+				t.Fatalf("unexpected cold tasks: %v", initial)
+			}
+			_, routes, _, err := buildRuleSetRefreshRoutes(background)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := config.GenerateSingBoxDesktopWithRefresh(prepared, 0, "", dir, nil, "en0", routes)
+			if err != nil || bytes.Contains(data, []byte("tailscale-ts")) || bytes.Contains(data, []byte("xdial-rule-set-refresh-in")) {
+				t.Fatalf("formal session inherited a temporary route or started Tailscale: %v", err)
+			}
+		})
+	}
+}
+
+func TestURLTestFetchKeepsBothMembersAcrossPhases(t *testing.T) {
+	dir := t.TempDir()
+	p := remotePolicyProfile("https://rules.example/rules.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
+	p.Lines = append(p.Lines, ruleFetchProxy("one"), ruleFetchProxy("two"),
+		config.Line{ID: "auto", Type: config.LineTypeURLTest, Enabled: true, GroupMembers: []string{"one", "two"}, GroupDefault: "one"},
+		config.Line{ID: "select", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"auto"}, GroupDefault: "auto"})
+	p.RuleSets[0].FetchLineID = "select"
+	for _, phase := range []string{"initial", "background"} {
+		t.Run(phase, func(t *testing.T) {
+			if phase == "background" {
+				cache := ruleSetCachePath(dir, &p.RuleSets[0], "binary")
+				if err := writeRuleSetCache(cache, srsPayload()); err != nil {
+					t.Fatal(err)
+				}
+				expireRuleSetCache(t, cache)
+			}
+			prepared, _, tasks, err := prepareRuleSetsWithRefresh(t.Context(), p, dir, newStrictRuleSetFetcher(nil, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial, background := splitRuleSetRefreshTasks(prepared, tasks)
+			if len(tasks) != 1 || (phase == "initial" && len(initial) != 1) || (phase == "background" && len(background) != 1) {
+				t.Fatalf("unexpected tasks: %v", tasks)
+			}
+			_, routes, _, err := buildRuleSetRefreshRoutes(tasks)
+			if err != nil || len(routes) != 1 || routes[0].LineID != "auto" {
+				t.Fatalf("group was pinned: %v %v", routes, err)
+			}
+			var data []byte
+			if phase == "initial" {
+				data, err = config.GenerateSingBoxRuleSetRefresh(prepared, dir, routes)
+			} else {
+				data, err = config.GenerateSingBoxDesktopWithRefresh(prepared, 0, "", dir, nil, "en0", routes)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var generated struct {
+				Outbounds []struct {
+					Tag, Type string
+					Outbounds []string
+				}
+				Route struct {
+					Rules []struct {
+						AuthUser []string `json:"auth_user"`
+						Outbound string
+					}
+				}
+			}
+			if err := json.Unmarshal(data, &generated); err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]bool{}
+			for _, ob := range generated.Outbounds {
+				if ob.Type == "trojan" {
+					found[ob.Tag] = true
+				}
+				if ob.Tag == "proxy-auto" && ob.Type == "urltest" && strings.Join(ob.Outbounds, ",") == "proxy-one,proxy-two" {
+					found[ob.Tag] = true
+				}
+			}
+			for _, r := range generated.Route.Rules {
+				if len(r.AuthUser) == 1 && r.AuthUser[0] == routes[0].Username && r.Outbound == "proxy-auto" {
+					found["route"] = true
+				}
+			}
+			if !found["proxy-one"] || !found["proxy-two"] || !found["proxy-auto"] || !found["route"] {
+				t.Fatalf("incomplete automatic group: %v", found)
+			}
+		})
 	}
 }

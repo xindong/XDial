@@ -342,7 +342,6 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// （详见 prepareRuleSets）。
 	prefetchCtx, cancelPrefetch := context.WithTimeout(ctx, ruleSetPrepareBudget)
 	fetcher := newStrictRuleSetFetcher(bridge, enterpriseDNS)
-	fetcher.underlayInterface = underlayInterface
 	if vpnLine != nil {
 		fetcher.vpnLineID = vpnLine.ID
 	}
@@ -381,21 +380,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		releasePartial()
 		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", underlayInterface, confirmedUnderlay)
 	}
-	refreshPort, refreshRoutes, refreshCreds, err := buildRuleSetRefreshRoutes(refreshTasks)
-	if err != nil {
-		releasePartial()
-		return err
-	}
-
-	initialRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
-	backgroundRefreshTasks := make([]ruleSetRefreshTask, 0, len(refreshTasks))
-	for _, task := range refreshTasks {
-		if task.initial {
-			initialRefreshTasks = append(initialRefreshTasks, task)
-		} else {
-			backgroundRefreshTasks = append(backgroundRefreshTasks, task)
-		}
-	}
+	initialRefreshTasks, backgroundRefreshTasks := splitRuleSetRefreshTasks(prepared, refreshTasks)
 	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
 	// Register cleanup before the first sing-box spawn. Any failure after this
 	// point, including initial rule refresh or cancellation, must stop the local
@@ -412,6 +397,10 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	// engine is still Connecting. Only after the atomic cache commit do we restart
 	// sing-box against the local snapshot and allow Connected to be reported.
 	if len(initialRefreshTasks) > 0 {
+		refreshPort, refreshRoutes, refreshCreds, err := buildRuleSetRefreshRoutes(initialRefreshTasks)
+		if err != nil {
+			return err
+		}
 		if err := singbox.Start(prepared, "", "", nil, "", refreshRoutes, true); err != nil {
 			return fmt.Errorf("规则刷新会话启动失败: %w", err)
 		}
@@ -426,15 +415,19 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		}
 		singbox.Stop()
 		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
-		if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
-			return err
-		}
-		if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
-			return fmt.Errorf("sing-box 启动失败: %w", err)
-		}
-	} else if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
+	}
+
+	// The formal data plane never needs the temporary session's credentials
+	// or routes. Optional acquisition failures must not invalidate a snapshot.
+	refreshPort, refreshRoutes, refreshCreds, err := buildRuleSetRefreshRoutes(backgroundRefreshTasks)
+	if err != nil {
+		slog.Warn("deferring rule set refresh", "err", err)
+		backgroundRefreshTasks = nil
+	}
+	if err := e.verifyDataPlaneUnderlay(ctx, underlayInterface); err != nil {
 		return err
-	} else if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
+	}
+	if err := singbox.Start(prepared, socksAddr, vpnServerIP, enterpriseDNS, underlayInterface, refreshRoutes, false); err != nil {
 		return fmt.Errorf("sing-box 启动失败: %w", err)
 	}
 
@@ -519,24 +512,44 @@ type ruleSetRefreshCredential struct {
 	password string
 }
 
+// splitRuleSetRefreshTasks keeps optional work out of the cold-start session.
+// A fetch-only Tailscale line has no endpoint in the committed scenario.
+func splitRuleSetRefreshTasks(profile *config.Profile, tasks []ruleSetRefreshTask) (initial, background []ruleSetRefreshTask) {
+	for _, task := range tasks {
+		if task.initial {
+			initial = append(initial, task)
+			continue
+		}
+		// Once the TUN owns system DNS and routes, a default interface alone
+		// cannot reproduce split DNS or per-destination Underlay routes.
+		if task.fetchLineID == "direct" {
+			continue
+		}
+		line := profile.FindLine(task.fetchLineID)
+		if line == nil || !line.Enabled {
+			continue
+		}
+		if line.Type == config.LineTypeTailscale {
+			active, err := config.ActiveTailscaleLine(profile)
+			if err != nil || active == nil || active.ID != line.ID {
+				continue
+			}
+		}
+		background = append(background, task)
+	}
+	return initial, background
+}
+
 func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSetRefreshRoute, map[string]ruleSetRefreshCredential, error) {
 	if len(tasks) == 0 {
 		return 0, nil, nil, nil
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("规则刷新入口不可用: %w", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
 	routes := make([]config.RuleSetRefreshRoute, 0, len(tasks))
 	credentials := make(map[string]ruleSetRefreshCredential, len(tasks))
 	for index, task := range tasks {
 		if task.viaVPN || task.fetchLineID == "direct" {
-			// Direct and AnyConnect use their own strict fetcher DNS/dialer. They
-			// never need the loopback SOCKS route, whose shared "vpn" tag could
-			// point at a different active line and whose proxy path uses public
-			// DoH.
+			// Direct is deferred after takeover. AnyConnect must use its
+			// matching tunnel and must never resolve through the proxy DoH path.
 			continue
 		}
 		secret := make([]byte, 18)
@@ -552,8 +565,19 @@ func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSe
 			Username: cred.username,
 			Password: cred.password,
 			LineID:   task.fetchLineID,
-			Port:     port,
 		})
+	}
+	if len(routes) == 0 {
+		return 0, nil, nil, nil
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("规则刷新入口不可用: %w", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	for i := range routes {
+		routes[i].Port = port
 	}
 	return port, routes, credentials, nil
 }
@@ -572,11 +596,11 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		next := make([]ruleSetRefreshTask, 0, len(pending))
 		for _, task := range pending {
 			if err := e.refreshRuleSet(workCtx, port, task, credentials[task.ruleSetID], fetcher); err != nil {
-				lastErr = err
+				lastErr = fmt.Errorf("规则「%s」获取失败: %w", task.ruleSetID, err)
 				if isTransientRuleSetRefreshError(err) {
 					next = append(next, task)
 				} else {
-					return err
+					return lastErr
 				}
 			}
 		}
@@ -586,9 +610,9 @@ func (e *Engine) refreshRuleSetsWithRetry(ctx context.Context, port int, tasks [
 		pending = next
 		select {
 		case <-workCtx.Done():
-			return workCtx.Err()
+			return fmt.Errorf("规则「%s」获取失败: %w", pending[0].ruleSetID, workCtx.Err())
 		case <-deadline.C:
-			return fmt.Errorf("规则刷新失败: %s", ruleSetRefreshErrorCategory(lastErr))
+			return fmt.Errorf("规则「%s」刷新失败: %s", pending[0].ruleSetID, ruleSetRefreshErrorCategory(lastErr))
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -626,7 +650,10 @@ func (e *Engine) refreshRuleSet(ctx context.Context, port int, task ruleSetRefre
 	}
 	var content []byte
 	var err error
-	if task.viaVPN || task.fetchLineID == "direct" {
+	if task.fetchLineID == "direct" {
+		return fmt.Errorf("接管后无法保证原有系统解析与路由，延后直连刷新")
+	}
+	if task.viaVPN {
 		if fetcher == nil {
 			return fmt.Errorf("规则获取器不可用")
 		}
