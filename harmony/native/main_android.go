@@ -45,7 +45,16 @@ var registry = struct {
 }{cores: make(map[uint32]*libbox.Libbox)}
 
 //export XDialCreate
-func XDialCreate() C.uint {
+func XDialCreate(version, systemVersion, deviceType *C.char) C.uint {
+	return createCore(C.GoString(version), C.GoString(systemVersion), C.GoString(deviceType))
+}
+
+func createCore(version, systemVersion, deviceType string) C.uint {
+	libbox.SetClientIdentity(version, "OpenHarmony", systemVersion, deviceType)
+	return newHandle()
+}
+
+func newHandle() C.uint {
 	registry.Lock()
 	defer registry.Unlock()
 	for {

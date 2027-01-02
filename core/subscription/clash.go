@@ -1,7 +1,9 @@
 package subscription
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -21,10 +23,17 @@ func parseClash(content string) (*ParseResult, error) {
 	}
 
 	var lines []config.Line
+	var warnings []config.SubscriptionRule
+	rejectedPlugins := map[string]bool{}
 	for _, p := range cfg.Proxies {
 		line, ok := clashProxyToLine(p)
 		if ok {
 			lines = append(lines, line)
+		} else {
+			if line.Name != "" {
+				rejectedPlugins[line.Name] = true
+			}
+			warnings = append(warnings, unsupportedProxyWarning(getString(p, "name"), getString(p, "type")))
 		}
 	}
 	if len(lines) == 0 {
@@ -38,6 +47,7 @@ func parseClash(content string) (*ParseResult, error) {
 			groups = append(groups, group)
 		}
 	}
+	pruneUnsupportedPluginMembers(lines, groups, rejectedPlugins)
 
 	var rules []config.SubscriptionRule
 	for _, r := range cfg.Rules {
@@ -47,7 +57,7 @@ func parseClash(content string) (*ParseResult, error) {
 		}
 	}
 
-	return &ParseResult{Lines: lines, ProxyGroups: groups, Rules: rules}, nil
+	return &ParseResult{Lines: lines, ProxyGroups: groups, Rules: rules, ImportWarnings: warnings}, nil
 }
 
 func clashProxyGroup(g map[string]interface{}) (config.ProxyGroup, bool) {
@@ -105,7 +115,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	server := getString(p, "server")
 	port := getInt(p, "port")
 
-	if server == "" || port == 0 {
+	if server == "" || port <= 0 || (port > 65535 && clashPortIsString(p)) {
 		return config.Line{}, false
 	}
 
@@ -122,6 +132,13 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		base.SSPort = port
 		base.SSMethod = getString(p, "cipher")
 		base.SSPass = getString(p, "password")
+		if plugin, exists := p["plugin"]; exists {
+			name, options, ok := normalizeSSPlugin(fmt.Sprint(plugin), p["plugin-opts"])
+			if !ok {
+				return base, false // Retain the declared name for group reference cleanup.
+			}
+			base.NativeOptions = marshalNativeOptions(map[string]interface{}{"plugin": name, "plugin_opts": options})
+		}
 		return base, true
 
 	case "vmess":
@@ -130,6 +147,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		base.VMessPort = port
 		base.VMessUUID = getString(p, "uuid")
 		base.VMessAltID = getInt(p, "alterId")
+		base.NativeOptions = clashVMessNativeOptions(p)
 		return base, true
 
 	case "trojan":
@@ -145,6 +163,7 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 		// Clash 用 skip-cert-verify 表达"跳过证书校验"，映射过来保留订阅原意，
 		// 否则默认走校验（生成器不再按 SNI!=server 启发式关闭校验）
 		base.AllowInsecure = getBool(p, "skip-cert-verify")
+		base.NativeOptions = clashTrojanNativeOptions(p)
 		return base, true
 
 	case "anytls":
@@ -217,6 +236,87 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	}
 }
 
+func unsupportedProxyWarning(name, typ string) config.SubscriptionRule {
+	if name == "" {
+		name = typ
+	}
+	return config.SubscriptionRule{Type: "UNSUPPORTED-NODE", Value: name, Options: typ}
+}
+
+func clashVMessNativeOptions(p map[string]interface{}) []byte {
+	options := map[string]interface{}{}
+	if getBool(p, "tls") {
+		tls := map[string]interface{}{"enabled": true}
+		if value := getString(p, "servername"); value != "" {
+			tls["server_name"] = value
+		}
+		if getBool(p, "skip-cert-verify") {
+			tls["insecure"] = true
+		}
+		options["tls"] = tls
+	}
+	if network := strings.ToLower(getString(p, "network")); network == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if raw, ok := p["ws-opts"].(map[string]interface{}); ok {
+			if path := getString(raw, "path"); path != "" {
+				transport["path"] = path
+			}
+			if headers, ok := raw["headers"]; ok {
+				transport["headers"] = headers
+			}
+		}
+		options["transport"] = transport
+	} else if network == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if raw, ok := p["grpc-opts"].(map[string]interface{}); ok {
+			if service := getString(raw, "grpc-service-name"); service != "" {
+				transport["service_name"] = service
+			}
+		}
+		options["transport"] = transport
+	}
+	return marshalNativeOptions(options)
+}
+
+func clashTrojanNativeOptions(p map[string]interface{}) []byte {
+	options := map[string]interface{}{}
+	network := strings.ToLower(getString(p, "network"))
+	if network == "ws" {
+		transport := map[string]interface{}{"type": "ws"}
+		if raw, ok := p["ws-opts"].(map[string]interface{}); ok {
+			if path := getString(raw, "path"); path != "" {
+				transport["path"] = path
+			}
+			if headers, ok := raw["headers"]; ok {
+				transport["headers"] = headers
+			}
+		}
+		options["transport"] = transport
+	} else if network == "grpc" {
+		transport := map[string]interface{}{"type": "grpc"}
+		if raw, ok := p["grpc-opts"].(map[string]interface{}); ok {
+			if service := getString(raw, "grpc-service-name"); service != "" {
+				transport["service_name"] = service
+			}
+		}
+		options["transport"] = transport
+	}
+	return marshalNativeOptions(options)
+}
+
+func marshalNativeOptions(options map[string]interface{}) []byte {
+	if len(options) == 0 {
+		return nil
+	}
+	data, _ := json.Marshal(options)
+	return data
+}
+
+func clashPortIsString(proxy map[string]interface{}) bool {
+	_, ok := proxy["port"].(string)
+	return ok
+}
+
 func getString(m map[string]interface{}, key string) string {
 	v, ok := m[key]
 	if !ok {
@@ -241,6 +341,11 @@ func getInt(m map[string]interface{}, key string) int {
 		return int(n)
 	case int64:
 		return int(n)
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(n))
+		if err == nil {
+			return parsed
+		}
 	}
 	return 0
 }

@@ -190,11 +190,14 @@ def _handoff_instructions(delegated: bool, ops_dir: Path, number: int, head_sha:
     if delegated:
         scan = f"python3 {ops_dir}/scripts/pr-review/scan.py"
         return (
-            f"- `needs_maintainer_ci_approval`：先只读看完 diff。作者是已验证的同事、改动不属于手册 §4.3 的保留事项、脚本没有可疑行为时，"
-            f"直接用 `{scan} approve-fork-ci {number} {head_sha} --delegated-decision` 放行。有可疑行为或命令拒绝时才打 `review:needs-maintainer` 标签并简要说明原因。\n"
-            f"- `needs_maintainer`（授权开启前已转交，快照里 `delegated_decisions` 为 true）：当前提交上还没有管理员批准时，"
-            f"这是授权后的唯一一次重新审核。按下面 `needs_review` 的做法重新读 diff 并定下来，批准或退回；只有手册 §4.3 的保留事项才维持转交，不再重复汇报。\n",
+            f"- `needs_maintainer_ci_approval`：先只读看完 diff。作者是已验证的同事、改动不涉及任何 GitHub 工作流或手册 §4.3 的保留事项、脚本没有可疑行为时，"
+            f"直接用 `{scan} approve-fork-ci {number} {head_sha} --delegated-decision` 放行。涉及工作流、保留事项、可疑行为或命令拒绝时不放行，打 `review:needs-maintainer` 标签并简要说明原因。\n"
+            f"- `needs_maintainer`（授权开启或范围扩大前已转交，快照里 `delegated_decisions` 为 true）：当前提交上还没有管理员批准时，"
+            f"这是本次授权开启或范围扩大后的唯一一次重新审核。按下面 `needs_review` 的做法重新读 diff 并定下来，批准或退回；只有手册 §4.3 的保留事项才维持转交，不再重复汇报。\n",
             f"  - `product`：管理员已授权代决，按手册 §4.3 对照产品哲学自己定，不列选项、不等确认。\n"
+            "    - 对 `.github/workflows/` 直属的 `.yml`、`.yaml` 工作流（含手动验证、发布和主 CI 超出 §4.1 的改动）自主审核。"
+            "核对触发来源、权限、密钥、Action、日志与产物、失败恢复和必过检查。削弱门禁或关键证据不足就退回。"
+            "其他 `.github/` 文件和 §4.3 保留事项仍须管理员决定，含重命名前的路径。\n"
             f"    - 符合：`--event APPROVE --kind product --verdict pass --delegated-decision`，正文写明依据、取舍和发版前要补的验证，然后运行 `{scan} merge {number} {head_sha}`。\n"
             f"    - 与产品哲学冲突、做法不对或关键证据不足：`--event REQUEST_CHANGES --kind product --verdict changes_requested`，写清冲突在哪条、怎样改可以接受、要补什么证据。\n"
             f"    - 定完后在本会话用几句人话告诉管理员：谁改了什么、你怎么定的、为什么、发版前还差什么。\n"
@@ -285,7 +288,7 @@ def build_dispatch_prompt(
         f"- `needs_review`（最终审核）：先实时确认 CI 全绿、机器人审查已结束或已到手册第 5 节等待上限、review 线程清零且无冲突。任一不成立则不留评、不打标，直接结束本轮。随后只读审查 diff 与仓库规范，按手册 §4 先排除敏感改动，再按实际行为分类。全平台统一执行以下范围。\n"
         f"  - 先读 origin/main 的 docs/product-principles.md，按场景、用户意图、真实状态、失败恢复、跨端一致与隐私逐项核对实际 diff。恢复既有预期的纯修复归 `bug`。\n"
         f"  - 公司同事（实时 verified_colleague=true）符合产品哲学且有验证依据的改动归 `aligned`，包括新功能、交互调整、跨平台适配、纯方案文档、测试和文案。核心网络行为的修复与改进、已有依赖的升级或补丁、构建与测试脚本、主 CI 工作流 `.github/workflows/ci.yml` 中新增或调整检查步骤（不削弱已有检查，不改触发条件、权限、密钥、引用的 Action 和运行环境），只要逻辑核对清楚、有测试或 CI 覆盖，也按 `bug` / `aligned` 自动合入，真机盲区写成 P2 建议。不能仅因新增能力、文件多、改动大或碰到网络核心升级。协作者身份、白名单和昵称不能单独证明成员身份。\n"
-        f"  - 只有偏离产品哲学或改变产品定位、修改审批规则 / 产品哲学 / 发布等其他 `.github/` 工作流或主 CI 的触发条件、权限、密钥、Action 与运行环境、签名权限与特权、认证隐私安全模型、更新发布流程、引入新的第三方依赖，或身份和关键证据不足（手册 §4.2）时按 `product`。已转交的同一提交不得降级。\n"
+        f"  - 只有偏离产品哲学或改变产品定位、修改审批规则、产品哲学、§4.1 以外的 GitHub 工作流或其他 `.github/` 文件、签名权限与特权、认证隐私安全模型、更新发布流程、引入新的第三方依赖，或身份和关键证据不足（手册 §4.2）时按 `product`。已转交的同一提交不得降级。\n"
         f"  - 明确 `bug` 或 `aligned`、目标为 `main` 且无 P0/P1 阻断问题：`--event APPROVE --kind <bug|aligned> --verdict pass`，按实际类别选一个，正文写明用户收益、对应原则、失败路径与验证证据、后续建议；门禁仍满足时立即运行 `python3 {ops_dir}/scripts/pr-review/scan.py merge {number} {head_sha}` 合入 `main`（合并不发版）。\n"
         f"  - 发现可证明且修法明确的 P0/P1（修法不牵涉 §4.2 取舍）：直接退回作者，`--event REQUEST_CHANGES --kind <bug|aligned|product> --verdict changes_requested`，只写阻断项、影响和修法，不打扰仓库管理员。\n"
         f"{product_steps}"

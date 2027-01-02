@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-studio=${DEVECO:-/Applications/DevEco-Studio.app/Contents}
-export JAVA_HOME="$studio/jbr/Contents/Home" DEVECO_SDK_HOME="$studio/sdk"
-export OHOS_SDK="${OHOS_SDK:-$studio/sdk/default/openharmony}"
-export PATH="$JAVA_HOME/bin:$studio/tools/node/bin:$studio/tools/ohpm/bin:$studio/tools/hvigor/bin:$PATH"
+source harmony/scripts/toolchain.sh
 mode=${1:-app}
 root=$PWD
 staged_profile=
@@ -12,7 +9,7 @@ tmp=$(mktemp -d)
 cleanup() {
     rm -rf "$tmp"
     if [[ "$mode" == enterprise ]]; then
-        rm -f "$root/build/harmony/enterprise/app/entry/src/main/resources/rawfile/PrivateConfig/Seed.json"
+        rm -rf "$root/build/harmony/enterprise/app/entry/src/main/resources/rawfile/PrivateConfig"
     fi
     if [[ -n "$staged_profile" ]]; then
         rm -f "$staged_profile"
@@ -29,6 +26,30 @@ out=build/harmony
 app=harmony/app
 case "$mode" in
     app) ;;
+    release)
+        bash harmony/scripts/check-env.sh
+        # Stage tracked sources only. Keep local signing files and stale HAPs out.
+        dest="$out/unsigned"
+        app="$dest/app"
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        (cd harmony && git ls-files -z -- app/ bridge/module.cpp) | \
+            rsync -a --from0 --files-from=- harmony/ "$dest/"
+        python3 - "$app/build-profile.json5" <<'PY'
+import json, sys
+with open(sys.argv[1]) as profile:
+    if json.load(profile)['app']['signingConfigs']:
+        sys.exit('Remove local signingConfigs before building a public HAP')
+PY
+        # CodeLinter ignores paths containing /build/. Lint a clean copy outside it.
+        cp -R "$app" "$tmp/app"
+        (
+            cd "$tmp/app"
+            node "${linter[@]}" --product production \
+                --config "$root/harmony/scripts/api-compatibility.json" \
+                --exit-on error entry/src/main/ets
+        )
+        ;;
     device|egress|recovery|profile|enterprise)
         dest="$out/$mode"
         if [[ "$mode" == egress ]]; then dest="$out/egress-test"; fi
@@ -63,9 +84,9 @@ PY
         fi
         if [[ -d harmony/app/.sign ]]; then ln -sfn "$PWD/harmony/app/.sign" "$app/.sign"; fi
         ;;
-    *) echo 'expected app, enterprise, profile, egress, recovery or device' >&2; exit 2 ;;
+    *) echo 'expected app, release, enterprise, profile, egress, recovery or device' >&2; exit 2 ;;
 esac
-if [[ "$mode" == enterprise || "$mode" == profile ]]; then
+if [[ "$mode" == enterprise || "$mode" == profile || "$mode" == release ]]; then
     if [[ "$mode" == enterprise ]]; then python3 harmony/scripts/stage-enterprise.py; fi
     out=build/harmony
     bash harmony/scripts/build-core.sh app
@@ -80,22 +101,50 @@ if [[ "$mode" == enterprise || -n "${staged_profile:-}" ]]; then
 fi
 ohpm install
 product=default
-hvigorw --mode module -p module=entry@default -p product="$product" -p buildMode=debug assembleHap --no-daemon
-hap=entry/build/default/outputs/default/entry-default-unsigned.hap
-if [[ ! -f "$hap" || -n "${staged_profile:-}" ]]; then
+build_mode=debug
+if [[ $mode == release ]]; then
+    product=production
+    build_mode=release
+fi
+hvigorw --mode module -p module=entry@default -p product="$product" -p buildMode="$build_mode" assembleHap --no-daemon
+hap="entry/build/$product/outputs/default/entry-default-unsigned.hap"
+if [[ "$mode" == release ]]; then
+    [[ -f "$hap" ]] || { echo 'Missing unsigned HAP' >&2; exit 1; }
+elif [[ ! -f "$hap" || -n "${staged_profile:-}" ]]; then
     hap=entry/build/default/outputs/default/entry-default-signed.hap
 fi
 unzip -q "$hap" module.json 'libs/arm64-v8a/*.so' -d "$tmp"
 python3 - "$tmp/module.json" "$hap" "$mode" <<'PYTHON'
 import json, sys, zipfile, os
 with open("build-profile.json5") as f:
-    expected = next(p["bundleName"] for p in json.load(f)["app"]["products"] if p["name"] == "default")
+    expected = 'com.xd.xdial' if sys.argv[3] == 'release' else next(p["bundleName"] for p in json.load(f)["app"]["products"] if p["name"] == "default")
 with zipfile.ZipFile(sys.argv[2]) as package:
+    if sys.argv[3] == 'release':
+        for name in package.namelist():
+            if name.endswith('.so'):
+                header = package.open(name).read(20)
+                if not name.startswith('libs/arm64-v8a/') or header[:6] != bytes.fromhex('7f454c460201') or header[18:20] != bytes.fromhex('b700'):
+                    sys.exit('expected ARM64 ELF shared libraries')
+        if any(n.lower().endswith(('.p12', '.p7b', '.cer', '.pem', '.key', 'seed.json'))
+               or 'privateconfig' in n.lower().split('/') for n in package.namelist()):
+            sys.exit('unexpected private material in public HAP')
     seeds = [n for n in package.namelist() if n.lower().endswith('/seed.json')]
     if sys.argv[3] == 'enterprise':
         with open(os.path.join(os.environ['XDIAL_PRIVATE_CONFIG_DIR'], 'Seed.json'), 'rb') as source:
             if seeds != ['resources/rawfile/PrivateConfig/Seed.json'] or package.read(seeds[0]) != source.read():
                 sys.exit('unexpected enterprise seed')
+        rules = os.path.join(os.environ['XDIAL_PRIVATE_CONFIG_DIR'], 'RuleSets')
+        expected_rules = set()
+        if os.path.isfile(os.path.join(rules, 'manifest.json')):
+            with open(os.path.join(rules, 'manifest.json'), 'rb') as source:
+                expected_rules = {'manifest.json', *json.load(source).values()}
+        prefix = 'resources/rawfile/PrivateConfig/RuleSets/'
+        if {n[len(prefix):] for n in package.namelist() if n.startswith(prefix) and n != prefix} != expected_rules:
+            sys.exit('unexpected enterprise rules')
+        for name in expected_rules:
+            with open(os.path.join(rules, name), 'rb') as source:
+                if package.read(prefix + name) != source.read():
+                    sys.exit('unexpected enterprise rules')
     elif seeds:
         sys.exit('unexpected private seed')
     modules = package.read('ets/modules.abc')
@@ -105,8 +154,16 @@ with zipfile.ZipFile(sys.argv[2]) as package:
     if observer != (sys.argv[3] == 'recovery'):
         sys.exit('unexpected recovery observer configuration')
 with open(sys.argv[1]) as f:
-    if json.load(f)['app']['bundleName'] != expected:
-        sys.exit('unexpected debug bundle name')
+    manifest = json.load(f)
+    if manifest['app']['bundleName'] != expected:
+        sys.exit('unexpected bundle name')
+if sys.argv[3] == 'release':
+    app = manifest['app']
+    if app['debug'] or app['buildMode'] != 'release' or app['minAPIVersion'] != 60002022:
+        sys.exit('expected public Release HAP for HarmonyOS 6.0.2 (API 22)')
+    if not any(ext['name'] == 'XDialVpnAbility' and ext['type'] == 'vpn' and not ext['exported']
+               for ext in manifest['module']['extensionAbilities']):
+        sys.exit('missing private VPN extension')
 PYTHON
 libs="$tmp/libs/arm64-v8a"
 "$OHOS_SDK/native/llvm/bin/llvm-readelf" -d "$libs/libxdialbridge.so" > "$tmp/deps"
@@ -127,4 +184,8 @@ if [[ "$mode" == egress ]]; then
     [[ "$trace" == 1 ]]
 else
     [[ "$trace" == 0 ]]
+fi
+
+if [[ $mode == release ]]; then
+    cp "$hap" "$root/build/harmony/unsigned/XDial.hap"
 fi

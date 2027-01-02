@@ -1,3 +1,4 @@
+import { DropDiagnostics } from '../DropDiagnostics';
 import { rpc } from '@kit.IPCKit';
 import { BIND_ONLY_PARAM } from '../ExtensionBinding';
 import { Option, enabled } from '../ConnectionSettings';
@@ -8,9 +9,10 @@ import { SessionChannel } from '../SessionChannel';
 import { VpnExtensionAbility, vpnExtension, connection } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
 import { loadSessionProfile } from '../Profile';
+import { seedRules } from '../BundledRules';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libxdialbridge.so';
-import { Network, NetworkEvents, refresh } from '../Network';
+import { createCore, Network, NetworkEvents, refresh } from '../Network';
 import { record } from './RecoveryLog';
 
 interface Traffic {
@@ -208,6 +210,9 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     if (message === 'exit readiness failed') reason = 'exit_readiness';
     if (message === 'VPN session start failed') reason = 'engine_start';
     if (message === 'cannot retire VPN session') reason = 'engine_stop';
+    if (this.connectedAt >= 0 && reason !== 'cancelled') {
+      DropDiagnostics.failure(this.context.filesDir, this.session, reason);
+    }
     record(this.context.filesDir, 'failed ' + stage + (reason === stage ? '' : ' ' + reason));
     await this.close(true).catch(() => hilog.error(0, 'XDialVPN', 'release failed'));
     try {
@@ -326,9 +331,10 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
     request.profile = bridge.document(stored.profile, 'runtime_profile', '', 0);
     request.selection = stored.selection;
     this.scenes.version = stored.version;
+    await seedRules(this.context, request.profile, request.base);
     if (this.closed || this.intent?.current() !== this.session) throw new Error('session cancelled');
     this.startupStage = 'core_create';
-    this.handle = bridge.create();
+    this.handle = createCore();
     this.startupStage = 'network_snapshot';
     const net = refresh(this.handle);
     request.dns = net.dns;

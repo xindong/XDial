@@ -59,8 +59,15 @@ bool Text(napi_env env, napi_value value, std::string *out, size_t limit = kMaxT
            out->find('\0') == std::string::npos;
 }
 
-napi_value Create(napi_env env, napi_callback_info) {
-    return Number(env, XDialCreate());
+napi_value Create(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4];
+    std::string version, systemVersion, deviceType;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3 ||
+        !Text(env, args[0], &version) || !Text(env, args[1], &systemVersion) || !Text(env, args[2], &deviceType)) {
+        return Fail(env, "invalid client identity");
+    }
+    return Number(env, XDialCreate(version.data(), systemVersion.data(), deviceType.data()));
 }
 
 napi_value Network(napi_env env, napi_callback_info info) {
@@ -301,7 +308,7 @@ napi_value Document(napi_env env, napi_callback_info info) {
     std::string values[3];
     for (size_t i = 0; i < 3; ++i) {
         size_t size;
-        if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &size) != napi_ok || size > (i == 2 && values[1] == "offline_import" ? 1500000 : kMaxTextBytes))
+        if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &size) != napi_ok || size > (i == 2 && (values[1] == "offline_import" || values[1] == "seed_rules") ? 1500000 : kMaxTextBytes))
             return Fail(env, "invalid document size");
         values[i].resize(size);
         if (napi_get_value_string_utf8(env, args[i], values[i].data(), size + 1, &size) != napi_ok ||

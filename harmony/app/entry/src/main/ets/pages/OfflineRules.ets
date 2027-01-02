@@ -1,6 +1,7 @@
 import { picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import bridge from 'libxdialbridge.so';
+import { seedRules } from '../BundledRules';
 import { loadSessionProfile, readBounded, hasProfile } from '../Profile';
 
 class Rule {
@@ -29,6 +30,7 @@ export struct OfflineRules {
     try {
       if (!hasProfile(this.profileDir)) return;
       const stored = await loadSessionProfile(this.profileDir);
+      await seedRules(this.getUIContext().getHostContext()!, stored.profile, this.profileDir);
       this.rules = JSON.parse(bridge.document(stored.profile, 'offline_rules', this.profileDir, 0)) as Rule[];
     } catch {
       this.notice = this.tr('读取离线规则失败', 'Could not load offline rules');

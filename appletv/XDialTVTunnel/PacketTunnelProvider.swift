@@ -189,6 +189,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var scenarioSwitchActive = false
     /// Generation owning the in-flight switch, used to release only stale work.
     private var scenarioSwitchGeneration: UInt64?
+    /// A late route cleanup may outlive the switch reply and a newer switch,
+    /// but never the connection generation.
+    private var pendingScenarioSwitchCleanupGeneration: UInt64?
     /// 切换进行中又来了网络变化：切完再判断一次。
     private var scenarioEvaluationPending = false
     private var lastPathSignature: String?
@@ -2354,6 +2357,7 @@ extension PacketTunnelProvider {
         runningBundle = nil
         scenarioSwitchActive = false
         scenarioSwitchGeneration = nil
+        pendingScenarioSwitchCleanupGeneration = nil
         settledSurvey = nil
         failedLineCheck = nil
         scenarioEvaluationWorkItem?.cancel()
@@ -2598,7 +2602,8 @@ extension PacketTunnelProvider {
         return ScenarioSwitchNetworkTransaction.run {
             if remoteChanges, let error = applyRunningNetworkSettings(
                 buildNetworkSettings(remoteAddress: targetRemote, alsoExcluding: [sourceRemote]),
-                generation: generation
+                generation: generation,
+                deadline: deadline
             ) {
                 throw error
             }
@@ -2626,7 +2631,9 @@ extension PacketTunnelProvider {
             // and deadline failures. Successful commits drop the old server exclusion.
             _ = applyRunningNetworkSettings(
                 buildNetworkSettings(remoteAddress: committed ? targetRemote : sourceRemote),
-                generation: generation
+                generation: generation,
+                deadline: deadline,
+                recovery: true
             )
         }
     }
@@ -2906,37 +2913,109 @@ extension PacketTunnelProvider {
     /// 连接运行期间更新系统隧道设置（AnyConnect 服务器地址变化时）。在引擎队列上同步等待。
     private func applyRunningNetworkSettings(
         _ settings: NEPacketTunnelNetworkSettings,
-        generation: UInt64
+        generation: UInt64,
+        deadline: ScenarioSwitchDeadline,
+        recovery: Bool = false
     ) -> Error? {
-        let result = OneShotNetworkSettingsResult()
-        let done = DispatchSemaphore(value: 0)
         let settingsBox = UncheckedSendableBox(settings)
-        networkSettingsSubmissionLock.lock()
-        lifecycleLock.lock()
-        guard activeGeneration == generation, attemptPhase == .running else {
+        if recovery && (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil {
+            enqueueLateNetworkSettingsCleanup(settingsBox, generation: generation, deadline: deadline)
+            return nil
+        }
+        var regularAttempts = 0
+        while true {
+            regularAttempts += 1
+            let result = OneShotNetworkSettingsResult()
+            let done = DispatchSemaphore(value: 0)
+            networkSettingsSubmissionLock.lock()
+            lifecycleLock.lock()
+            guard activeGeneration == generation, attemptPhase == .running else {
+                lifecycleLock.unlock()
+                networkSettingsSubmissionLock.unlock()
+                return scenarioError("连接已结束")
+            }
+            networkSettingsOperationQueue.async {
+                let timeoutMS: Int
+                do {
+                    // Check the same absolute deadline after this job reaches
+                    // the serial queue. Time spent waiting behind an earlier
+                    // settings callback must consume the remaining budget.
+                    timeoutMS = try deadline.networkSettingsTimeoutMS(recovery: recovery)
+                } catch {
+                    _ = result.finish(error)
+                    done.signal()
+                    return
+                }
+                guard self.phase(for: generation) == .running,
+                      self.isScenarioSwitchCurrent(generation) else {
+                    _ = result.finish(self.scenarioError("连接已结束"))
+                    done.signal()
+                    return
+                }
+                let finished = DispatchSemaphore(value: 0)
+                self.setTunnelNetworkSettings(settingsBox.value) { error in
+                    if result.finish(error) { finished.signal() }
+                }
+                if finished.wait(timeout: .now() + Double(timeoutMS) / 1_000) == .timedOut {
+                    _ = result.finish(self.providerError(31, "应用系统网络设置超时"))
+                }
+                done.signal()
+            }
             lifecycleLock.unlock()
             networkSettingsSubmissionLock.unlock()
-            return scenarioError("连接已结束")
+            done.wait()
+            if let error = result.snapshot().error {
+                if recovery,
+                   (try? deadline.networkSettingsTimeoutMS(recovery: true)) == nil {
+                    enqueueLateNetworkSettingsCleanup(settingsBox, generation: generation, deadline: deadline)
+                    return nil
+                }
+                if regularAttempts < 3 {
+                    recordDiagnostic("network_settings_retry", detail: "attempt=\(regularAttempts + 1)")
+                    continue
+                }
+                return error
+            }
+            return nil
         }
+        return scenarioError("应用系统网络设置失败")
+    }
+
+    private func enqueueLateNetworkSettingsCleanup(
+        _ settingsBox: UncheckedSendableBox<NEPacketTunnelNetworkSettings>,
+        generation: UInt64,
+        deadline: ScenarioSwitchDeadline
+    ) {
+        networkSettingsSubmissionLock.lock()
+        lifecycleLock.lock()
+        scenarioLock.lock()
+        guard activeGeneration == generation, attemptPhase == .running,
+              scenarioSwitchActive, scenarioSwitchGeneration == generation else {
+            scenarioLock.unlock()
+            lifecycleLock.unlock()
+            networkSettingsSubmissionLock.unlock()
+            return
+        }
+        pendingScenarioSwitchCleanupGeneration = generation
+        scenarioLock.unlock()
         networkSettingsOperationQueue.async {
-            guard self.phase(for: generation) == .running else {
-                _ = result.finish(self.scenarioError("连接已结束"))
-                done.signal()
-                return
-            }
+            self.scenarioLock.lock()
+            let current = self.pendingScenarioSwitchCleanupGeneration == generation
+            if current { self.pendingScenarioSwitchCleanupGeneration = nil }
+            self.scenarioLock.unlock()
+            guard current, self.phase(for: generation) == .running else { return }
             let finished = DispatchSemaphore(value: 0)
-            self.setTunnelNetworkSettings(settingsBox.value) { error in
-                if result.finish(error) { finished.signal() }
-            }
-            if finished.wait(timeout: .now() + 15) == .timedOut {
-                _ = result.finish(self.providerError(31, "应用系统网络设置超时"))
-            }
-            done.signal()
+            self.setTunnelNetworkSettings(settingsBox.value) { _ in finished.signal() }
+            _ = finished.wait(timeout: .now() + Double(deadline.networkSettingsCleanupTimeoutMS()) / 1_000)
         }
         lifecycleLock.unlock()
         networkSettingsSubmissionLock.unlock()
-        done.wait()
-        return result.snapshot().error
+    }
+
+    private func isScenarioSwitchCurrent(_ generation: UInt64) -> Bool {
+        scenarioLock.lock()
+        defer { scenarioLock.unlock() }
+        return scenarioSwitchActive && scenarioSwitchGeneration == generation
     }
 
     // MARK: 后台判断

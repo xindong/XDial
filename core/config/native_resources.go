@@ -388,5 +388,24 @@ func ValidateNativeLineOptions(line *Line) error {
 	if json.Unmarshal(line.NativeOptions, &fields) != nil || fields == nil {
 		return fmt.Errorf("native options must be an object")
 	}
-	return allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp")
+	if err := allowDocumentKeys(fields, "tls", "transport", "multiplex", "network", "security", "packet_encoding", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "udp_over_tcp", "plugin", "plugin_opts"); err != nil {
+		return err
+	}
+	if fields["plugin"] != nil || fields["plugin_opts"] != nil {
+		if line.Type != LineTypeShadowsocks {
+			return fmt.Errorf("Shadowsocks plugin options require a Shadowsocks line")
+		}
+		var plugin, options string
+		if json.Unmarshal(fields["plugin"], &plugin) != nil || json.Unmarshal(fields["plugin_opts"], &options) != nil {
+			return fmt.Errorf("invalid Shadowsocks plugin options")
+		}
+		values, err := DecodeSIP003Options(options)
+		if err != nil {
+			return err
+		}
+		if err := ValidateSIP003Options(plugin, values); err != nil {
+			return err
+		}
+	}
+	return nil
 }

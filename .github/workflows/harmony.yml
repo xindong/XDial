@@ -1,0 +1,50 @@
+name: HarmonyOS CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: HarmonyOS unsigned Release HAP
+    if: >-
+      github.repository == 'xindong/XDial' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download and verify Command Line Tools
+        env:
+          HARMONY_CLI_URL: ${{ secrets.HARMONY_CLI_URL }}
+          HARMONY_CLI_SHA256: ${{ vars.HARMONY_CLI_SHA256 }}
+        run: bash harmony/scripts/download-sdk.sh
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install NDK headers for the Go Android target
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.1.12297006'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+      - name: Build and verify unsigned production HAP
+        run: bash harmony/scripts/build-hap.sh release
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: harmony-unsigned-${{ github.sha }}
+          path: build/harmony/unsigned/XDial.hap
+          if-no-files-found: error
+          retention-days: 7

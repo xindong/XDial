@@ -87,13 +87,56 @@ export async function importProfile(dir: string, uri: string): Promise<void> {
   const source = await readBounded(uri, MAX);
   try {
     const raw = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(source);
-    await storeProfile(dir, bridge.document(raw, 'import', '', 0));
+    await replaceProfile(dir, bridge.document(raw, 'import', '', 0));
   } finally {
     source.fill(0);
   }
 }
 
 export async function storeProfile(dir: string, profile: string, current: () => boolean = () => true): Promise<void> {
+  await writeProfile(dir, profile, current, false);
+}
+
+const CHOICE = ENTERPRISE ? '/enterprise.scenario.v1.gcm' : '/scenario.v1.gcm';
+const STAGED = FILE + '.replace';
+const PREVIOUS = CHOICE + '.previous';
+
+// Only the UI writes profiles. If it exited between the two renames, the
+// staged profile still exists and the previous choice belongs to the live file.
+function choicePath(dir: string): string {
+  if (!fileIo.accessSync(dir + CHOICE) && fileIo.accessSync(dir + STAGED)) return dir + PREVIOUS;
+  return dir + CHOICE;
+}
+
+function prepareReplacement(dir: string): void {
+  if (!fileIo.accessSync(dir + PREVIOUS)) return;
+  if (choicePath(dir) === dir + PREVIOUS) {
+    fileIo.renameSync(dir + PREVIOUS, dir + CHOICE);
+  } else {
+    // Never let a previous committed replacement look like a pending one.
+    fileIo.unlinkSync(dir + PREVIOUS);
+  }
+}
+
+function commitReplacement(dir: string): void {
+  const previous = dir + PREVIOUS;
+  const choice = dir + CHOICE;
+  const moved = fileIo.accessSync(choice);
+  if (moved) fileIo.renameSync(choice, previous);
+  try {
+    fileIo.renameSync(dir + STAGED, dir + FILE);
+  } catch {
+    // Preserve the staged file if rollback itself fails. choicePath can
+    // still recover the previous selection after a restart.
+    if (moved) fileIo.renameSync(previous, choice);
+    throw new Error('Profile replacement failed');
+  }
+  if (moved) {
+    try { fileIo.unlinkSync(previous); } catch { /* Already committed. */ }
+  }
+}
+
+async function writeProfile(dir: string, profile: string, current: () => boolean, replace: boolean): Promise<void> {
   const bytes = new util.TextEncoder().encodeInto(profile);
   try {
     if (bytes.length > MAX) throw new Error('Profile too large');
@@ -104,7 +147,8 @@ export async function storeProfile(dir: string, profile: string, current: () => 
     const nonce = await cryptoFramework.createRandom().generateRandom(NONCE);
     const sealed = await crypt(bytes, nonce.data);
     const path = dir + FILE;
-    const tmp = path + '.tmp';
+    if (replace || fileIo.accessSync(dir + STAGED)) prepareReplacement(dir);
+    const tmp = replace ? dir + STAGED : path + '.tmp';
     const file = await fileIo.open(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
     try {
       if (await fileIo.write(file.fd, sealed.buffer) !== sealed.length) throw new Error('Short profile write');
@@ -116,7 +160,8 @@ export async function storeProfile(dir: string, profile: string, current: () => 
       fileIo.unlinkSync(tmp);
       throw new Error('Profile changed');
     }
-    fileIo.renameSync(tmp, path);
+    if (replace) commitReplacement(dir);
+    else fileIo.renameSync(tmp, path);
   } finally {
     bytes.fill(0);
   }
@@ -128,7 +173,6 @@ export async function loadProfile(dir: string): Promise<string> {
 
 // The authenticated Profile nonce changes on every import, even when an
 // identical document is imported twice. Never rewrite the user's Profile.
-const CHOICE = ENTERPRISE ? '/enterprise.scenario.v1.gcm' : '/scenario.v1.gcm';
 const RECORD_SIZE = NONCE + 4;
 
 export class SessionProfile {
@@ -148,8 +192,9 @@ export async function loadSessionProfile(dir: string): Promise<SessionProfile> {
   } finally {
     bytes.fill(0);
   }
-  if (fileIo.accessSync(dir + CHOICE)) {
-    const record = await readBounded(dir + CHOICE, NONCE + RECORD_SIZE + TAG);
+  const path = choicePath(dir);
+  if (fileIo.accessSync(path)) {
+    const record = await readBounded(path, NONCE + RECORD_SIZE + TAG);
     if (record.length !== NONCE + RECORD_SIZE + TAG) throw new Error('Invalid selection');
     const choice = await crypt(record.slice(NONCE, -TAG), record.slice(0, NONCE), record.slice(-TAG));
     if (session.version.every((value, index) => value === choice[index])) {
@@ -181,9 +226,18 @@ export async function saveSelection(dir: string, version: Uint8Array, selection:
   }
 }
 
+// Explicit imports and preset resets replace the whole document. Remove
+// the previous choice only after the new profile has been committed. Never
+// silently fall back to a different route on a normal read/authentication error.
+export async function replaceProfile(dir: string, profile: string): Promise<void> {
+  await writeProfile(dir, profile, () => true, true);
+}
+
 export function clearProfile(dir: string): void {
   if (fileIo.accessSync(dir + FILE)) fileIo.unlinkSync(dir + FILE);
-  if (fileIo.accessSync(dir + CHOICE)) fileIo.unlinkSync(dir + CHOICE);
+  for (const name of [CHOICE, PREVIOUS, STAGED]) {
+    if (fileIo.accessSync(dir + name)) fileIo.unlinkSync(dir + name);
+  }
 }
 
 export async function exportProfile(dir: string, uri: string): Promise<void> {
