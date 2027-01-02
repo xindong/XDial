@@ -33,14 +33,15 @@ func wrapSingBoxCommand(cmd *exec.Cmd) *singBoxCommand {
 }
 
 type SingBoxProcess struct {
-	mu         sync.Mutex
-	cmd        *singBoxCommand
-	pipeW      io.Closer
-	exited     chan struct{}
-	stopping   bool
-	configPath string
-	statePath  string
-	onExit     func(error)
+	mu                 sync.Mutex
+	cmd                *singBoxCommand
+	pipeW              io.Closer
+	exited             chan struct{}
+	stopping           bool
+	configPath         string
+	statePath          string
+	ruleSetSnapshotDir string
+	onExit             func(error)
 }
 
 func (s *SingBoxProcess) leaseFor(cmd *singBoxCommand) io.Closer {
@@ -174,6 +175,8 @@ func (s *SingBoxProcess) stop(timeout time.Duration) {
 	cmd := s.cmd
 	pipeW := s.pipeW
 	exited := s.exited
+	snapshotDir := s.ruleSetSnapshotDir
+	s.ruleSetSnapshotDir = ""
 	s.cmd = nil
 	s.pipeW = nil
 	s.exited = nil
@@ -199,6 +202,9 @@ func (s *SingBoxProcess) stop(timeout time.Duration) {
 		}
 	}
 	os.Remove(s.configPath)
+	if snapshotDir != "" {
+		_ = os.RemoveAll(snapshotDir)
+	}
 }
 
 type singBoxLogWriter struct {

@@ -380,7 +380,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		releasePartial()
 		return fmt.Errorf("Underlay 在连接期间发生变化（%s → %s），请重试", underlayInterface, confirmedUnderlay)
 	}
-	initialRefreshTasks, backgroundRefreshTasks := splitRuleSetRefreshTasks(prepared, refreshTasks)
+	initialRefreshTasks, directRefreshTasks, backgroundRefreshTasks := splitRuleSetRefreshTasks(prepared, refreshTasks)
 	singbox := NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
 	// Register cleanup before the first sing-box spawn. Any failure after this
 	// point, including initial rule refresh or cancellation, must stop the local
@@ -416,6 +416,11 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 		singbox.Stop()
 		singbox = NewSingBoxProcess(e.basePath, e.statePath, e.handleSingBoxExit)
 	}
+
+	if err := singbox.pinRuleSetSnapshots(effectiveProfile, prepared); err != nil {
+		return fmt.Errorf("规则集快照准备失败: %w", err)
+	}
+	pending := singbox.stageDirectRuleSets(ctx, directRefreshTasks, fetcher)
 
 	// The formal data plane never needs the temporary session's credentials
 	// or routes. Optional acquisition failures must not invalidate a snapshot.
@@ -468,6 +473,7 @@ func (e *Engine) connectInternalWithMode(ctx context.Context, profile *config.Pr
 	e.singbox = singbox
 	resourcesCommitted = true
 	e.setStatus(StatusConnected)
+	publishDirectRuleSets(pending)
 	e.mu.Unlock()
 	if len(backgroundRefreshTasks) > 0 {
 		go func() {
@@ -514,7 +520,7 @@ type ruleSetRefreshCredential struct {
 
 // splitRuleSetRefreshTasks keeps optional work out of the cold-start session.
 // A fetch-only Tailscale line has no endpoint in the committed scenario.
-func splitRuleSetRefreshTasks(profile *config.Profile, tasks []ruleSetRefreshTask) (initial, background []ruleSetRefreshTask) {
+func splitRuleSetRefreshTasks(profile *config.Profile, tasks []ruleSetRefreshTask) (initial, direct, background []ruleSetRefreshTask) {
 	for _, task := range tasks {
 		if task.initial {
 			initial = append(initial, task)
@@ -523,6 +529,7 @@ func splitRuleSetRefreshTasks(profile *config.Profile, tasks []ruleSetRefreshTas
 		// Once the TUN owns system DNS and routes, a default interface alone
 		// cannot reproduce split DNS or per-destination Underlay routes.
 		if task.fetchLineID == "direct" {
+			direct = append(direct, task)
 			continue
 		}
 		line := profile.FindLine(task.fetchLineID)
@@ -537,7 +544,7 @@ func splitRuleSetRefreshTasks(profile *config.Profile, tasks []ruleSetRefreshTas
 		}
 		background = append(background, task)
 	}
-	return initial, background
+	return initial, direct, background
 }
 
 func buildRuleSetRefreshRoutes(tasks []ruleSetRefreshTask) (int, []config.RuleSetRefreshRoute, map[string]ruleSetRefreshCredential, error) {

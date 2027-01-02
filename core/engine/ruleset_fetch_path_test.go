@@ -44,6 +44,8 @@ func newRuleSetTLSOrigin(t *testing.T) string {
 		switch req.URL.Path {
 		case "/redirect":
 			http.Redirect(w, req, "https://cdn.example/policy.srs", http.StatusFound)
+		case "/policy.json":
+			w.Write([]byte(snapshotPolicyB))
 		case "/policy.srs":
 			w.Write(srsPayload())
 		default:
@@ -103,8 +105,8 @@ func TestStrictDirectUsesSplitDNSBeforeTUNAndDefersAfterCommit(t *testing.T) {
 	if err != nil || len(tasks) != 1 || prepared.RuleSets[0].URL != "file://"+cache {
 		t.Fatalf("stale Direct cache: %v, tasks=%v", err, tasks)
 	}
-	initial, background := splitRuleSetRefreshTasks(prepared, tasks)
-	if len(initial)+len(background) != 0 {
+	initial, direct, background := splitRuleSetRefreshTasks(prepared, tasks)
+	if len(direct) != 1 || len(initial)+len(background) != 0 {
 		t.Fatal("Direct refresh must wait for a safe Underlay")
 	}
 	if err := (&Engine{}).refreshRuleSet(t.Context(), 0, tasks[0], ruleSetRefreshCredential{}, fetcher); err == nil {

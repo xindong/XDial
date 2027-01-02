@@ -467,10 +467,9 @@ func generateSingBox(
 	for lineID := range effectiveRuleSetFetchProxyLineIDs(profile, scenario) {
 		activeLineIDs[lineID] = true
 	}
-	if refreshOnly {
-		for _, refresh := range refreshRoutes {
-			activeLineIDs[refresh.LineID] = true
-		}
+	// A local snapshot needs acquisition outbounds only for explicit refresh jobs.
+	for _, refresh := range refreshRoutes {
+		activeLineIDs[refresh.LineID] = true
 	}
 	expandGroupLineIDs(profile, activeLineIDs)
 	activeVPNIDs := effectiveActiveVPNLineIDs(profile, scenario)
@@ -1021,6 +1020,9 @@ func effectiveRuleSetFetchProxyLineIDs(profile *Profile, scenario *Scenario) map
 			continue
 		}
 		seen[ruleSet.ID] = true
+		if ruleSet.URL == "" || strings.HasPrefix(ruleSet.URL, "file://") {
+			continue
+		}
 		line := ResolveSelectedLine(profile, ruleSet.EffectiveFetchLineID())
 		if line == nil || !line.Enabled {
 			continue

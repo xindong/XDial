@@ -195,11 +195,27 @@ func ruleSetPrefetchTargets(profile *config.Profile, scenario *config.Scenario) 
 }
 
 func cachedRuleSetIsUsable(localPath, format string) bool {
-	content, err := os.ReadFile(localPath)
-	if err != nil || len(content) == 0 || len(content) > ruleSetMaxBytes {
-		return false
+	_, err := readValidatedRuleSetCache(localPath, format)
+	return err == nil
+}
+
+func readValidatedRuleSetCache(localPath, format string) ([]byte, error) {
+	file, err := os.Open(localPath)
+	if err != nil {
+		return nil, err
 	}
-	return validateRuleSetContent(content, format) == nil
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, ruleSetMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(content) == 0 || len(content) > ruleSetMaxBytes {
+		return nil, fmt.Errorf("规则集缓存大小无效")
+	}
+	if err := validateRuleSetContent(content, format); err != nil {
+		return nil, err
+	}
+	return content, nil
 }
 
 func cachedRuleSetIsFresh(localPath string) bool {
@@ -309,14 +325,16 @@ func newTunnelTransport(dial tunnelDialer, dnsServer string) *http.Transport {
 	}
 }
 
-// materialize is called only after the cache failed validation. Neither
-// file age nor a failed request can make that file usable again.
+// materialize validates both cold downloads and staged Direct replacements.
 func (f *ruleSetFetcher) materialize(ctx context.Context, task ruleSetRefreshTask) error {
 	content, err := f.download(ctx, task.url, task.viaVPN, task.fetchLineID, task.format)
 	if err != nil {
 		return err
 	}
 	if err := validateRuleSetContent(content, task.format); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := writeRuleSetCache(task.localPath, content); err != nil {

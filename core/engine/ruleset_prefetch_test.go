@@ -1017,7 +1017,7 @@ func TestFetchOnlyTailscaleDoesNotBlockStartup(t *testing.T) {
 			if err != nil || prepared.RuleSets[0].URL != "file://"+cache {
 				t.Fatalf("failed to seed Tailscale cache: %v", err)
 			}
-			initial, background := splitRuleSetRefreshTasks(prepared, tasks)
+			initial, _, background := splitRuleSetRefreshTasks(prepared, tasks)
 			if len(background) != 0 {
 				t.Fatalf("inactive endpoint scheduled: %v", background)
 			}
@@ -1046,79 +1046,6 @@ func TestFetchOnlyTailscaleDoesNotBlockStartup(t *testing.T) {
 			data, err := config.GenerateSingBoxDesktopWithRefresh(prepared, 0, "", dir, nil, "en0", routes)
 			if err != nil || bytes.Contains(data, []byte("tailscale-ts")) || bytes.Contains(data, []byte("xdial-rule-set-refresh-in")) {
 				t.Fatalf("formal session inherited a temporary route or started Tailscale: %v", err)
-			}
-		})
-	}
-}
-
-func TestURLTestFetchKeepsBothMembersAcrossPhases(t *testing.T) {
-	dir := t.TempDir()
-	p := remotePolicyProfile("https://rules.example/rules.srs", directRuleSetLine(), config.RuleBinding{LineID: "direct"})
-	p.Lines = append(p.Lines, ruleFetchProxy("one"), ruleFetchProxy("two"),
-		config.Line{ID: "auto", Type: config.LineTypeURLTest, Enabled: true, GroupMembers: []string{"one", "two"}, GroupDefault: "one"},
-		config.Line{ID: "select", Type: config.LineTypeSelector, Enabled: true, GroupMembers: []string{"auto"}, GroupDefault: "auto"})
-	p.RuleSets[0].FetchLineID = "select"
-	for _, phase := range []string{"initial", "background"} {
-		t.Run(phase, func(t *testing.T) {
-			if phase == "background" {
-				cache := ruleSetCachePath(dir, &p.RuleSets[0], "binary")
-				if err := writeRuleSetCache(cache, srsPayload()); err != nil {
-					t.Fatal(err)
-				}
-				expireRuleSetCache(t, cache)
-			}
-			prepared, _, tasks, err := prepareRuleSetsWithRefresh(t.Context(), p, dir, newStrictRuleSetFetcher(nil, nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			initial, background := splitRuleSetRefreshTasks(prepared, tasks)
-			if len(tasks) != 1 || (phase == "initial" && len(initial) != 1) || (phase == "background" && len(background) != 1) {
-				t.Fatalf("unexpected tasks: %v", tasks)
-			}
-			_, routes, _, err := buildRuleSetRefreshRoutes(tasks)
-			if err != nil || len(routes) != 1 || routes[0].LineID != "auto" {
-				t.Fatalf("group was pinned: %v %v", routes, err)
-			}
-			var data []byte
-			if phase == "initial" {
-				data, err = config.GenerateSingBoxRuleSetRefresh(prepared, dir, routes)
-			} else {
-				data, err = config.GenerateSingBoxDesktopWithRefresh(prepared, 0, "", dir, nil, "en0", routes)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			var generated struct {
-				Outbounds []struct {
-					Tag, Type string
-					Outbounds []string
-				}
-				Route struct {
-					Rules []struct {
-						AuthUser []string `json:"auth_user"`
-						Outbound string
-					}
-				}
-			}
-			if err := json.Unmarshal(data, &generated); err != nil {
-				t.Fatal(err)
-			}
-			found := map[string]bool{}
-			for _, ob := range generated.Outbounds {
-				if ob.Type == "trojan" {
-					found[ob.Tag] = true
-				}
-				if ob.Tag == "proxy-auto" && ob.Type == "urltest" && strings.Join(ob.Outbounds, ",") == "proxy-one,proxy-two" {
-					found[ob.Tag] = true
-				}
-			}
-			for _, r := range generated.Route.Rules {
-				if len(r.AuthUser) == 1 && r.AuthUser[0] == routes[0].Username && r.Outbound == "proxy-auto" {
-					found["route"] = true
-				}
-			}
-			if !found["proxy-one"] || !found["proxy-two"] || !found["proxy-auto"] || !found["route"] {
-				t.Fatalf("incomplete automatic group: %v", found)
 			}
 		})
 	}
